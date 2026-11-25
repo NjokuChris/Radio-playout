@@ -1,0 +1,125 @@
+namespace KrystalPlayout.Shared;
+
+public enum OperatingMode
+{
+    Automated = 0,
+    LiveAssist = 1
+}
+
+public enum ModeTransitionPolicy
+{
+    FinishCurrentTrackThenApply = 0,
+    ApplyAtNextBoundary = 1,
+    ImmediateCrossfade = 2
+}
+
+public enum MediaCategoryType
+{
+    Music = 1,
+    Advertisements = 2,
+    Jingles = 3,
+    StationIds = 4,
+    Sweepers = 5,
+    Programmes = 6,
+    Interviews = 7,
+    SoundEffects = 8,
+    Other = 9
+}
+
+public enum PlaybackStatus
+{
+    Stopped = 0,
+    Loading = 1,
+    Playing = 2,
+    Paused = 3,
+    Crossfading = 4,
+    Faulted = 5
+}
+
+public enum PlaybackRecordStatus
+{
+    Scheduled = 0,
+    Queued = 1,
+    Started = 2,
+    Completed = 3,
+    Interrupted = 4,
+    Failed = 5,
+    Missed = 6
+}
+
+public enum PlaybackSourceType
+{
+    AutomatedPlaylist = 0,
+    ScheduledEvent = 1,
+    CommercialBreak = 2,
+    LiveAssistManual = 3,
+    CartWall = 4,
+    SilenceFallback = 5,
+    LiveInput = 6,
+    TimeAnnouncement = 7
+}
+
+public enum TimeAnnouncementInterval
+{
+    Disabled = 0,
+    Every15Minutes = 15,
+    Every30Minutes = 30,
+    TopOfHourOnly = 60
+}
+
+public enum TimeAnnouncementDeliveryMode
+{
+    VoiceOverDucking = 0,
+    InsertAsQueueTrack = 1
+}
+
+public enum AudioDriverType
+{
+    WasapiShared = 0,
+    WasapiExclusive = 1,
+    Asio = 2,
+    WaveOut = 3,
+    VirtualBroadcastClock = 4
+}
+
+public enum AudioDeviceRole
+{
+    PrimaryOutput = 0,
+    BackupOutput = 1,
+    MonitorOutput = 2,
+    LiveInput = 3
+}
+
+public enum CartPlaybackBehavior
+{
+    PlayToEnd = 0,
+    RestartOnTrigger = 1,
+    StopOnSecondTrigger = 2,
+    LoopUntilStopped = 3
+}
+
+public enum ScheduleFrequencyType
+{
+    OneTime = 0,
+    Daily = 1,
+    Weekly = 2,
+    DateRangeRecurring = 3
+}
+
+public enum ScheduleInterruptPolicy
+{
+    WaitForCurrentTrack = 0,
+    SoftCrossfadeAtScheduledTime = 1,
+    HardTimeInterrupt = 2,
+    SkipIfLivePresenterActive = 3
+}
+
+public enum UserRole
+{
+    Administrator = 0,
+    StationManager = 1,
+    PresenterDj = 2,
+    TrafficOperator = 3,
+    TechnicalOperator = 4
+}
+

@@ -1,0 +1,11 @@
+c:\projects\radio_playout\src\KrystalPlayout.Shared\bin\Release\net8.0\KrystalPlayout.Shared.deps.json
+c:\projects\radio_playout\src\KrystalPlayout.Shared\bin\Release\net8.0\KrystalPlayout.Shared.dll
+c:\projects\radio_playout\src\KrystalPlayout.Shared\bin\Release\net8.0\KrystalPlayout.Shared.pdb
+c:\projects\radio_playout\src\KrystalPlayout.Shared\obj\Release\net8.0\KrystalPlayout.Shared.GeneratedMSBuildEditorConfig.editorconfig
+c:\projects\radio_playout\src\KrystalPlayout.Shared\obj\Release\net8.0\KrystalPlayout.Shared.AssemblyInfoInputs.cache
+c:\projects\radio_playout\src\KrystalPlayout.Shared\obj\Release\net8.0\KrystalPlayout.Shared.AssemblyInfo.cs
+c:\projects\radio_playout\src\KrystalPlayout.Shared\obj\Release\net8.0\KrystalPlayout.Shared.csproj.CoreCompileInputs.cache
+c:\projects\radio_playout\src\KrystalPlayout.Shared\obj\Release\net8.0\KrystalPlayout.Shared.dll
+c:\projects\radio_playout\src\KrystalPlayout.Shared\obj\Release\net8.0\refint\KrystalPlayout.Shared.dll
+c:\projects\radio_playout\src\KrystalPlayout.Shared\obj\Release\net8.0\KrystalPlayout.Shared.pdb
+c:\projects\radio_playout\src\KrystalPlayout.Shared\obj\Release\net8.0\ref\KrystalPlayout.Shared.dll

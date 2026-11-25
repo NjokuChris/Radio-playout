@@ -1,0 +1,260 @@
+{
+  "format": 1,
+  "restore": {
+    "C:\\projects\\radio_playout\\src\\KrystalPlayout.Data\\KrystalPlayout.Data.csproj": {}
+  },
+  "projects": {
+    "C:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj": {
+      "version": "1.0.0",
+      "restore": {
+        "projectUniqueName": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj",
+        "projectName": "KrystalPlayout.Core",
+        "projectPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj",
+        "packagesPath": "C:\\Users\\CHRIS\\.nuget\\packages\\",
+        "outputPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\obj\\",
+        "projectStyle": "PackageReference",
+        "configFilePaths": [
+          "C:\\Users\\CHRIS\\AppData\\Roaming\\NuGet\\NuGet.Config"
+        ],
+        "originalTargetFrameworks": [
+          "net8.0"
+        ],
+        "sources": {
+          "https://api.nuget.org/v3/index.json": {}
+        },
+        "frameworks": {
+          "net8.0": {
+            "targetAlias": "net8.0",
+            "projectReferences": {
+              "C:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj": {
+                "projectPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj"
+              }
+            }
+          }
+        },
+        "warningProperties": {
+          "warnAsError": [
+            "NU1605"
+          ]
+        },
+        "restoreAuditProperties": {
+          "enableAudit": "true",
+          "auditLevel": "low",
+          "auditMode": "direct"
+        }
+      },
+      "frameworks": {
+        "net8.0": {
+          "targetAlias": "net8.0",
+          "imports": [
+            "net461",
+            "net462",
+            "net47",
+            "net471",
+            "net472",
+            "net48",
+            "net481"
+          ],
+          "assetTargetFallback": true,
+          "warn": true,
+          "downloadDependencies": [
+            {
+              "name": "Microsoft.AspNetCore.App.Runtime.win-x64",
+              "version": "[8.0.33, 8.0.33]"
+            },
+            {
+              "name": "Microsoft.NETCore.App.Runtime.win-x64",
+              "version": "[8.0.33, 8.0.33]"
+            },
+            {
+              "name": "Microsoft.WindowsDesktop.App.Runtime.win-x64",
+              "version": "[8.0.33, 8.0.33]"
+            }
+          ],
+          "frameworkReferences": {
+            "Microsoft.NETCore.App": {
+              "privateAssets": "all"
+            }
+          },
+          "runtimeIdentifierGraphPath": "C:\\Users\\CHRIS\\.dotnet\\sdk\\8.0.427/PortableRuntimeIdentifierGraph.json"
+        }
+      },
+      "runtimes": {
+        "win-x64": {
+          "#import": []
+        }
+      }
+    },
+    "C:\\projects\\radio_playout\\src\\KrystalPlayout.Data\\KrystalPlayout.Data.csproj": {
+      "version": "1.0.0",
+      "restore": {
+        "projectUniqueName": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Data\\KrystalPlayout.Data.csproj",
+        "projectName": "KrystalPlayout.Data",
+        "projectPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Data\\KrystalPlayout.Data.csproj",
+        "packagesPath": "C:\\Users\\CHRIS\\.nuget\\packages\\",
+        "outputPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Data\\obj\\",
+        "projectStyle": "PackageReference",
+        "configFilePaths": [
+          "C:\\Users\\CHRIS\\AppData\\Roaming\\NuGet\\NuGet.Config"
+        ],
+        "originalTargetFrameworks": [
+          "net8.0"
+        ],
+        "sources": {
+          "https://api.nuget.org/v3/index.json": {}
+        },
+        "frameworks": {
+          "net8.0": {
+            "targetAlias": "net8.0",
+            "projectReferences": {
+              "C:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj": {
+                "projectPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj"
+              },
+              "C:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj": {
+                "projectPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj"
+              }
+            }
+          }
+        },
+        "warningProperties": {
+          "warnAsError": [
+            "NU1605"
+          ]
+        },
+        "restoreAuditProperties": {
+          "enableAudit": "true",
+          "auditLevel": "low",
+          "auditMode": "direct"
+        }
+      },
+      "frameworks": {
+        "net8.0": {
+          "targetAlias": "net8.0",
+          "dependencies": {
+            "Microsoft.Data.Sqlite": {
+              "target": "Package",
+              "version": "[8.0.10, )"
+            },
+            "Microsoft.Extensions.Logging.Abstractions": {
+              "target": "Package",
+              "version": "[8.0.2, )"
+            }
+          },
+          "imports": [
+            "net461",
+            "net462",
+            "net47",
+            "net471",
+            "net472",
+            "net48",
+            "net481"
+          ],
+          "assetTargetFallback": true,
+          "warn": true,
+          "downloadDependencies": [
+            {
+              "name": "Microsoft.AspNetCore.App.Runtime.win-x64",
+              "version": "[8.0.33, 8.0.33]"
+            },
+            {
+              "name": "Microsoft.NETCore.App.Runtime.win-x64",
+              "version": "[8.0.33, 8.0.33]"
+            },
+            {
+              "name": "Microsoft.WindowsDesktop.App.Runtime.win-x64",
+              "version": "[8.0.33, 8.0.33]"
+            }
+          ],
+          "frameworkReferences": {
+            "Microsoft.NETCore.App": {
+              "privateAssets": "all"
+            }
+          },
+          "runtimeIdentifierGraphPath": "C:\\Users\\CHRIS\\.dotnet\\sdk\\8.0.427/PortableRuntimeIdentifierGraph.json"
+        }
+      },
+      "runtimes": {
+        "win-x64": {
+          "#import": []
+        }
+      }
+    },
+    "C:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj": {
+      "version": "1.0.0",
+      "restore": {
+        "projectUniqueName": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj",
+        "projectName": "KrystalPlayout.Shared",
+        "projectPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj",
+        "packagesPath": "C:\\Users\\CHRIS\\.nuget\\packages\\",
+        "outputPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\obj\\",
+        "projectStyle": "PackageReference",
+        "configFilePaths": [
+          "C:\\Users\\CHRIS\\AppData\\Roaming\\NuGet\\NuGet.Config"
+        ],
+        "originalTargetFrameworks": [
+          "net8.0"
+        ],
+        "sources": {
+          "https://api.nuget.org/v3/index.json": {}
+        },
+        "frameworks": {
+          "net8.0": {
+            "targetAlias": "net8.0",
+            "projectReferences": {}
+          }
+        },
+        "warningProperties": {
+          "warnAsError": [
+            "NU1605"
+          ]
+        },
+        "restoreAuditProperties": {
+          "enableAudit": "true",
+          "auditLevel": "low",
+          "auditMode": "direct"
+        }
+      },
+      "frameworks": {
+        "net8.0": {
+          "targetAlias": "net8.0",
+          "imports": [
+            "net461",
+            "net462",
+            "net47",
+            "net471",
+            "net472",
+            "net48",
+            "net481"
+          ],
+          "assetTargetFallback": true,
+          "warn": true,
+          "downloadDependencies": [
+            {
+              "name": "Microsoft.AspNetCore.App.Runtime.win-x64",
+              "version": "[8.0.33, 8.0.33]"
+            },
+            {
+              "name": "Microsoft.NETCore.App.Runtime.win-x64",
+              "version": "[8.0.33, 8.0.33]"
+            },
+            {
+              "name": "Microsoft.WindowsDesktop.App.Runtime.win-x64",
+              "version": "[8.0.33, 8.0.33]"
+            }
+          ],
+          "frameworkReferences": {
+            "Microsoft.NETCore.App": {
+              "privateAssets": "all"
+            }
+          },
+          "runtimeIdentifierGraphPath": "C:\\Users\\CHRIS\\.dotnet\\sdk\\8.0.427/PortableRuntimeIdentifierGraph.json"
+        }
+      },
+      "runtimes": {
+        "win-x64": {
+          "#import": []
+        }
+      }
+    }
+  }
+}

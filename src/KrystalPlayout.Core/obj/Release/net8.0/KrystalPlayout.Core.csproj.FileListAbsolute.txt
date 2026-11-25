@@ -1,0 +1,15 @@
+c:\projects\radio_playout\src\KrystalPlayout.Core\bin\Release\net8.0\KrystalPlayout.Core.deps.json
+c:\projects\radio_playout\src\KrystalPlayout.Core\bin\Release\net8.0\KrystalPlayout.Core.dll
+c:\projects\radio_playout\src\KrystalPlayout.Core\bin\Release\net8.0\KrystalPlayout.Core.pdb
+c:\projects\radio_playout\src\KrystalPlayout.Core\bin\Release\net8.0\KrystalPlayout.Shared.dll
+c:\projects\radio_playout\src\KrystalPlayout.Core\bin\Release\net8.0\KrystalPlayout.Shared.pdb
+c:\projects\radio_playout\src\KrystalPlayout.Core\obj\Release\net8.0\KrystalPlayout.Core.csproj.AssemblyReference.cache
+c:\projects\radio_playout\src\KrystalPlayout.Core\obj\Release\net8.0\KrystalPlayout.Core.GeneratedMSBuildEditorConfig.editorconfig
+c:\projects\radio_playout\src\KrystalPlayout.Core\obj\Release\net8.0\KrystalPlayout.Core.AssemblyInfoInputs.cache
+c:\projects\radio_playout\src\KrystalPlayout.Core\obj\Release\net8.0\KrystalPlayout.Core.AssemblyInfo.cs
+c:\projects\radio_playout\src\KrystalPlayout.Core\obj\Release\net8.0\KrystalPlayout.Core.csproj.CoreCompileInputs.cache
+c:\projects\radio_playout\src\KrystalPlayout.Core\obj\Release\net8.0\KrystalP.75C9D28B.Up2Date
+c:\projects\radio_playout\src\KrystalPlayout.Core\obj\Release\net8.0\KrystalPlayout.Core.dll
+c:\projects\radio_playout\src\KrystalPlayout.Core\obj\Release\net8.0\refint\KrystalPlayout.Core.dll
+c:\projects\radio_playout\src\KrystalPlayout.Core\obj\Release\net8.0\KrystalPlayout.Core.pdb
+c:\projects\radio_playout\src\KrystalPlayout.Core\obj\Release\net8.0\ref\KrystalPlayout.Core.dll

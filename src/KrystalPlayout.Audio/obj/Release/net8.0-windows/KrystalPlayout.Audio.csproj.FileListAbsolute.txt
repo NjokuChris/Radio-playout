@@ -1,0 +1,17 @@
+c:\projects\radio_playout\src\KrystalPlayout.Audio\bin\Release\net8.0-windows\KrystalPlayout.Audio.deps.json
+c:\projects\radio_playout\src\KrystalPlayout.Audio\bin\Release\net8.0-windows\KrystalPlayout.Audio.dll
+c:\projects\radio_playout\src\KrystalPlayout.Audio\bin\Release\net8.0-windows\KrystalPlayout.Audio.pdb
+c:\projects\radio_playout\src\KrystalPlayout.Audio\bin\Release\net8.0-windows\KrystalPlayout.Core.dll
+c:\projects\radio_playout\src\KrystalPlayout.Audio\bin\Release\net8.0-windows\KrystalPlayout.Shared.dll
+c:\projects\radio_playout\src\KrystalPlayout.Audio\bin\Release\net8.0-windows\KrystalPlayout.Core.pdb
+c:\projects\radio_playout\src\KrystalPlayout.Audio\bin\Release\net8.0-windows\KrystalPlayout.Shared.pdb
+c:\projects\radio_playout\src\KrystalPlayout.Audio\obj\Release\net8.0-windows\KrystalPlayout.Audio.csproj.AssemblyReference.cache
+c:\projects\radio_playout\src\KrystalPlayout.Audio\obj\Release\net8.0-windows\KrystalPlayout.Audio.GeneratedMSBuildEditorConfig.editorconfig
+c:\projects\radio_playout\src\KrystalPlayout.Audio\obj\Release\net8.0-windows\KrystalPlayout.Audio.AssemblyInfoInputs.cache
+c:\projects\radio_playout\src\KrystalPlayout.Audio\obj\Release\net8.0-windows\KrystalPlayout.Audio.AssemblyInfo.cs
+c:\projects\radio_playout\src\KrystalPlayout.Audio\obj\Release\net8.0-windows\KrystalPlayout.Audio.csproj.CoreCompileInputs.cache
+c:\projects\radio_playout\src\KrystalPlayout.Audio\obj\Release\net8.0-windows\KrystalP.A6BA7962.Up2Date
+c:\projects\radio_playout\src\KrystalPlayout.Audio\obj\Release\net8.0-windows\KrystalPlayout.Audio.dll
+c:\projects\radio_playout\src\KrystalPlayout.Audio\obj\Release\net8.0-windows\refint\KrystalPlayout.Audio.dll
+c:\projects\radio_playout\src\KrystalPlayout.Audio\obj\Release\net8.0-windows\KrystalPlayout.Audio.pdb
+c:\projects\radio_playout\src\KrystalPlayout.Audio\obj\Release\net8.0-windows\ref\KrystalPlayout.Audio.dll

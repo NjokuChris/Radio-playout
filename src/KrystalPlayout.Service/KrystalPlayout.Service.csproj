@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <OutputType>Exe</OutputType>
+    <ApplicationIcon>..\KrystalPlayout.Desktop\Assets\krystal_logo.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="8.0.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\KrystalPlayout.Core\KrystalPlayout.Core.csproj" />
+    <ProjectReference Include="..\KrystalPlayout.Data\KrystalPlayout.Data.csproj" />
+    <ProjectReference Include="..\KrystalPlayout.Audio\KrystalPlayout.Audio.csproj" />
+    <ProjectReference Include="..\KrystalPlayout.Scheduler\KrystalPlayout.Scheduler.csproj" />
+    <ProjectReference Include="..\KrystalPlayout.RTMS\KrystalPlayout.RTMS.csproj" />
+    <ProjectReference Include="..\KrystalPlayout.API\KrystalPlayout.API.csproj" />
+    <ProjectReference Include="..\KrystalPlayout.Shared\KrystalPlayout.Shared.csproj" />
+  </ItemGroup>
+</Project>
+

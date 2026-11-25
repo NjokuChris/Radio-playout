@@ -1,0 +1,1104 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using NAudio.CoreAudioApi;
+using NAudio.Wave;
+using NAudio.Wave.SampleProviders;
+using KrystalPlayout.Core;
+using KrystalPlayout.Shared;
+
+namespace KrystalPlayout.Audio;
+
+/// <summary>
+/// Production Broadcast Audio Engine built on a continuous 32-bit IEEE Float Master Mixing Bus.
+/// Supports Deck A/B gapless & crossfade transitions, polyphonic Cart Wall, Live Input ducking,
+/// real-time stereo peak/RMS dBFS metering, silence detection, and automatic backup output failover.
+/// </summary>
+public sealed class NaudioBroadcastEngine : IAudioEngine
+{
+    private const int MasterSampleRate = 44100;
+    private const int MasterChannels = 2;
+
+    private readonly object _stateLock = new();
+    private readonly MixingSampleProvider _masterMixer;
+    private readonly MasterMeterAndGainSampleProvider _masterBus;
+    private readonly MixingSampleProvider _prelistenMixer;
+    private readonly MasterMeterAndGainSampleProvider _prelistenBus;
+    private readonly ConcurrentDictionary<string, ActiveCartChannel> _activeCarts = new();
+    private readonly BroadcastTimeAnnouncer _timeAnnouncer = new();
+
+    private IWavePlayer? _hardwarePlayer;
+    private IWavePlayer? _prelistenHardwarePlayer;
+    private CancellationTokenSource? _engineLoopCts;
+    private Task? _engineLoopTask;
+
+    private ActiveDeckChannel? _activeDeck;
+    private ActiveDeckChannel? _fadingOutDeck;
+    private ActiveDeckChannel? _prelistenDeck;
+    private MediaItemDto? _prelistenMedia;
+    private PlaybackStatus _prelistenStatus = PlaybackStatus.Stopped;
+    private string _monitorOutputDeviceName = "Studio Headphone / Cue Monitor";
+
+    private WaveInEvent? _liveInputDevice;
+    private BufferedWaveProvider? _liveInputBuffer;
+    private ISampleProvider? _liveInputSampleProvider;
+
+    private AudioDeviceDto? _primaryDevice;
+    private AudioDeviceDto? _backupDevice;
+    private bool _usingBackupOutput;
+    private string _activeOutputDeviceName = "Default Broadcast Output";
+
+    private double _silenceThresholdDb = -55.0;
+    private double _silenceTimeoutSeconds = 15.0;
+    private bool _silenceDetectionEnabled = true;
+    private DateTime? _silenceBeganAtUtc;
+    private bool _isInSilenceAlertState;
+
+    public PlaybackStatus Status { get; private set; } = PlaybackStatus.Stopped;
+    public string ActivePlaybackEventId => _activeDeck?.PlaybackEventId ?? string.Empty;
+    public QueueItemDto? CurrentItem => _activeDeck?.Item;
+    public long ElapsedMs => _activeDeck?.ElapsedMs ?? 0;
+    public long RemainingMs => _activeDeck?.RemainingMs ?? 0;
+    public long TotalDurationMs => _activeDeck?.EffectiveDurationMs ?? 0;
+    public double LeftPeakDb => _masterBus.LeftPeakDb;
+    public double RightPeakDb => _masterBus.RightPeakDb;
+
+    public double MasterVolumeDb
+    {
+        get => _masterBus.MasterGainDb;
+        set => _masterBus.MasterGainDb = Math.Clamp(value, -60.0, 12.0);
+    }
+
+    public int DefaultCrossfadeMs { get; set; } = 1500;
+    public bool IsLiveInputEnabled { get; private set; }
+    public string ActiveOutputDeviceName => _activeOutputDeviceName;
+    public bool IsUsingBackupOutput => _usingBackupOutput;
+
+    /// <summary>
+    /// Time acceleration factor for deterministic automated testing (1.0 = exact real-time wall-clock).
+    /// </summary>
+    public double SimulationSpeedFactor { get; set; } = 1.0;
+
+    public event EventHandler<AudioPlaybackStartedEventArgs>? PlaybackStarted;
+    public event EventHandler<AudioPlaybackCompletedEventArgs>? PlaybackCompleted;
+    public event EventHandler<AudioPositionChangedEventArgs>? PositionChanged;
+    public event EventHandler<AudioCrossfadeTriggerEventArgs>? CrossfadePointReached;
+    public event EventHandler<AudioDeviceStateChangedEventArgs>? OutputDeviceStateChanged;
+    public event EventHandler<SilenceDetectedEventArgs>? SilenceDetected;
+    public event EventHandler? SilenceResolved;
+
+    public NaudioBroadcastEngine()
+    {
+        var waveFormat = WaveFormat.CreateIeeeFloatWaveFormat(MasterSampleRate, MasterChannels);
+        _masterMixer = new MixingSampleProvider(waveFormat)
+        {
+            ReadFully = true
+        };
+        _masterBus = new MasterMeterAndGainSampleProvider(_masterMixer);
+
+        _prelistenMixer = new MixingSampleProvider(waveFormat)
+        {
+            ReadFully = true
+        };
+        _prelistenBus = new MasterMeterAndGainSampleProvider(_prelistenMixer);
+    }
+
+    public Task InitializeAsync(AudioDeviceDto? primaryDevice = null, AudioDeviceDto? backupDevice = null, CancellationToken cancellationToken = default)
+    {
+        _primaryDevice = primaryDevice;
+        _backupDevice = backupDevice;
+
+        InitializeOutputDevice(primaryDevice, isFailover: false);
+        InitializePrelistenMonitorDevice(null);
+
+        if (_engineLoopCts == null)
+        {
+            _engineLoopCts = new CancellationTokenSource();
+            _engineLoopTask = Task.Run(() => RunEngineSupervisorLoopAsync(_engineLoopCts.Token), CancellationToken.None);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private void InitializePrelistenMonitorDevice(AudioDeviceDto? monitorDevice)
+    {
+        try
+        {
+            _prelistenHardwarePlayer?.Stop();
+            _prelistenHardwarePlayer?.Dispose();
+            _prelistenHardwarePlayer = null;
+        }
+        catch { }
+
+        if (monitorDevice?.DriverType == AudioDriverType.VirtualBroadcastClock ||
+            _primaryDevice?.DriverType == AudioDriverType.VirtualBroadcastClock)
+        {
+            _monitorOutputDeviceName = monitorDevice?.FriendlyName ?? "Virtual Studio Cue Bus";
+            return;
+        }
+
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            MMDevice? mmDevice = null;
+            if (!string.IsNullOrWhiteSpace(monitorDevice?.DeviceIdentifier))
+            {
+                mmDevice = enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active)
+                    .FirstOrDefault(d => d.ID == monitorDevice.DeviceIdentifier || d.FriendlyName.Contains(monitorDevice.FriendlyName, StringComparison.OrdinalIgnoreCase));
+            }
+
+            // Default to Communications / Headphone endpoint if available, or default multimedia shared WASAPI session
+            mmDevice ??= enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Communications)
+                         ?? enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+
+            if (mmDevice != null)
+            {
+                var wasapi = new WasapiOut(mmDevice, AudioClientShareMode.Shared, true, 80);
+                wasapi.Init(_prelistenBus);
+                wasapi.Play();
+                _prelistenHardwarePlayer = wasapi;
+                _monitorOutputDeviceName = $"CUE/PFL: {mmDevice.FriendlyName}";
+                return;
+            }
+        }
+        catch { }
+
+        _prelistenHardwarePlayer = null;
+        _monitorOutputDeviceName = "Virtual Studio Cue Bus";
+    }
+
+    private void InitializeOutputDevice(AudioDeviceDto? targetDevice, bool isFailover)
+    {
+        try
+        {
+            _hardwarePlayer?.Stop();
+            _hardwarePlayer?.Dispose();
+            _hardwarePlayer = null;
+        }
+        catch
+        {
+            // Ignore cleanup exceptions on faulted device
+        }
+
+        if (targetDevice?.DriverType == AudioDriverType.VirtualBroadcastClock)
+        {
+            _activeOutputDeviceName = string.IsNullOrWhiteSpace(targetDevice.FriendlyName)
+                ? "Virtual Broadcast Clock (Deterministic PCM Bus)"
+                : targetDevice.FriendlyName;
+            _usingBackupOutput = isFailover;
+            return;
+        }
+
+        try
+        {
+            if (targetDevice != null && targetDevice.DriverType == AudioDriverType.Asio && AsioOut.isSupported())
+            {
+                var asio = string.IsNullOrWhiteSpace(targetDevice.DeviceIdentifier)
+                    ? new AsioOut()
+                    : new AsioOut(targetDevice.DeviceIdentifier);
+                asio.Init(_masterBus);
+                asio.Play();
+                _hardwarePlayer = asio;
+                _activeOutputDeviceName = $"ASIO: {asio.DriverName}";
+                _usingBackupOutput = isFailover;
+                return;
+            }
+
+            using var enumerator = new MMDeviceEnumerator();
+            MMDevice? mmDevice = null;
+            if (!string.IsNullOrWhiteSpace(targetDevice?.DeviceIdentifier))
+            {
+                mmDevice = enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active)
+                    .FirstOrDefault(d => d.ID == targetDevice.DeviceIdentifier || d.FriendlyName.Contains(targetDevice.FriendlyName, StringComparison.OrdinalIgnoreCase));
+            }
+
+            mmDevice ??= enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+
+            if (mmDevice != null)
+            {
+                var shareMode = targetDevice?.DriverType == AudioDriverType.WasapiExclusive
+                    ? AudioClientShareMode.Exclusive
+                    : AudioClientShareMode.Shared;
+                int latency = Math.Clamp(targetDevice?.BufferMs ?? 100, 20, 500);
+                var wasapi = new WasapiOut(mmDevice, shareMode, true, latency);
+                wasapi.Init(_masterBus);
+                wasapi.Play();
+                _hardwarePlayer = wasapi;
+                _activeOutputDeviceName = $"WASAPI: {mmDevice.FriendlyName}";
+                _usingBackupOutput = isFailover;
+                return;
+            }
+        }
+        catch
+        {
+            // If physical sound card initialization fails (e.g. headless server or unplugged audio interface),
+            // gracefully fall back to the deterministic Virtual Broadcast Clock so playout timing and decoding continue without crashing.
+        }
+
+        _hardwarePlayer = null;
+        _activeOutputDeviceName = isFailover
+            ? (_backupDevice?.FriendlyName ?? "Backup Virtual Broadcast Bus")
+            : "Virtual Broadcast Clock (Auto-Fallback)";
+        _usingBackupOutput = isFailover;
+    }
+
+    public MediaFileInspectionResult InspectMediaFile(string filePath)
+    {
+        return BroadcastAudioDecoder.Inspect(filePath);
+    }
+
+    public Task<string> PlayItemAsync(QueueItemDto item, bool crossfadeFromActive = false, int? customCrossfadeMs = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+
+        string playbackEventId = Guid.NewGuid().ToString("N");
+        DateTime startedAtUtc = DateTime.UtcNow;
+
+        if (string.IsNullOrWhiteSpace(item.FilePath) || !File.Exists(item.FilePath))
+        {
+            string err = $"Audio file missing on disk: '{item.FilePath}'";
+            PlaybackCompleted?.Invoke(this, new AudioPlaybackCompletedEventArgs(
+                playbackEventId,
+                item,
+                startedAtUtc,
+                DateTime.UtcNow,
+                0,
+                PlaybackRecordStatus.Failed,
+                _activeOutputDeviceName,
+                err));
+            throw new FileNotFoundException(err, item.FilePath);
+        }
+
+        WaveStream waveStream;
+        try
+        {
+            waveStream = BroadcastAudioDecoder.OpenAudioStream(item.FilePath);
+        }
+        catch (Exception ex)
+        {
+            string err = $"Decoder error for '{item.FilePath}': {ex.Message}";
+            PlaybackCompleted?.Invoke(this, new AudioPlaybackCompletedEventArgs(
+                playbackEventId,
+                item,
+                startedAtUtc,
+                DateTime.UtcNow,
+                0,
+                PlaybackRecordStatus.Failed,
+                _activeOutputDeviceName,
+                err));
+            throw new InvalidDataException(err, ex);
+        }
+
+        int crossfadeDuration = customCrossfadeMs ?? (item.CrossfadeMs > 0 ? item.CrossfadeMs : DefaultCrossfadeMs);
+        var newDeck = new ActiveDeckChannel(playbackEventId, item, waveStream, MasterSampleRate, MasterChannels);
+
+        ActiveDeckChannel? interruptedDeck = null;
+
+        lock (_stateLock)
+        {
+            if (_activeDeck != null)
+            {
+                if (crossfadeFromActive && Status == PlaybackStatus.Playing && crossfadeDuration > 0)
+                {
+                    // Complete any previous fading deck first
+                    if (_fadingOutDeck != null)
+                    {
+                        _masterMixer.RemoveMixerInput(_fadingOutDeck.SampleProvider);
+                        FinalizeDeck(_fadingOutDeck, PlaybackRecordStatus.Completed);
+                        _fadingOutDeck = null;
+                    }
+
+                    _activeDeck.BeginFadeOut(crossfadeDuration);
+                    _fadingOutDeck = _activeDeck;
+                    newDeck.BeginFadeIn(Math.Min(crossfadeDuration / 2, 800));
+                    Status = PlaybackStatus.Crossfading;
+                }
+                else
+                {
+                    interruptedDeck = _activeDeck;
+                    _masterMixer.RemoveMixerInput(_activeDeck.SampleProvider);
+                }
+            }
+
+            _activeDeck = newDeck;
+            _masterMixer.AddMixerInput(newDeck.SampleProvider);
+            if (Status != PlaybackStatus.Crossfading)
+            {
+                Status = PlaybackStatus.Playing;
+            }
+        }
+
+        if (interruptedDeck != null)
+        {
+            FinalizeDeck(interruptedDeck, PlaybackRecordStatus.Interrupted);
+        }
+
+        PlaybackStarted?.Invoke(this, new AudioPlaybackStartedEventArgs(
+            playbackEventId,
+            item,
+            startedAtUtc,
+            _activeOutputDeviceName));
+
+        return Task.FromResult(playbackEventId);
+    }
+
+    public Task PauseAsync(CancellationToken cancellationToken = default)
+    {
+        lock (_stateLock)
+        {
+            if (_activeDeck != null && (Status == PlaybackStatus.Playing || Status == PlaybackStatus.Crossfading))
+            {
+                _activeDeck.IsPaused = true;
+                Status = PlaybackStatus.Paused;
+            }
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task ResumeAsync(CancellationToken cancellationToken = default)
+    {
+        lock (_stateLock)
+        {
+            if (_activeDeck != null && Status == PlaybackStatus.Paused)
+            {
+                _activeDeck.IsPaused = false;
+                Status = PlaybackStatus.Playing;
+            }
+        }
+        return Task.CompletedTask;
+    }
+
+    public async Task StopAsync(int fadeOutMs = 0, PlaybackRecordStatus reason = PlaybackRecordStatus.Interrupted, CancellationToken cancellationToken = default)
+    {
+        ActiveDeckChannel? deckToFinalize = null;
+        ActiveDeckChannel? fadingToFinalize = null;
+
+        if (fadeOutMs > 0)
+        {
+            lock (_stateLock)
+            {
+                _activeDeck?.BeginFadeOut(fadeOutMs);
+            }
+            int waitMs = (int)Math.Max(10, fadeOutMs / Math.Max(1.0, SimulationSpeedFactor));
+            await Task.Delay(Math.Min(waitMs, 2000), cancellationToken);
+        }
+
+        lock (_stateLock)
+        {
+            if (_fadingOutDeck != null)
+            {
+                _masterMixer.RemoveMixerInput(_fadingOutDeck.SampleProvider);
+                fadingToFinalize = _fadingOutDeck;
+                _fadingOutDeck = null;
+            }
+
+            if (_activeDeck != null)
+            {
+                _masterMixer.RemoveMixerInput(_activeDeck.SampleProvider);
+                deckToFinalize = _activeDeck;
+                _activeDeck = null;
+            }
+
+            Status = PlaybackStatus.Stopped;
+        }
+
+        if (fadingToFinalize != null)
+        {
+            FinalizeDeck(fadingToFinalize, PlaybackRecordStatus.Completed);
+        }
+
+        if (deckToFinalize != null)
+        {
+            FinalizeDeck(deckToFinalize, reason);
+        }
+    }
+
+    public Task SeekAsync(long positionMs, CancellationToken cancellationToken = default)
+    {
+        lock (_stateLock)
+        {
+            _activeDeck?.SeekToMs(positionMs);
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task<bool> TriggerCartAsync(CartWallItemDto cart, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(cart);
+
+        if (_activeCarts.TryGetValue(cart.Id, out var existingCart))
+        {
+            if (cart.PlaybackBehavior == CartPlaybackBehavior.StopOnSecondTrigger)
+            {
+                _masterMixer.RemoveMixerInput(existingCart.SampleProvider);
+                existingCart.Dispose();
+                _activeCarts.TryRemove(cart.Id, out _);
+                return Task.FromResult(false);
+            }
+
+            if (cart.PlaybackBehavior == CartPlaybackBehavior.RestartOnTrigger)
+            {
+                _masterMixer.RemoveMixerInput(existingCart.SampleProvider);
+                existingCart.Dispose();
+                _activeCarts.TryRemove(cart.Id, out _);
+            }
+            else if (cart.PlaybackBehavior == CartPlaybackBehavior.PlayToEnd)
+            {
+                return Task.FromResult(true);
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(cart.FilePath) || !File.Exists(cart.FilePath))
+            return Task.FromResult(false);
+
+        try
+        {
+            var stream = BroadcastAudioDecoder.OpenAudioStream(cart.FilePath);
+            var cartChannel = new ActiveCartChannel(cart, stream, MasterSampleRate, MasterChannels);
+            _activeCarts[cart.Id] = cartChannel;
+            _masterMixer.AddMixerInput(cartChannel.SampleProvider);
+            return Task.FromResult(true);
+        }
+        catch
+        {
+            return Task.FromResult(false);
+        }
+    }
+
+    public Task StopCartAsync(string cartId, int fadeOutMs = 150, CancellationToken cancellationToken = default)
+    {
+        if (_activeCarts.TryRemove(cartId, out var cart))
+        {
+            _masterMixer.RemoveMixerInput(cart.SampleProvider);
+            cart.Dispose();
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task StopAllCartsAsync(int fadeOutMs = 200, CancellationToken cancellationToken = default)
+    {
+        foreach (var kvp in _activeCarts.ToArray())
+        {
+            if (_activeCarts.TryRemove(kvp.Key, out var cart))
+            {
+                _masterMixer.RemoveMixerInput(cart.SampleProvider);
+                cart.Dispose();
+            }
+        }
+        return Task.CompletedTask;
+    }
+
+    public IReadOnlyCollection<string> GetActiveCartIds()
+    {
+        return _activeCarts.Keys.ToArray();
+    }
+
+    public Task SetLiveInputAsync(bool enabled, string? inputDeviceId = null, double duckMainDeckDb = -12.0, CancellationToken cancellationToken = default)
+    {
+        lock (_stateLock)
+        {
+            if (!enabled)
+            {
+                if (_liveInputSampleProvider != null)
+                {
+                    _masterMixer.RemoveMixerInput(_liveInputSampleProvider);
+                    _liveInputSampleProvider = null;
+                }
+                _liveInputDevice?.StopRecording();
+                _liveInputDevice?.Dispose();
+                _liveInputDevice = null;
+                _liveInputBuffer = null;
+                IsLiveInputEnabled = false;
+                _masterBus.DuckingDb = 0.0;
+                return Task.CompletedTask;
+            }
+
+            IsLiveInputEnabled = true;
+            _masterBus.DuckingDb = Math.Clamp(duckMainDeckDb, -40.0, 0.0);
+
+            try
+            {
+                if (WaveInEvent.DeviceCount > 0)
+                {
+                    var waveIn = new WaveInEvent
+                    {
+                        WaveFormat = new WaveFormat(MasterSampleRate, 16, MasterChannels),
+                        BufferMilliseconds = 50
+                    };
+                    _liveInputBuffer = new BufferedWaveProvider(waveIn.WaveFormat)
+                    {
+                        DiscardOnBufferOverflow = true
+                    };
+                    waveIn.DataAvailable += (_, e) => _liveInputBuffer?.AddSamples(e.Buffer, 0, e.BytesRecorded);
+                    _liveInputSampleProvider = _liveInputBuffer.ToSampleProvider();
+                    _masterMixer.AddMixerInput(_liveInputSampleProvider);
+                    waveIn.StartRecording();
+                    _liveInputDevice = waveIn;
+                }
+            }
+            catch
+            {
+                // Even if no physical mic is plugged in, keep LiveInput state & ducking active for operator workflow
+            }
+        }
+        return Task.CompletedTask;
+    }
+
+    public async Task<(string SpokenPhrase, string FilePath, long DurationMs)> PlayTimeAnnouncementAsync(
+        DateTime targetTime,
+        TimeAnnouncerConfigDto config,
+        CancellationToken cancellationToken = default)
+    {
+        var generated = await Task.Run(() => _timeAnnouncer.SynthesizeTimeAnnouncementFile(targetTime, config), cancellationToken);
+
+        if (config.DeliveryMode == TimeAnnouncementDeliveryMode.InsertAsQueueTrack && Status == PlaybackStatus.Stopped)
+        {
+            var queueItem = new QueueItemDto
+            {
+                Id = $"TIME-{targetTime:HHmmss}",
+                MediaId = "SYSTEM-TIME-ANNOUNCER",
+                MediaNumber = $"TIME-{targetTime:HHmm}",
+                Title = $"Time Check ({targetTime:t}): {generated.SpokenText}",
+                Artist = config.StationName,
+                CategoryName = "Station IDs",
+                FilePath = generated.FilePath,
+                DurationMs = generated.DurationMs,
+                CrossfadeMs = 0,
+                Source = PlaybackSourceType.TimeAnnouncement,
+                AddedBy = "TIME_ANNOUNCER"
+            };
+            await PlayItemAsync(queueItem, crossfadeFromActive: false, cancellationToken: cancellationToken);
+            return (generated.SpokenText, generated.FilePath, generated.DurationMs);
+        }
+
+        // Voice-Over Ducking mode: duck the active main deck track, play the time announcement over the mix, and restore gain on completion
+        string cartId = $"TIME-VO-{Guid.NewGuid():N}";
+        lock (_stateLock)
+        {
+            _activeDeck?.SetDuckGainDb(config.DuckMainDeckDb);
+        }
+
+        var timeCart = new CartWallItemDto
+        {
+            Id = cartId,
+            Label = $"Time Check {targetTime:t}",
+            FilePath = generated.FilePath,
+            DurationMs = generated.DurationMs,
+            PlaybackBehavior = CartPlaybackBehavior.RestartOnTrigger,
+            VolumeDb = 1.5
+        };
+
+        await TriggerCartAsync(timeCart, cancellationToken);
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                int waitMs = (int)Math.Max(200, generated.DurationMs / Math.Max(1.0, SimulationSpeedFactor));
+                await Task.Delay(Math.Min(waitMs + 150, 15000), CancellationToken.None);
+            }
+            finally
+            {
+                lock (_stateLock)
+                {
+                    _activeDeck?.SetDuckGainDb(0.0);
+                }
+            }
+        }, CancellationToken.None);
+
+        return (generated.SpokenText, generated.FilePath, generated.DurationMs);
+    }
+
+    public IReadOnlyList<string> GetAvailableVoiceNames() => BroadcastTimeAnnouncer.GetInstalledVoices();
+
+    public void ConfigureSilenceDetection(double thresholdDb, double timeoutSeconds, bool enabled = true)
+    {
+        _silenceThresholdDb = Math.Clamp(thresholdDb, -90.0, -20.0);
+        _silenceTimeoutSeconds = Math.Clamp(timeoutSeconds, 1.0, 300.0);
+        _silenceDetectionEnabled = enabled;
+    }
+
+    public IReadOnlyList<AudioDeviceDto> GetAvailableAudioDevices()
+    {
+        var devices = new List<AudioDeviceDto>();
+
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            foreach (var endpoint in enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active))
+            {
+                devices.Add(new AudioDeviceDto
+                {
+                    Id = endpoint.ID,
+                    DeviceIdentifier = endpoint.ID,
+                    FriendlyName = endpoint.FriendlyName,
+                    DeviceRole = AudioDeviceRole.PrimaryOutput,
+                    DriverType = AudioDriverType.WasapiShared,
+                    Channels = 2,
+                    SampleRate = MasterSampleRate,
+                    BufferMs = 100,
+                    IsAvailable = true,
+                    IsActive = _activeOutputDeviceName.Contains(endpoint.FriendlyName, StringComparison.OrdinalIgnoreCase)
+                });
+            }
+
+            foreach (var rec in enumerator.EnumerateAudioEndPoints(DataFlow.Capture, DeviceState.Active))
+            {
+                devices.Add(new AudioDeviceDto
+                {
+                    Id = rec.ID,
+                    DeviceIdentifier = rec.ID,
+                    FriendlyName = rec.FriendlyName,
+                    DeviceRole = AudioDeviceRole.LiveInput,
+                    DriverType = AudioDriverType.WasapiShared,
+                    Channels = 2,
+                    SampleRate = MasterSampleRate,
+                    BufferMs = 60,
+                    IsAvailable = true
+                });
+            }
+        }
+        catch
+        {
+            // Ignore WASAPI enumeration errors on systems without audio service
+        }
+
+        try
+        {
+            if (AsioOut.isSupported())
+            {
+                foreach (var asioName in AsioOut.GetDriverNames())
+                {
+                    devices.Add(new AudioDeviceDto
+                    {
+                        Id = $"ASIO:{asioName}",
+                        DeviceIdentifier = asioName,
+                        FriendlyName = $"ASIO: {asioName}",
+                        DeviceRole = AudioDeviceRole.PrimaryOutput,
+                        DriverType = AudioDriverType.Asio,
+                        Channels = 2,
+                        SampleRate = MasterSampleRate,
+                        BufferMs = 50,
+                        IsAvailable = true
+                    });
+                }
+            }
+        }
+        catch
+        {
+            // Ignore ASIO enumeration errors
+        }
+
+        // Always expose the Virtual Broadcast Clock device for backup/failover & studio monitoring
+        devices.Add(new AudioDeviceDto
+        {
+            Id = "VIRTUAL-CLOCK-01",
+            DeviceIdentifier = "VIRTUAL-CLOCK-01",
+            FriendlyName = "Krystal Virtual Broadcast Clock (Failover Bus)",
+            DeviceRole = AudioDeviceRole.BackupOutput,
+            DriverType = AudioDriverType.VirtualBroadcastClock,
+            Channels = 2,
+            SampleRate = MasterSampleRate,
+            BufferMs = 50,
+            IsAvailable = true,
+            IsActive = _hardwarePlayer == null
+        });
+
+        return devices;
+    }
+
+    public Task SwitchOutputDeviceAsync(AudioDeviceDto targetDevice, bool isFailover = false, string reason = "Operator switch", CancellationToken cancellationToken = default)
+    {
+        string previous = _activeOutputDeviceName;
+        InitializeOutputDevice(targetDevice, isFailover);
+
+        OutputDeviceStateChanged?.Invoke(this, new AudioDeviceStateChangedEventArgs(
+            previous,
+            _activeOutputDeviceName,
+            isFailover,
+            reason));
+
+        return Task.CompletedTask;
+    }
+
+    public PrelistenStatusDto GetPrelistenStatus()
+    {
+        lock (_stateLock)
+        {
+            long total = _prelistenDeck?.EffectiveDurationMs ?? (_prelistenMedia?.DurationMs ?? 0);
+            long elapsed = _prelistenDeck?.ElapsedMs ?? 0;
+            long remaining = _prelistenDeck?.RemainingMs ?? 0;
+            double progress = total > 0 ? Math.Clamp((double)elapsed * 100.0 / total, 0.0, 100.0) : 0.0;
+
+            return new PrelistenStatusDto
+            {
+                Status = _prelistenStatus,
+                CurrentMedia = _prelistenMedia,
+                ElapsedMs = elapsed,
+                RemainingMs = remaining,
+                TotalDurationMs = total,
+                ProgressPercent = progress,
+                LeftLevelDb = _prelistenBus.LeftPeakDb,
+                RightLevelDb = _prelistenBus.RightPeakDb,
+                VolumeDb = _prelistenBus.MasterGainDb,
+                MonitorDeviceName = _monitorOutputDeviceName,
+                CueInMs = _prelistenMedia?.CueInMs ?? 0,
+                CueOutMs = _prelistenMedia?.CueOutMs ?? 0,
+                IntroMs = _prelistenMedia?.IntroMs ?? 0,
+                OutroMs = _prelistenMedia?.OutroMs ?? 0
+            };
+        }
+    }
+
+    public Task StartPrelistenAsync(MediaItemDto media, long? startAtMs = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(media);
+
+        if (string.IsNullOrWhiteSpace(media.FilePath) || !File.Exists(media.FilePath))
+            throw new FileNotFoundException($"Prelisten audio file not found: '{media.FilePath}'", media.FilePath);
+
+        var stream = BroadcastAudioDecoder.OpenAudioStream(media.FilePath);
+        var cueQueueItem = new QueueItemDto
+        {
+            Id = $"PFL-{media.Id}",
+            MediaId = media.Id,
+            MediaNumber = media.MediaNumber,
+            Title = media.Title,
+            Artist = media.Artist,
+            CategoryName = media.CategoryName,
+            FilePath = media.FilePath,
+            DurationMs = media.DurationMs,
+            CustomStartMs = 0, // Allow full file scrubbing in Prelisten/PFL deck
+            CustomEndMs = 0,
+            TrackGainDb = media.TrackGainDb
+        };
+
+        var newPflDeck = new ActiveDeckChannel($"PFL-{Guid.NewGuid():N}", cueQueueItem, stream, MasterSampleRate, MasterChannels);
+        if (startAtMs.HasValue && startAtMs.Value > 0)
+        {
+            newPflDeck.SeekToMs(startAtMs.Value);
+        }
+        else if (media.CueInMs > 0)
+        {
+            newPflDeck.SeekToMs(media.CueInMs);
+        }
+
+        lock (_stateLock)
+        {
+            if (_prelistenDeck != null)
+            {
+                _prelistenMixer.RemoveMixerInput(_prelistenDeck.SampleProvider);
+                _prelistenDeck.Dispose();
+            }
+
+            _prelistenDeck = newPflDeck;
+            _prelistenMedia = media;
+            _prelistenMixer.AddMixerInput(newPflDeck.SampleProvider);
+            _prelistenStatus = PlaybackStatus.Playing;
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task PausePrelistenAsync(CancellationToken cancellationToken = default)
+    {
+        lock (_stateLock)
+        {
+            if (_prelistenDeck != null && _prelistenStatus == PlaybackStatus.Playing)
+            {
+                _prelistenDeck.IsPaused = true;
+                _prelistenStatus = PlaybackStatus.Paused;
+            }
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task ResumePrelistenAsync(CancellationToken cancellationToken = default)
+    {
+        lock (_stateLock)
+        {
+            if (_prelistenDeck != null && _prelistenStatus == PlaybackStatus.Paused)
+            {
+                _prelistenDeck.IsPaused = false;
+                _prelistenStatus = PlaybackStatus.Playing;
+            }
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task StopPrelistenAsync(CancellationToken cancellationToken = default)
+    {
+        lock (_stateLock)
+        {
+            if (_prelistenDeck != null)
+            {
+                _prelistenMixer.RemoveMixerInput(_prelistenDeck.SampleProvider);
+                _prelistenDeck.Dispose();
+                _prelistenDeck = null;
+            }
+            _prelistenStatus = PlaybackStatus.Stopped;
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task SeekPrelistenAsync(long positionMs, CancellationToken cancellationToken = default)
+    {
+        lock (_stateLock)
+        {
+            _prelistenDeck?.SeekToMs(positionMs);
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task SetPrelistenVolumeAsync(double volumeDb, CancellationToken cancellationToken = default)
+    {
+        _prelistenBus.MasterGainDb = Math.Clamp(volumeDb, -60.0, 12.0);
+        return Task.CompletedTask;
+    }
+
+    public Task SwitchMonitorDeviceAsync(AudioDeviceDto monitorDevice, CancellationToken cancellationToken = default)
+    {
+        InitializePrelistenMonitorDevice(monitorDevice);
+        return Task.CompletedTask;
+    }
+
+    private async Task RunEngineSupervisorLoopAsync(CancellationToken token)
+    {
+        const int TickMs = 25;
+        int samplesPerTick = (MasterSampleRate * MasterChannels * TickMs) / 1000;
+        float[] virtualBuffer = new float[samplesPerTick * 4];
+        var sw = Stopwatch.StartNew();
+        long lastTickMs = sw.ElapsedMilliseconds;
+
+        while (!token.IsCancellationRequested)
+        {
+            try
+            {
+                await Task.Delay(TickMs, token);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+
+            long nowMs = sw.ElapsedMilliseconds;
+            long deltaMs = Math.Max(1, nowMs - lastTickMs);
+            lastTickMs = nowMs;
+
+            // If running without a physical hardware pull thread (or if hardware player stopped/faulted),
+            // pull samples deterministically from _masterBus at exact wall-clock rate (multiplied by SimulationSpeedFactor).
+            if (_hardwarePlayer == null || _hardwarePlayer.PlaybackState != PlaybackState.Playing)
+            {
+                if (_hardwarePlayer != null && _hardwarePlayer.PlaybackState != PlaybackState.Playing)
+                {
+                    // Hardware output device faulted or disconnected! Failover to backup output device immediately.
+                    var fallback = _backupDevice ?? new AudioDeviceDto
+                    {
+                        DeviceIdentifier = "VIRTUAL-CLOCK-01",
+                        FriendlyName = "Backup Virtual Broadcast Bus",
+                        DriverType = AudioDriverType.VirtualBroadcastClock
+                    };
+                    await SwitchOutputDeviceAsync(fallback, isFailover: true, reason: "Primary audio output device disconnected or stopped unexpectedly.");
+                }
+
+                int framesToPull = (int)((MasterSampleRate * deltaMs * SimulationSpeedFactor) / 1000.0);
+                int floatsToPull = Math.Clamp(framesToPull * MasterChannels, MasterChannels, virtualBuffer.Length);
+                _masterBus.Read(virtualBuffer, 0, floatsToPull);
+            }
+
+            if (_prelistenHardwarePlayer == null || _prelistenHardwarePlayer.PlaybackState != PlaybackState.Playing)
+            {
+                int framesToPull = (int)((MasterSampleRate * deltaMs * SimulationSpeedFactor) / 1000.0);
+                int floatsToPull = Math.Clamp(framesToPull * MasterChannels, MasterChannels, virtualBuffer.Length);
+                _prelistenBus.Read(virtualBuffer, 0, floatsToPull);
+            }
+
+            ActiveDeckChannel? completedDeck = null;
+            ActiveDeckChannel? completedFadingDeck = null;
+            AudioPositionChangedEventArgs? positionArgs = null;
+            AudioCrossfadeTriggerEventArgs? crossfadeArgs = null;
+
+            lock (_stateLock)
+            {
+                if (_fadingOutDeck != null && _fadingOutDeck.IsFinished)
+                {
+                    _masterMixer.RemoveMixerInput(_fadingOutDeck.SampleProvider);
+                    completedFadingDeck = _fadingOutDeck;
+                    _fadingOutDeck = null;
+                    if (_activeDeck != null && Status == PlaybackStatus.Crossfading)
+                    {
+                        Status = PlaybackStatus.Playing;
+                    }
+                }
+
+                if (_prelistenDeck != null && _prelistenDeck.IsFinished)
+                {
+                    _prelistenMixer.RemoveMixerInput(_prelistenDeck.SampleProvider);
+                    _prelistenDeck.Dispose();
+                    _prelistenDeck = null;
+                    _prelistenStatus = PlaybackStatus.Stopped;
+                }
+
+                if (_activeDeck != null)
+                {
+                    if (_activeDeck.IsFinished)
+                    {
+                        _masterMixer.RemoveMixerInput(_activeDeck.SampleProvider);
+                        completedDeck = _activeDeck;
+                        _activeDeck = null;
+                        Status = PlaybackStatus.Stopped;
+                    }
+                    else
+                    {
+                        positionArgs = new AudioPositionChangedEventArgs(
+                            _activeDeck.PlaybackEventId,
+                            _activeDeck.ElapsedMs,
+                            _activeDeck.RemainingMs,
+                            _activeDeck.EffectiveDurationMs,
+                            _masterBus.LeftPeakDb,
+                            _masterBus.RightPeakDb);
+
+                        int cfMs = _activeDeck.Item.CrossfadeMs > 0 ? _activeDeck.Item.CrossfadeMs : DefaultCrossfadeMs;
+                        if (!_activeDeck.CrossfadeEventRaised &&
+                            cfMs > 0 &&
+                            _activeDeck.EffectiveDurationMs > cfMs * 2 &&
+                            _activeDeck.RemainingMs <= cfMs &&
+                            Status == PlaybackStatus.Playing)
+                        {
+                            _activeDeck.CrossfadeEventRaised = true;
+                            crossfadeArgs = new AudioCrossfadeTriggerEventArgs(
+                                _activeDeck.PlaybackEventId,
+                                _activeDeck.Item,
+                                _activeDeck.RemainingMs);
+                        }
+                    }
+                }
+            }
+
+            // Cleanup finished carts
+            foreach (var kvp in _activeCarts.ToArray())
+            {
+                if (kvp.Value.IsFinished)
+                {
+                    if (_activeCarts.TryRemove(kvp.Key, out var cart))
+                    {
+                        _masterMixer.RemoveMixerInput(cart.SampleProvider);
+                        cart.Dispose();
+                    }
+                }
+            }
+
+            if (completedFadingDeck != null)
+            {
+                FinalizeDeck(completedFadingDeck, PlaybackRecordStatus.Completed);
+            }
+
+            if (completedDeck != null)
+            {
+                FinalizeDeck(completedDeck, PlaybackRecordStatus.Completed);
+            }
+
+            if (positionArgs != null)
+            {
+                PositionChanged?.Invoke(this, positionArgs);
+            }
+
+            if (crossfadeArgs != null)
+            {
+                CrossfadePointReached?.Invoke(this, crossfadeArgs);
+            }
+
+            EvaluateSilenceDetection();
+        }
+    }
+
+    private void EvaluateSilenceDetection()
+    {
+        if (!_silenceDetectionEnabled) return;
+
+        // Do not raise false silence alarms when Live Input presenter is active or when intentionally paused
+        if (IsLiveInputEnabled || Status == PlaybackStatus.Paused || Status == PlaybackStatus.Stopped)
+        {
+            if (_isInSilenceAlertState)
+            {
+                _isInSilenceAlertState = false;
+                _silenceBeganAtUtc = null;
+                SilenceResolved?.Invoke(this, EventArgs.Empty);
+            }
+            return;
+        }
+
+        double maxPeakDb = Math.Max(_masterBus.LeftPeakDb, _masterBus.RightPeakDb);
+        if (maxPeakDb < _silenceThresholdDb)
+        {
+            _silenceBeganAtUtc ??= DateTime.UtcNow;
+            double elapsedSilenceSec = (DateTime.UtcNow - _silenceBeganAtUtc.Value).TotalSeconds * SimulationSpeedFactor;
+            if (elapsedSilenceSec >= _silenceTimeoutSeconds && !_isInSilenceAlertState)
+            {
+                _isInSilenceAlertState = true;
+                SilenceDetected?.Invoke(this, new SilenceDetectedEventArgs(
+                    _silenceBeganAtUtc.Value,
+                    elapsedSilenceSec,
+                    maxPeakDb,
+                    _silenceThresholdDb));
+            }
+        }
+        else
+        {
+            _silenceBeganAtUtc = null;
+            if (_isInSilenceAlertState)
+            {
+                _isInSilenceAlertState = false;
+                SilenceResolved?.Invoke(this, EventArgs.Empty);
+            }
+        }
+    }
+
+    private void FinalizeDeck(ActiveDeckChannel deck, PlaybackRecordStatus status)
+    {
+        try
+        {
+            DateTime endedAtUtc = DateTime.UtcNow;
+            long playedMs = Math.Max(deck.ElapsedMs, (long)((endedAtUtc - deck.StartedAtUtc).TotalMilliseconds * SimulationSpeedFactor));
+            playedMs = Math.Min(playedMs, deck.EffectiveDurationMs);
+
+            PlaybackCompleted?.Invoke(this, new AudioPlaybackCompletedEventArgs(
+                deck.PlaybackEventId,
+                deck.Item,
+                deck.StartedAtUtc,
+                endedAtUtc,
+                playedMs,
+                status,
+                _activeOutputDeviceName));
+        }
+        finally
+        {
+            deck.Dispose();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Dispose();
+        if (_engineLoopTask != null)
+        {
+            try { await _engineLoopTask; } catch { }
+        }
+    }
+
+    public void Dispose()
+    {
+        _engineLoopCts?.Cancel();
+        _hardwarePlayer?.Stop();
+        _hardwarePlayer?.Dispose();
+        _prelistenHardwarePlayer?.Stop();
+        _prelistenHardwarePlayer?.Dispose();
+        _liveInputDevice?.StopRecording();
+        _liveInputDevice?.Dispose();
+        _activeDeck?.Dispose();
+        _fadingOutDeck?.Dispose();
+        _prelistenDeck?.Dispose();
+        foreach (var cart in _activeCarts.Values) cart.Dispose();
+        _activeCarts.Clear();
+    }
+}
+

@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="8.0.10" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\KrystalPlayout.Service\KrystalPlayout.Service.csproj" />
+    <ProjectReference Include="..\..\src\KrystalPlayout.API\KrystalPlayout.API.csproj" />
+    <ProjectReference Include="..\..\src\KrystalPlayout.RTMS\KrystalPlayout.RTMS.csproj" />
+    <ProjectReference Include="..\..\src\KrystalPlayout.Audio\KrystalPlayout.Audio.csproj" />
+    <ProjectReference Include="..\..\src\KrystalPlayout.Scheduler\KrystalPlayout.Scheduler.csproj" />
+    <ProjectReference Include="..\..\src\KrystalPlayout.Data\KrystalPlayout.Data.csproj" />
+    <ProjectReference Include="..\..\src\KrystalPlayout.Core\KrystalPlayout.Core.csproj" />
+    <ProjectReference Include="..\..\src\KrystalPlayout.Shared\KrystalPlayout.Shared.csproj" />
+  </ItemGroup>
+</Project>
+

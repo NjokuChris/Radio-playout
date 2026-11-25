@@ -1,0 +1,39 @@
+{
+  "runtimeTarget": {
+    "name": ".NETCoreApp,Version=v8.0",
+    "signature": ""
+  },
+  "compilationOptions": {},
+  "targets": {
+    ".NETCoreApp,Version=v8.0": {
+      "KrystalPlayout.Core/1.0.0": {
+        "dependencies": {
+          "KrystalPlayout.Shared": "1.0.0"
+        },
+        "runtime": {
+          "KrystalPlayout.Core.dll": {}
+        }
+      },
+      "KrystalPlayout.Shared/1.0.0": {
+        "runtime": {
+          "KrystalPlayout.Shared.dll": {
+            "assemblyVersion": "1.0.0",
+            "fileVersion": "1.0.0.0"
+          }
+        }
+      }
+    }
+  },
+  "libraries": {
+    "KrystalPlayout.Core/1.0.0": {
+      "type": "project",
+      "serviceable": false,
+      "sha512": ""
+    },
+    "KrystalPlayout.Shared/1.0.0": {
+      "type": "project",
+      "serviceable": false,
+      "sha512": ""
+    }
+  }
+}

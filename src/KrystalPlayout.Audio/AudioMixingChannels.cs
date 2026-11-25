@@ -1,0 +1,322 @@
+using NAudio.Wave;
+using NAudio.Wave.SampleProviders;
+using KrystalPlayout.Shared;
+
+namespace KrystalPlayout.Audio;
+
+internal sealed class ActiveDeckChannel : IDisposable
+{
+    private readonly WaveStream _sourceStream;
+    private readonly DeckGainAndEnvelopeSampleProvider _envelopeProvider;
+    private readonly long _startOffsetMs;
+    private readonly long _endPositionMs;
+
+    public string PlaybackEventId { get; }
+    public QueueItemDto Item { get; }
+    public DateTime StartedAtUtc { get; }
+    public ISampleProvider SampleProvider => _envelopeProvider;
+    public bool CrossfadeEventRaised { get; set; }
+
+    public bool IsPaused
+    {
+        get => _envelopeProvider.IsPaused;
+        set => _envelopeProvider.IsPaused = value;
+    }
+
+    public bool IsFinished => _envelopeProvider.IsFinished || CurrentStreamMs >= _endPositionMs;
+
+    private long CurrentStreamMs => (long)_sourceStream.CurrentTime.TotalMilliseconds;
+
+    public long ElapsedMs => Math.Max(0, CurrentStreamMs - _startOffsetMs);
+    public long EffectiveDurationMs => Math.Max(1, _endPositionMs - _startOffsetMs);
+    public long RemainingMs => Math.Max(0, _endPositionMs - CurrentStreamMs);
+
+    public ActiveDeckChannel(
+        string playbackEventId,
+        QueueItemDto item,
+        WaveStream sourceStream,
+        int targetSampleRate,
+        int targetChannels)
+    {
+        PlaybackEventId = playbackEventId;
+        Item = item;
+        StartedAtUtc = DateTime.UtcNow;
+        _sourceStream = sourceStream;
+
+        long totalStreamMs = (long)Math.Max(1, sourceStream.TotalTime.TotalMilliseconds);
+        _startOffsetMs = Math.Clamp(item.CustomStartMs, 0, Math.Max(0, totalStreamMs - 50));
+        _endPositionMs = item.CustomEndMs > _startOffsetMs && item.CustomEndMs <= totalStreamMs
+            ? item.CustomEndMs
+            : totalStreamMs;
+
+        if (_startOffsetMs > 0)
+        {
+            _sourceStream.CurrentTime = TimeSpan.FromMilliseconds(_startOffsetMs);
+        }
+
+        ISampleProvider pipeline = _sourceStream.ToSampleProvider();
+        pipeline = NormalizeFormat(pipeline, targetSampleRate, targetChannels);
+
+        float linearGain = (float)Math.Pow(10.0, item.TrackGainDb / 20.0);
+        _envelopeProvider = new DeckGainAndEnvelopeSampleProvider(pipeline, linearGain, () => CurrentStreamMs >= _endPositionMs);
+    }
+
+    public void BeginFadeIn(int durationMs) => _envelopeProvider.BeginFadeIn(durationMs);
+    public void BeginFadeOut(int durationMs) => _envelopeProvider.BeginFadeOut(durationMs);
+    public void SetDuckGainDb(double duckDb) => _envelopeProvider.SetDuckGainDb(duckDb);
+
+    public void SeekToMs(long positionMs)
+    {
+        long target = Math.Clamp(_startOffsetMs + positionMs, _startOffsetMs, _endPositionMs);
+        _sourceStream.CurrentTime = TimeSpan.FromMilliseconds(target);
+    }
+
+    internal static ISampleProvider NormalizeFormat(ISampleProvider input, int targetSampleRate, int targetChannels)
+    {
+        ISampleProvider current = input;
+        if (current.WaveFormat.Channels == 1 && targetChannels == 2)
+        {
+            current = new MonoToStereoSampleProvider(current);
+        }
+        else if (current.WaveFormat.Channels > 2 && targetChannels == 2)
+        {
+            var multi = new MultiplexingSampleProvider(new[] { current }, 2);
+            multi.ConnectInputToOutput(0, 0);
+            multi.ConnectInputToOutput(1, 1);
+            current = multi;
+        }
+
+        if (current.WaveFormat.SampleRate != targetSampleRate)
+        {
+            current = new WdlResamplingSampleProvider(current, targetSampleRate);
+        }
+
+        return current;
+    }
+
+    public void Dispose()
+    {
+        _sourceStream.Dispose();
+    }
+}
+
+internal sealed class ActiveCartChannel : IDisposable
+{
+    private readonly WaveStream _sourceStream;
+    private readonly DeckGainAndEnvelopeSampleProvider _envelopeProvider;
+    private readonly CartWallItemDto _cart;
+
+    public ISampleProvider SampleProvider => _envelopeProvider;
+    public bool IsFinished => _envelopeProvider.IsFinished;
+
+    public ActiveCartChannel(CartWallItemDto cart, WaveStream sourceStream, int targetSampleRate, int targetChannels)
+    {
+        _cart = cart;
+        _sourceStream = sourceStream;
+        ISampleProvider pipeline = _sourceStream.ToSampleProvider();
+        pipeline = ActiveDeckChannel.NormalizeFormat(pipeline, targetSampleRate, targetChannels);
+
+        float linearGain = (float)Math.Pow(10.0, cart.VolumeDb / 20.0);
+        _envelopeProvider = new DeckGainAndEnvelopeSampleProvider(
+            pipeline,
+            linearGain,
+            () => false,
+            loopStream: cart.PlaybackBehavior == CartPlaybackBehavior.LoopUntilStopped ? _sourceStream : null);
+    }
+
+    public void Dispose()
+    {
+        _sourceStream.Dispose();
+    }
+}
+
+internal sealed class DeckGainAndEnvelopeSampleProvider : ISampleProvider
+{
+    private readonly ISampleProvider _source;
+    private readonly float _baseGain;
+    private readonly Func<bool> _hasReachedEndBoundary;
+    private readonly WaveStream? _loopStream;
+
+    private float _duckMultiplier = 1.0f;
+    private int _fadeTotalSamples;
+    private int _fadeCurrentSample;
+    private float _fadeStartMultiplier = 1.0f;
+    private float _fadeEndMultiplier = 1.0f;
+    private bool _isFadingOutToComplete;
+
+    public WaveFormat WaveFormat => _source.WaveFormat;
+    public bool IsPaused { get; set; }
+    public bool IsFinished { get; private set; }
+
+    public DeckGainAndEnvelopeSampleProvider(
+        ISampleProvider source,
+        float baseGain,
+        Func<bool> hasReachedEndBoundary,
+        WaveStream? loopStream = null)
+    {
+        _source = source;
+        _baseGain = baseGain;
+        _hasReachedEndBoundary = hasReachedEndBoundary;
+        _loopStream = loopStream;
+    }
+
+    public void SetDuckGainDb(double duckDb)
+    {
+        _duckMultiplier = (float)Math.Pow(10.0, Math.Clamp(duckDb, -40.0, 0.0) / 20.0);
+    }
+
+    public void BeginFadeIn(int durationMs)
+    {
+        _fadeTotalSamples = Math.Max(1, (WaveFormat.SampleRate * WaveFormat.Channels * durationMs) / 1000);
+        _fadeCurrentSample = 0;
+        _fadeStartMultiplier = 0.0f;
+        _fadeEndMultiplier = 1.0f;
+        _isFadingOutToComplete = false;
+    }
+
+    public void BeginFadeOut(int durationMs)
+    {
+        _fadeTotalSamples = Math.Max(1, (WaveFormat.SampleRate * WaveFormat.Channels * durationMs) / 1000);
+        _fadeCurrentSample = 0;
+        _fadeStartMultiplier = 1.0f;
+        _fadeEndMultiplier = 0.0f;
+        _isFadingOutToComplete = true;
+    }
+
+    public int Read(float[] buffer, int offset, int count)
+    {
+        if (IsFinished)
+        {
+            Array.Clear(buffer, offset, count);
+            return 0;
+        }
+
+        if (IsPaused)
+        {
+            Array.Clear(buffer, offset, count);
+            return count;
+        }
+
+        if (_hasReachedEndBoundary())
+        {
+            IsFinished = true;
+            Array.Clear(buffer, offset, count);
+            return 0;
+        }
+
+        int read = _source.Read(buffer, offset, count);
+        if (read == 0 && _loopStream != null)
+        {
+            _loopStream.Position = 0;
+            read = _source.Read(buffer, offset, count);
+        }
+
+        if (read == 0)
+        {
+            IsFinished = true;
+            return 0;
+        }
+
+        for (int i = 0; i < read; i++)
+        {
+            float env = 1.0f;
+            if (_fadeTotalSamples > 0)
+            {
+                if (_fadeCurrentSample < _fadeTotalSamples)
+                {
+                    float t = (float)_fadeCurrentSample / _fadeTotalSamples;
+                    env = _fadeStartMultiplier + (_fadeEndMultiplier - _fadeStartMultiplier) * t;
+                    _fadeCurrentSample++;
+                }
+                else
+                {
+                    env = _fadeEndMultiplier;
+                    if (_isFadingOutToComplete)
+                    {
+                        IsFinished = true;
+                    }
+                }
+            }
+
+            buffer[offset + i] = Math.Clamp(buffer[offset + i] * _baseGain * _duckMultiplier * env, -1.0f, 1.0f);
+        }
+
+        return read;
+    }
+}
+
+internal sealed class MasterMeterAndGainSampleProvider : ISampleProvider
+{
+    private readonly ISampleProvider _source;
+    private float _masterLinearGain = 1.0f;
+    private double _masterGainDb;
+    private float _duckingLinearGain = 1.0f;
+    private double _duckingDb;
+
+    public WaveFormat WaveFormat => _source.WaveFormat;
+
+    public double MasterGainDb
+    {
+        get => _masterGainDb;
+        set
+        {
+            _masterGainDb = value;
+            _masterLinearGain = (float)Math.Pow(10.0, value / 20.0);
+        }
+    }
+
+    public double DuckingDb
+    {
+        get => _duckingDb;
+        set
+        {
+            _duckingDb = value;
+            _duckingLinearGain = (float)Math.Pow(10.0, value / 20.0);
+        }
+    }
+
+    public double LeftPeakDb { get; private set; } = -96.0;
+    public double RightPeakDb { get; private set; } = -96.0;
+
+    public MasterMeterAndGainSampleProvider(ISampleProvider source)
+    {
+        _source = source;
+    }
+
+    public int Read(float[] buffer, int offset, int count)
+    {
+        int read = _source.Read(buffer, offset, count);
+        if (read <= 0)
+        {
+            LeftPeakDb = -96.0;
+            RightPeakDb = -96.0;
+            return read;
+        }
+
+        float maxLeft = 0f;
+        float maxRight = 0f;
+        float gain = _masterLinearGain * _duckingLinearGain;
+
+        for (int i = 0; i < read; i += 2)
+        {
+            float l = Math.Clamp(buffer[offset + i] * gain, -1.0f, 1.0f);
+            buffer[offset + i] = l;
+            float absL = Math.Abs(l);
+            if (absL > maxLeft) maxLeft = absL;
+
+            if (i + 1 < read)
+            {
+                float r = Math.Clamp(buffer[offset + i + 1] * gain, -1.0f, 1.0f);
+                buffer[offset + i + 1] = r;
+                float absR = Math.Abs(r);
+                if (absR > maxRight) maxRight = absR;
+            }
+        }
+
+        LeftPeakDb = maxLeft > 0.000015f ? Math.Max(-96.0, 20.0 * Math.Log10(maxLeft)) : -96.0;
+        RightPeakDb = maxRight > 0.000015f ? Math.Max(-96.0, 20.0 * Math.Log10(maxRight)) : -96.0;
+
+        return read;
+    }
+}
+

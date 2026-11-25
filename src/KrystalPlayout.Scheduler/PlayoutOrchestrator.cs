@@ -1,0 +1,850 @@
+using System.Collections.Concurrent;
+using KrystalPlayout.Core;
+using KrystalPlayout.Data;
+using KrystalPlayout.Shared;
+
+namespace KrystalPlayout.Scheduler;
+
+/// <summary>
+/// Central Broadcast Playout Orchestrator running inside the independent Windows Background Service.
+/// Coordinates Automated Playout Mode, Live Assist Mode, Queue transitions, Scheduled Events,
+/// Commercial Break insertion, Silence Detection fallback recovery, and persistent Playback Logging.
+/// </summary>
+public sealed class PlayoutOrchestrator : IDisposable
+{
+    private readonly IAudioEngine _audioEngine;
+    private readonly PlayoutRepository _repository;
+    private readonly BroadcastScheduleEvaluator _scheduler;
+    private readonly SemaphoreSlim _queueLock = new(1, 1);
+    private readonly ConcurrentDictionary<string, string> _activeAlerts = new();
+
+    private List<QueueItemDto> _queue = new();
+    private SilenceIncidentDto? _activeSilenceIncident;
+    private bool _hasOperatorStartedAutomation;
+    private string _lastAnnouncedMinuteKey = string.Empty;
+
+    public OperatingMode OperatingMode { get; private set; } = OperatingMode.Automated;
+    public ModeTransitionPolicy TransitionPolicy { get; set; } = ModeTransitionPolicy.FinishCurrentTrackThenApply;
+    public bool AutoFallbackOnSilence { get; set; } = true;
+    public TimeAnnouncerConfigDto TimeAnnouncerConfig { get; private set; } = new();
+    public string RtmsSyncStatus { get; set; } = "Ready";
+    public int PendingRtmsSyncCount { get; set; }
+
+    public event EventHandler<PlaybackTelemetryDto>? TelemetryUpdated;
+    public event EventHandler<IReadOnlyList<QueueItemDto>>? QueueUpdated;
+    public event EventHandler<PlaybackLogDto>? PlaybackLogged;
+
+    public PlayoutOrchestrator(
+        IAudioEngine audioEngine,
+        PlayoutRepository repository,
+        BroadcastScheduleEvaluator scheduler)
+    {
+        _audioEngine = audioEngine;
+        _repository = repository;
+        _scheduler = scheduler;
+
+        _audioEngine.PlaybackStarted += OnEnginePlaybackStarted;
+        _audioEngine.PlaybackCompleted += OnEnginePlaybackCompleted;
+        _audioEngine.PositionChanged += OnEnginePositionChanged;
+        _audioEngine.CrossfadePointReached += OnEngineCrossfadePointReached;
+        _audioEngine.OutputDeviceStateChanged += OnEngineOutputDeviceStateChanged;
+        _audioEngine.SilenceDetected += OnEngineSilenceDetected;
+        _audioEngine.SilenceResolved += OnEngineSilenceResolved;
+    }
+
+    public async Task InitializeAsync(CancellationToken ct = default)
+    {
+        await _repository.InitializeDatabaseAsync(ct);
+
+        string? savedMode = await _repository.GetSettingAsync("OperatingMode", ct);
+        if (Enum.TryParse<OperatingMode>(savedMode, ignoreCase: true, out var mode))
+        {
+            OperatingMode = mode;
+        }
+
+        string? savedTimeConfigJson = await _repository.GetSettingAsync("TimeAnnouncerConfigJson", ct);
+        if (!string.IsNullOrWhiteSpace(savedTimeConfigJson))
+        {
+            try
+            {
+                var loadedCfg = System.Text.Json.JsonSerializer.Deserialize<TimeAnnouncerConfigDto>(savedTimeConfigJson);
+                if (loadedCfg != null) TimeAnnouncerConfig = loadedCfg;
+            }
+            catch { }
+        }
+        else
+        {
+            string? stationName = await _repository.GetSettingAsync("StationName", ct);
+            if (!string.IsNullOrWhiteSpace(stationName))
+            {
+                TimeAnnouncerConfig = TimeAnnouncerConfig with { StationName = stationName };
+            }
+        }
+
+        // Recover persistent queue from SQLite
+        _queue = await _repository.GetQueueAsync(ct);
+
+        // Safe recovery rule: any track that was left in 'Started' state from an unexpected crash or power outage
+        // is marked as 'Interrupted' rather than falsely claiming 'Completed' or resuming mid-advertisement.
+        var recentLogs = await _repository.GetPlaybackLogsAsync(50, ct);
+        foreach (var log in recentLogs.Where(l => l.CompletionStatus == PlaybackRecordStatus.Started))
+        {
+            var recoveredLog = log with
+            {
+                EndedAtUtc = DateTime.UtcNow,
+                CompletionStatus = PlaybackRecordStatus.Interrupted,
+                ErrorMessage = "Interrupted by service shutdown or power recovery; safe recovery policy applied."
+            };
+            await _repository.RecordPlaybackLogAsync(recoveredLog, enqueueRtmsSyncIfCommercial: false, ct);
+        }
+    }
+
+    /// <summary>
+    /// Safely switches between Automated Playout and Live Assist without stopping active on-air audio.
+    /// </summary>
+    public async Task SetOperatingModeAsync(OperatingMode targetMode, string changedBy = "OPERATOR", CancellationToken ct = default)
+    {
+        OperatingMode previous = OperatingMode;
+        OperatingMode = targetMode;
+
+        await _repository.SetSettingAsync("OperatingMode", targetMode.ToString(), changedBy, ct);
+        await _repository.RecordActivityLogAsync(changedBy, "Operator", "SWITCH_OPERATING_MODE",
+            $"Switched operating mode from {previous} to {targetMode} (Active audio preserved: {_audioEngine.Status}).",
+            "PlayoutOrchestrator", targetMode.ToString(), ct);
+
+        // If switching into Automated mode while the engine is idle, automatically start the queue or fallback playlist
+        if (targetMode == OperatingMode.Automated && _audioEngine.Status == PlaybackStatus.Stopped)
+        {
+            await EnsureAutomatedPlaybackRunningAsync(ct);
+        }
+
+        BroadcastTelemetry();
+    }
+
+    public async Task<IReadOnlyList<QueueItemDto>> GetQueueSnapshotAsync(CancellationToken ct = default)
+    {
+        await _queueLock.WaitAsync(ct);
+        try
+        {
+            ReindexQueuePositions();
+            return _queue.ToList();
+        }
+        finally
+        {
+            _queueLock.Release();
+        }
+    }
+
+    public async Task EnqueueMediaAsync(MediaItemDto media, PlaybackSourceType source = PlaybackSourceType.AutomatedPlaylist, bool insertNext = false, string addedBy = "OPERATOR", CancellationToken ct = default)
+    {
+        var item = new QueueItemDto
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            MediaId = media.Id,
+            MediaNumber = media.MediaNumber,
+            Title = media.Title,
+            Artist = media.Artist,
+            CategoryName = media.CategoryName,
+            FilePath = media.FilePath,
+            DurationMs = media.DurationMs,
+            CustomStartMs = media.CueInMs,
+            CustomEndMs = media.CueOutMs,
+            CrossfadeMs = media.CategoryId == (int)MediaCategoryType.Advertisements ? 0 : _audioEngine.DefaultCrossfadeMs,
+            TrackGainDb = media.TrackGainDb,
+            Source = source,
+            Status = PlaybackRecordStatus.Queued,
+            AddedBy = addedBy
+        };
+
+        await EnqueueItemInternalAsync(item, insertNext, ct);
+    }
+
+    public async Task EnqueueItemInternalAsync(QueueItemDto item, bool insertNext = false, CancellationToken ct = default)
+    {
+        await _queueLock.WaitAsync(ct);
+        try
+        {
+            if (insertNext && _queue.Count > 0)
+            {
+                _queue.Insert(0, item);
+            }
+            else
+            {
+                _queue.Add(item);
+            }
+
+            ReindexQueuePositions();
+            await _repository.SaveQueueAsync(_queue, ct);
+        }
+        finally
+        {
+            _queueLock.Release();
+        }
+
+        QueueUpdated?.Invoke(this, _queue.ToList());
+        BroadcastTelemetry();
+    }
+
+    public async Task RemoveQueueItemAsync(string queueItemId, CancellationToken ct = default)
+    {
+        await _queueLock.WaitAsync(ct);
+        try
+        {
+            _queue.RemoveAll(q => q.Id == queueItemId);
+            ReindexQueuePositions();
+            await _repository.SaveQueueAsync(_queue, ct);
+        }
+        finally
+        {
+            _queueLock.Release();
+        }
+
+        QueueUpdated?.Invoke(this, _queue.ToList());
+        BroadcastTelemetry();
+    }
+
+    public async Task ReorderQueueItemAsync(string queueItemId, int newZeroBasedIndex, CancellationToken ct = default)
+    {
+        await _queueLock.WaitAsync(ct);
+        try
+        {
+            int idx = _queue.FindIndex(q => q.Id == queueItemId);
+            if (idx < 0) return;
+            var item = _queue[idx];
+            // Protect RTMS-locked scheduled commercial breaks from unauthorized manual displacement
+            if (item.IsRtmsLocked) return;
+
+            _queue.RemoveAt(idx);
+            int targetIdx = Math.Clamp(newZeroBasedIndex, 0, _queue.Count);
+            _queue.Insert(targetIdx, item);
+            ReindexQueuePositions();
+            await _repository.SaveQueueAsync(_queue, ct);
+        }
+        finally
+        {
+            _queueLock.Release();
+        }
+
+        QueueUpdated?.Invoke(this, _queue.ToList());
+    }
+
+    public async Task LoadPlaylistIntoQueueAsync(string playlistId, bool replaceExisting = false, CancellationToken ct = default)
+    {
+        var playlists = await _repository.GetPlaylistsAsync(ct);
+        var playlist = playlists.FirstOrDefault(p => p.Id == playlistId);
+        if (playlist == null) return;
+
+        var mediaLibrary = (await _repository.GetMediaLibraryAsync(ct: ct)).ToDictionary(m => m.Id, m => m);
+        var itemsToEnqueue = playlist.Items.ToList();
+
+        if (playlist.ShuffleEnabled && itemsToEnqueue.Count > 1)
+        {
+            itemsToEnqueue = itemsToEnqueue.OrderBy(_ => Random.Shared.Next()).ToList();
+        }
+
+        await _queueLock.WaitAsync(ct);
+        try
+        {
+            if (replaceExisting)
+            {
+                _queue.Clear();
+            }
+
+            foreach (var pi in itemsToEnqueue)
+            {
+                if (!mediaLibrary.TryGetValue(pi.MediaId, out var media)) continue;
+                _queue.Add(new QueueItemDto
+                {
+                    Id = Guid.NewGuid().ToString("N"),
+                    MediaId = media.Id,
+                    MediaNumber = media.MediaNumber,
+                    Title = media.Title,
+                    Artist = media.Artist,
+                    CategoryName = media.CategoryName,
+                    FilePath = media.FilePath,
+                    DurationMs = media.DurationMs,
+                    CustomStartMs = pi.CustomCueInMs > 0 ? pi.CustomCueInMs : media.CueInMs,
+                    CustomEndMs = pi.CustomCueOutMs > 0 ? pi.CustomCueOutMs : media.CueOutMs,
+                    CrossfadeMs = pi.CrossfadeMs,
+                    TrackGainDb = media.TrackGainDb,
+                    Source = PlaybackSourceType.AutomatedPlaylist,
+                    Status = PlaybackRecordStatus.Queued,
+                    AddedBy = $"PLAYLIST:{playlist.Name}"
+                });
+            }
+
+            ReindexQueuePositions();
+            await _repository.SaveQueueAsync(_queue, ct);
+        }
+        finally
+        {
+            _queueLock.Release();
+        }
+
+        QueueUpdated?.Invoke(this, _queue.ToList());
+        BroadcastTelemetry();
+    }
+
+    public void NotifyOperatorStopped()
+    {
+        _hasOperatorStartedAutomation = false;
+    }
+
+    public async Task ClearAllOperationalAndDemoRecordsAsync(CancellationToken ct = default)
+    {
+        _hasOperatorStartedAutomation = false;
+        await _audioEngine.StopAsync(0, PlaybackRecordStatus.Interrupted, ct);
+        await _audioEngine.StopAllCartsAsync(0, ct);
+        await _audioEngine.StopPrelistenAsync(ct);
+
+        await _queueLock.WaitAsync(ct);
+        try
+        {
+            _queue.Clear();
+            await _repository.PurgeAllOperationalAndDemoRecordsAsync(ct);
+        }
+        finally
+        {
+            _queueLock.Release();
+        }
+
+        QueueUpdated?.Invoke(this, _queue.ToList());
+        BroadcastTelemetry();
+    }
+
+    public async Task PlayNextFromQueueAsync(bool crossfade = false, CancellationToken ct = default)
+    {
+        _hasOperatorStartedAutomation = true;
+        while (true)
+        {
+            QueueItemDto? nextItem = null;
+
+            await _queueLock.WaitAsync(ct);
+            try
+            {
+                if (_queue.Count == 0)
+                {
+                    await RefillQueueFromFallbackPlaylistLockedAsync(ct);
+                }
+
+                if (_queue.Count > 0)
+                {
+                    nextItem = _queue[0];
+                    _queue.RemoveAt(0);
+                    ReindexQueuePositions();
+                    await _repository.SaveQueueAsync(_queue, ct);
+                }
+            }
+            finally
+            {
+                _queueLock.Release();
+            }
+
+            QueueUpdated?.Invoke(this, _queue.ToList());
+
+            if (nextItem == null)
+            {
+                BroadcastTelemetry();
+                return;
+            }
+
+            try
+            {
+                await _audioEngine.PlayItemAsync(nextItem, crossfadeFromActive: crossfade, cancellationToken: ct);
+                _activeAlerts.TryRemove("PLAYBACK_ERROR", out _);
+                BroadcastTelemetry();
+                return;
+            }
+            catch (Exception ex)
+            {
+                // Pre-flight or decoder error: log failure and immediately advance to the next valid item in queue
+                _activeAlerts["PLAYBACK_ERROR"] = $"Skipped invalid file '{nextItem.Title}': {ex.Message}";
+                await _repository.RecordErrorLogAsync("ERROR", "PlayoutOrchestrator", $"Failed playing '{nextItem.Title}'", ex.ToString(), ct);
+                if (!string.IsNullOrWhiteSpace(nextItem.ScheduleEventId))
+                {
+                    await _repository.UpdateScheduleEventStatusAsync(nextItem.ScheduleEventId, PlaybackRecordStatus.Failed, null, ex.Message, ct);
+                }
+            }
+        }
+    }
+
+    public async Task PlaySpecificQueueItemNowAsync(string queueItemId, bool crossfade = true, CancellationToken ct = default)
+    {
+        QueueItemDto? target = null;
+        await _queueLock.WaitAsync(ct);
+        try
+        {
+            int idx = _queue.FindIndex(q => q.Id == queueItemId);
+            if (idx >= 0)
+            {
+                target = _queue[idx];
+                _queue.RemoveAt(idx);
+                ReindexQueuePositions();
+                await _repository.SaveQueueAsync(_queue, ct);
+            }
+        }
+        finally
+        {
+            _queueLock.Release();
+        }
+
+        if (target != null)
+        {
+            QueueUpdated?.Invoke(this, _queue.ToList());
+            await _audioEngine.PlayItemAsync(target, crossfadeFromActive: crossfade, cancellationToken: ct);
+            BroadcastTelemetry();
+        }
+    }
+
+    public async Task EnsureAutomatedPlaybackRunningAsync(CancellationToken ct = default)
+    {
+        if (OperatingMode != OperatingMode.Automated) return;
+        if (_audioEngine.Status is PlaybackStatus.Playing or PlaybackStatus.Crossfading or PlaybackStatus.Loading) return;
+        if (_audioEngine.IsLiveInputEnabled) return;
+
+        await PlayNextFromQueueAsync(crossfade: false, ct);
+    }
+
+    /// <summary>
+    /// Periodic tick executed by the background service worker to evaluate scheduled commercial breaks,
+    /// programmes, and jingles, and ensure continuous automated playback.
+    /// </summary>
+    public async Task ExecuteSchedulerTickAsync(DateTime stationLocalNow, CancellationToken ct = default)
+    {
+        var dueActions = await _scheduler.EvaluateDueEventsAsync(
+            stationLocalNow,
+            OperatingMode,
+            _audioEngine.IsLiveInputEnabled,
+            ct);
+
+        foreach (var action in dueActions)
+        {
+            if (action.Media != null)
+            {
+                var scheduledQueueItem = new QueueItemDto
+                {
+                    Id = Guid.NewGuid().ToString("N"),
+                    MediaId = action.Media.Id,
+                    MediaNumber = action.Media.MediaNumber,
+                    Title = action.Media.Title,
+                    Artist = string.IsNullOrWhiteSpace(action.Schedule.ClientName) ? action.Media.Artist : action.Schedule.ClientName,
+                    CategoryName = action.Event.EventType,
+                    FilePath = action.Media.FilePath,
+                    DurationMs = action.Media.DurationMs,
+                    CustomStartMs = action.Media.CueInMs,
+                    CustomEndMs = action.Media.CueOutMs,
+                    CrossfadeMs = action.Event.EventType.Equals("Commercial", StringComparison.OrdinalIgnoreCase) ? 0 : 800,
+                    TrackGainDb = action.Media.TrackGainDb,
+                    Source = action.Event.EventType.Equals("Commercial", StringComparison.OrdinalIgnoreCase)
+                        ? PlaybackSourceType.CommercialBreak
+                        : PlaybackSourceType.ScheduledEvent,
+                    ScheduleEventId = action.Event.Id,
+                    ScheduleId = action.Schedule.Id,
+                    RtmsScheduleId = action.Schedule.RtmsScheduleId,
+                    ClientName = action.Schedule.ClientName,
+                    ContractNumber = action.Schedule.ContractNumber,
+                    ScheduledTime = action.Event.ScheduledTime,
+                    Status = PlaybackRecordStatus.Queued,
+                    AddedBy = $"SCHEDULER:{action.Event.ScheduledTime}"
+                };
+
+                await _repository.UpdateScheduleEventStatusAsync(action.Event.Id, PlaybackRecordStatus.Queued, null, "Queued by broadcast scheduler", ct);
+
+                bool playImmediately = OperatingMode == OperatingMode.Automated &&
+                    !_audioEngine.IsLiveInputEnabled &&
+                    (action.Event.InterruptPolicy is ScheduleInterruptPolicy.HardTimeInterrupt or ScheduleInterruptPolicy.SoftCrossfadeAtScheduledTime ||
+                     _audioEngine.Status == PlaybackStatus.Stopped);
+
+                if (playImmediately)
+                {
+                    bool crossfade = action.Event.InterruptPolicy == ScheduleInterruptPolicy.SoftCrossfadeAtScheduledTime;
+                    await _audioEngine.PlayItemAsync(scheduledQueueItem, crossfadeFromActive: crossfade, cancellationToken: ct);
+                }
+                else
+                {
+                    // Insert at top of queue so it airs immediately after current track (or presents to Live Assist operator)
+                    await EnqueueItemInternalAsync(scheduledQueueItem, insertNext: true, ct);
+                }
+            }
+            else if (action.Playlist != null)
+            {
+                await _repository.UpdateScheduleEventStatusAsync(action.Event.Id, PlaybackRecordStatus.Completed, null, $"Loaded scheduled playlist '{action.Playlist.Name}'", ct);
+                await LoadPlaylistIntoQueueAsync(action.Playlist.Id, replaceExisting: false, ct);
+            }
+        }
+
+        // Only auto-start playback inside the periodic scheduler tick if the operator has already started automated playout
+        // or if a scheduled event was just triggered.
+        if (_hasOperatorStartedAutomation && OperatingMode == OperatingMode.Automated && _audioEngine.Status == PlaybackStatus.Stopped && !_audioEngine.IsLiveInputEnabled)
+        {
+            await EnsureAutomatedPlaybackRunningAsync(ct);
+        }
+
+        // Evaluate automatic broadcast Time Announcer boundaries (:00, :15, :30, :45)
+        await EvaluateAutomaticTimeAnnouncementAsync(stationLocalNow, ct);
+    }
+
+    public async Task SaveTimeAnnouncerConfigAsync(TimeAnnouncerConfigDto config, string updatedBy = "OPERATOR", CancellationToken ct = default)
+    {
+        TimeAnnouncerConfig = config;
+        string json = System.Text.Json.JsonSerializer.Serialize(config);
+        await _repository.SetSettingAsync("TimeAnnouncerConfigJson", json, updatedBy, ct);
+        await _repository.RecordActivityLogAsync(updatedBy, "Operator", "UPDATE_TIME_ANNOUNCER",
+            $"Updated Time Announcer: Enabled={config.Enabled}, Interval={config.Interval}, Format={(config.Use24HourFormat ? "24h" : "12h")}, Pips={config.IncludePipsBeforeTopOfHour}",
+            "TimeAnnouncer", config.Interval.ToString(), ct);
+        BroadcastTelemetry();
+    }
+
+    public async Task<(string SpokenPhrase, long DurationMs)> TriggerTimeAnnouncementAsync(DateTime? customTime = null, string triggeredBy = "OPERATOR", CancellationToken ct = default)
+    {
+        DateTime targetTime = customTime ?? DateTime.Now;
+        DateTime startedAtUtc = DateTime.UtcNow;
+
+        var (phrase, filePath, durationMs) = await _audioEngine.PlayTimeAnnouncementAsync(targetTime, TimeAnnouncerConfig, ct);
+
+        TimeAnnouncerConfig = TimeAnnouncerConfig with
+        {
+            LastAnnouncedSlot = $"{targetTime:HH:mm:ss} ({phrase})"
+        };
+
+        var log = new PlaybackLogDto
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            MediaId = "SYSTEM-TIME-ANNOUNCER",
+            MediaNumber = $"TIME-{targetTime:HHmm}",
+            MediaTitle = $"Time Check: {phrase}",
+            MediaArtist = TimeAnnouncerConfig.StationName,
+            MediaCategory = "Station IDs",
+            ScheduledTime = targetTime.ToString("HH:mm"),
+            StartedAtUtc = startedAtUtc,
+            EndedAtUtc = startedAtUtc.AddMilliseconds(durationMs),
+            PlayedDurationMs = durationMs,
+            ExpectedDurationMs = durationMs,
+            CompletionStatus = PlaybackRecordStatus.Completed,
+            PlaybackSource = PlaybackSourceType.TimeAnnouncement,
+            OutputDevice = _audioEngine.ActiveOutputDeviceName
+        };
+
+        await _repository.RecordPlaybackLogAsync(log, enqueueRtmsSyncIfCommercial: false, ct);
+        PlaybackLogged?.Invoke(this, log);
+        BroadcastTelemetry();
+        return (phrase, durationMs);
+    }
+
+    private async Task EvaluateAutomaticTimeAnnouncementAsync(DateTime stationLocalNow, CancellationToken ct)
+    {
+        if (!TimeAnnouncerConfig.Enabled || TimeAnnouncerConfig.Interval == TimeAnnouncementInterval.Disabled)
+            return;
+
+        if (_audioEngine.IsLiveInputEnabled)
+            return;
+
+        // Do not talk over an active commercial spot
+        if (_audioEngine.CurrentItem?.Source == PlaybackSourceType.CommercialBreak ||
+            string.Equals(_audioEngine.CurrentItem?.CategoryName, "Advertisements", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        int intervalMin = (int)TimeAnnouncerConfig.Interval;
+        if (intervalMin <= 0) return;
+
+        // Trigger within the first 5 seconds of the matching minute boundary (:00, :15, :30, :45)
+        if (stationLocalNow.Minute % intervalMin == 0 && stationLocalNow.Second <= 5)
+        {
+            string minuteKey = stationLocalNow.ToString("yyyyMMdd-HHmm");
+            if (_lastAnnouncedMinuteKey != minuteKey)
+            {
+                _lastAnnouncedMinuteKey = minuteKey;
+                await TriggerTimeAnnouncementAsync(stationLocalNow, "AUTO_SCHEDULER", ct);
+            }
+        }
+    }
+
+    private string ComputeNextTimeAnnouncementSummary()
+    {
+        if (!TimeAnnouncerConfig.Enabled || TimeAnnouncerConfig.Interval == TimeAnnouncementInterval.Disabled)
+            return "Disabled";
+
+        var now = DateTime.Now;
+        int intervalMin = (int)TimeAnnouncerConfig.Interval;
+        int nextMin = ((now.Minute / intervalMin) + 1) * intervalMin;
+        DateTime nextBoundary = nextMin >= 60
+            ? new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0).AddHours(1)
+            : new DateTime(now.Year, now.Month, now.Day, now.Hour, nextMin, 0);
+
+        return $"Next: {nextBoundary:HH:mm} ({TimeAnnouncerConfig.Interval})";
+    }
+
+    private async Task RefillQueueFromFallbackPlaylistLockedAsync(CancellationToken ct)
+    {
+        var playlists = await _repository.GetPlaylistsAsync(ct);
+        var fallback = playlists.FirstOrDefault(p => p.IsFallback && p.Items.Count > 0)
+                       ?? playlists.FirstOrDefault(p => p.Items.Count > 0);
+
+        if (fallback == null) return;
+
+        var mediaLibrary = (await _repository.GetMediaLibraryAsync(ct: ct)).ToDictionary(m => m.Id, m => m);
+        foreach (var pi in fallback.Items)
+        {
+            if (!mediaLibrary.TryGetValue(pi.MediaId, out var media) || media.IsMissing || !File.Exists(media.FilePath))
+                continue;
+
+            _queue.Add(new QueueItemDto
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                MediaId = media.Id,
+                MediaNumber = media.MediaNumber,
+                Title = media.Title,
+                Artist = media.Artist,
+                CategoryName = media.CategoryName,
+                FilePath = media.FilePath,
+                DurationMs = media.DurationMs,
+                CustomStartMs = pi.CustomCueInMs,
+                CustomEndMs = pi.CustomCueOutMs,
+                CrossfadeMs = pi.CrossfadeMs,
+                TrackGainDb = media.TrackGainDb,
+                Source = PlaybackSourceType.AutomatedPlaylist,
+                Status = PlaybackRecordStatus.Queued,
+                AddedBy = $"AUTO-ROTATION:{fallback.Name}"
+            });
+        }
+    }
+
+    private void ReindexQueuePositions()
+    {
+        DateTime cursor = DateTime.Now.AddMilliseconds(Math.Max(0, _audioEngine.RemainingMs));
+        for (int i = 0; i < _queue.Count; i++)
+        {
+            var q = _queue[i];
+            bool missing = !string.IsNullOrWhiteSpace(q.FilePath) && !File.Exists(q.FilePath);
+            string estTime = !string.IsNullOrWhiteSpace(q.ScheduledTime)
+                ? q.ScheduledTime
+                : cursor.ToString("HH:mm:ss");
+
+            _queue[i] = q with
+            {
+                Position = i + 1,
+                EstimatedAirTime = estTime,
+                IsMissing = missing,
+                IsCurrentPlaying = false
+            };
+
+            long effDur = q.DurationMs > 0 ? Math.Max(500, q.DurationMs - q.CrossfadeMs) : 15000;
+            cursor = cursor.AddMilliseconds(effDur);
+        }
+    }
+
+    private async void OnEnginePlaybackStarted(object? sender, AudioPlaybackStartedEventArgs e)
+    {
+        try
+        {
+            var startLog = new PlaybackLogDto
+            {
+                Id = e.PlaybackEventId,
+                MediaId = e.Item.MediaId,
+                MediaNumber = e.Item.MediaNumber,
+                MediaTitle = e.Item.Title,
+                MediaArtist = e.Item.Artist,
+                MediaCategory = e.Item.CategoryName,
+                ScheduleId = e.Item.ScheduleId,
+                ScheduleEventId = e.Item.ScheduleEventId,
+                RtmsScheduleId = e.Item.RtmsScheduleId,
+                ClientName = e.Item.ClientName,
+                ContractNumber = e.Item.ContractNumber,
+                ScheduledTime = e.Item.ScheduledTime,
+                StartedAtUtc = e.StartedAtUtc,
+                ExpectedDurationMs = e.Item.DurationMs,
+                CompletionStatus = PlaybackRecordStatus.Started,
+                PlaybackSource = e.Item.Source,
+                OutputDevice = e.OutputDeviceName
+            };
+
+            await _repository.RecordPlaybackLogAsync(startLog, enqueueRtmsSyncIfCommercial: false);
+            if (!string.IsNullOrWhiteSpace(e.Item.ScheduleEventId))
+            {
+                await _repository.UpdateScheduleEventStatusAsync(e.Item.ScheduleEventId, PlaybackRecordStatus.Started, e.PlaybackEventId);
+            }
+
+            PlaybackLogged?.Invoke(this, startLog);
+            BroadcastTelemetry();
+        }
+        catch { }
+    }
+
+    private async void OnEnginePlaybackCompleted(object? sender, AudioPlaybackCompletedEventArgs e)
+    {
+        try
+        {
+            var finalLog = new PlaybackLogDto
+            {
+                Id = e.PlaybackEventId,
+                MediaId = e.Item.MediaId,
+                MediaNumber = e.Item.MediaNumber,
+                MediaTitle = e.Item.Title,
+                MediaArtist = e.Item.Artist,
+                MediaCategory = e.Item.CategoryName,
+                ScheduleId = e.Item.ScheduleId,
+                ScheduleEventId = e.Item.ScheduleEventId,
+                RtmsScheduleId = e.Item.RtmsScheduleId,
+                ClientName = e.Item.ClientName,
+                ContractNumber = e.Item.ContractNumber,
+                ScheduledTime = e.Item.ScheduledTime,
+                StartedAtUtc = e.StartedAtUtc,
+                EndedAtUtc = e.EndedAtUtc,
+                PlayedDurationMs = e.ActualPlayedDurationMs,
+                ExpectedDurationMs = e.Item.DurationMs,
+                CompletionStatus = e.FinalStatus,
+                PlaybackSource = e.Item.Source,
+                OutputDevice = e.OutputDeviceName,
+                ErrorMessage = e.ErrorMessage
+            };
+
+            await _repository.RecordPlaybackLogAsync(finalLog, enqueueRtmsSyncIfCommercial: true);
+
+            if (!string.IsNullOrWhiteSpace(e.Item.ScheduleEventId))
+            {
+                await _repository.UpdateScheduleEventStatusAsync(e.Item.ScheduleEventId, e.FinalStatus, e.PlaybackEventId, e.ErrorMessage);
+            }
+
+            PlaybackLogged?.Invoke(this, finalLog);
+
+            // If in Automated mode and no other track has taken over the active deck, advance immediately
+            if (OperatingMode == OperatingMode.Automated &&
+                e.FinalStatus == PlaybackRecordStatus.Completed &&
+                _audioEngine.Status == PlaybackStatus.Stopped)
+            {
+                await PlayNextFromQueueAsync(crossfade: false);
+            }
+            else
+            {
+                BroadcastTelemetry();
+            }
+        }
+        catch { }
+    }
+
+    private void OnEnginePositionChanged(object? sender, AudioPositionChangedEventArgs e)
+    {
+        BroadcastTelemetry();
+    }
+
+    private async void OnEngineCrossfadePointReached(object? sender, AudioCrossfadeTriggerEventArgs e)
+    {
+        if (OperatingMode == OperatingMode.Automated)
+        {
+            await PlayNextFromQueueAsync(crossfade: true);
+        }
+    }
+
+    private async void OnEngineOutputDeviceStateChanged(object? sender, AudioDeviceStateChangedEventArgs e)
+    {
+        if (e.SwitchedToBackup)
+        {
+            _activeAlerts["AUDIO_FAILOVER"] = $"Audio failover active: switched from '{e.PreviousDevice}' to '{e.CurrentDevice}' ({e.Reason})";
+        }
+        else
+        {
+            _activeAlerts.TryRemove("AUDIO_FAILOVER", out _);
+        }
+
+        await _repository.RecordActivityLogAsync("SYSTEM", "AudioEngine", "AUDIO_DEVICE_CHANGE",
+            $"Device changed from '{e.PreviousDevice}' to '{e.CurrentDevice}'. Failover={e.SwitchedToBackup}. Reason: {e.Reason}");
+        BroadcastTelemetry();
+    }
+
+    private async void OnEngineSilenceDetected(object? sender, SilenceDetectedEventArgs e)
+    {
+        string alertMsg = $"SILENCE DETECTED ({e.CurrentSilenceDurationSec:F1}s at {e.LevelDb:F1} dBFS).";
+        _activeAlerts["SILENCE_ALERT"] = alertMsg;
+
+        string recoveryAction = "Alert raised on studio dashboard.";
+        if (AutoFallbackOnSilence && OperatingMode == OperatingMode.Automated && !_audioEngine.IsLiveInputEnabled)
+        {
+            recoveryAction = "Triggered automatic fallback recovery to next valid track/emergency playlist.";
+        }
+
+        _activeSilenceIncident = new SilenceIncidentDto
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            DetectedAtUtc = e.DetectedAtUtc,
+            DurationMs = (long)(e.CurrentSilenceDurationSec * 1000),
+            ThresholdDb = e.ThresholdDb,
+            OperatingMode = OperatingMode,
+            ActiveMediaId = _audioEngine.CurrentItem?.MediaId,
+            RecoveryActionTaken = recoveryAction
+        };
+
+        await _repository.RecordSilenceIncidentAsync(_activeSilenceIncident);
+
+        if (AutoFallbackOnSilence && OperatingMode == OperatingMode.Automated && !_audioEngine.IsLiveInputEnabled)
+        {
+            await PlayNextFromQueueAsync(crossfade: false);
+        }
+
+        BroadcastTelemetry();
+    }
+
+    private async void OnEngineSilenceResolved(object? sender, EventArgs e)
+    {
+        _activeAlerts.TryRemove("SILENCE_ALERT", out _);
+        if (_activeSilenceIncident != null)
+        {
+            var resolved = _activeSilenceIncident with
+            {
+                ResolvedAtUtc = DateTime.UtcNow,
+                DurationMs = (long)(DateTime.UtcNow - _activeSilenceIncident.DetectedAtUtc).TotalMilliseconds
+            };
+            _activeSilenceIncident = null;
+            await _repository.RecordSilenceIncidentAsync(resolved);
+        }
+        BroadcastTelemetry();
+    }
+
+    public PlaybackTelemetryDto GetCurrentTelemetry()
+    {
+        var current = _audioEngine.CurrentItem;
+        var next = _queue.FirstOrDefault();
+        long total = _audioEngine.TotalDurationMs;
+        long elapsed = _audioEngine.ElapsedMs;
+        double progress = total > 0 ? Math.Clamp((double)elapsed * 100.0 / total, 0.0, 100.0) : 0.0;
+
+        return new PlaybackTelemetryDto
+        {
+            OperatingMode = OperatingMode,
+            Status = _audioEngine.Status,
+            ActivePlaybackEventId = _audioEngine.ActivePlaybackEventId,
+            NowPlaying = current,
+            NextItem = next,
+            ElapsedMs = elapsed,
+            RemainingMs = _audioEngine.RemainingMs,
+            TotalDurationMs = total,
+            ProgressPercent = progress,
+            LeftLevelDb = _audioEngine.LeftPeakDb,
+            RightLevelDb = _audioEngine.RightPeakDb,
+            MasterVolumeDb = _audioEngine.MasterVolumeDb,
+            IsLiveInputActive = _audioEngine.IsLiveInputEnabled,
+            IsTimeAnnouncerEnabled = TimeAnnouncerConfig.Enabled && TimeAnnouncerConfig.Interval != TimeAnnouncementInterval.Disabled,
+            NextTimeAnnouncementSummary = ComputeNextTimeAnnouncementSummary(),
+            Prelisten = _audioEngine.GetPrelistenStatus(),
+            IsSilenceDetected = _activeAlerts.ContainsKey("SILENCE_ALERT"),
+            ActiveOutputDevice = _audioEngine.ActiveOutputDeviceName,
+            IsUsingBackupOutput = _audioEngine.IsUsingBackupOutput,
+            RtmsSyncStatus = RtmsSyncStatus,
+            PendingRtmsSyncCount = PendingRtmsSyncCount,
+            ServerTimestampUtc = DateTime.UtcNow,
+            ActiveAlerts = _activeAlerts.Values.ToArray()
+        };
+    }
+
+    private void BroadcastTelemetry()
+    {
+        TelemetryUpdated?.Invoke(this, GetCurrentTelemetry());
+    }
+
+    public void Dispose()
+    {
+        _queueLock.Dispose();
+    }
+}
+
