@@ -61,8 +61,17 @@ public sealed class PlayoutAndRtmsIntegrationTests : IDisposable
         Assert.Equal("M1", engine.CurrentItem?.MediaId);
 
         // Trigger a manual Cart during Live Assist
-        var cart = new CartWallItemDto { Id = "C1", Label = "Live Stinger", FilePath = cartPath };
+        var cart = new CartWallItemDto { Id = "C1", Label = "Live Stinger", FilePath = cartPath, FadeOutMs = 150 };
         Assert.True(await engine.TriggerCartAsync(cart));
+        var activeCarts = engine.GetActiveCartPlaybacks();
+        Assert.Single(activeCarts);
+        Assert.Equal("C1", activeCarts[0].CartId);
+        Assert.True(activeCarts[0].TotalDurationMs > 0);
+
+        // Press active cart again -> smooth fade-out state reported by real audio engine
+        await engine.StopCartAsync("C1", 150);
+        var fadingCarts = engine.GetActiveCartPlaybacks();
+        Assert.True(fadingCarts.Count == 0 || fadingCarts[0].IsFading);
 
         // Return to Automated mode -> queue remains consistent
         await orchestrator.SetOperatingModeAsync(OperatingMode.Automated, "PRESENTER_1");
@@ -196,6 +205,107 @@ public sealed class PlayoutAndRtmsIntegrationTests : IDisposable
         var onlineSummary2 = await adapter.SynchronizeAsync();
         Assert.Equal(0, onlineSummary2.OutboundLogsSynced);
         Assert.Equal(1, importPostCount);
+    }
+
+    [Fact]
+    public async Task AdvancedPlaylistWidgetOperations_JumpMoveCopyInsertVtAndUndelete_RespectRtmsLocksAndPreservePlayback()
+    {
+        await _repo.InitializeDatabaseAsync();
+
+        string wav1 = Path.Combine(_tempDir, "adv1.wav");
+        string wav2 = Path.Combine(_tempDir, "adv2.wav");
+        string wav3 = Path.Combine(_tempDir, "adv3.wav");
+        string wavVt = Path.Combine(_tempDir, "vt1.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wav1, 5000, 440.0);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wav2, 3000, 523.25);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wav3, 3000, 659.25);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavVt, 1500, 330.0);
+
+        var m1 = new MediaItemDto { Id = "ADV-M1", MediaNumber = "MUS-101", Title = "Song Alpha", Artist = "Band A", FilePath = wav1, DurationMs = 5000 };
+        var m2 = new MediaItemDto { Id = "ADV-M2", MediaNumber = "MUS-102", Title = "Song Beta", Artist = "Band B", FilePath = wav2, DurationMs = 3000 };
+        var m3 = new MediaItemDto { Id = "ADV-M3", MediaNumber = "MUS-103", Title = "Song Gamma", Artist = "Band C", FilePath = wav3, DurationMs = 3000 };
+        var mVt = new MediaItemDto { Id = "ADV-VT1", MediaNumber = "VT-001", Title = "Presenter Intro VT", Artist = "DJ Chris", FilePath = wavVt, DurationMs = 1500 };
+
+        await _repo.UpsertMediaItemAsync(m1);
+        await _repo.UpsertMediaItemAsync(m2);
+        await _repo.UpsertMediaItemAsync(m3);
+        await _repo.UpsertMediaItemAsync(mVt);
+
+        await using var engine = new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0, DefaultCrossfadeMs = 0 };
+        await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+
+        var evaluator = new BroadcastScheduleEvaluator(_repo);
+        using var orchestrator = new PlayoutOrchestrator(engine, _repo, evaluator);
+        await orchestrator.InitializeAsync();
+
+        await orchestrator.EnqueueMediaAsync(m1);
+        await orchestrator.EnqueueMediaAsync(m2);
+        await orchestrator.EnqueueMediaAsync(m3);
+
+        // Start playback of m1 so m2 & m3 remain queued
+        await orchestrator.EnsureAutomatedPlaybackRunningAsync();
+        Assert.Equal("ADV-M1", engine.CurrentItem?.MediaId);
+
+        var q0 = await orchestrator.GetQueueSnapshotAsync();
+        Assert.Equal(2, q0.Count);
+        Assert.Equal("ADV-M2", q0[0].MediaId);
+        Assert.Equal("ADV-M3", q0[1].MediaId);
+
+        // 1. JUMP: Make m3 next-to-play without interrupting m1
+        var (jumpOk, _) = await orchestrator.JumpQueueItemAsync(q0[1].Id, "STUDIO_OP");
+        Assert.True(jumpOk);
+        Assert.Equal("ADV-M1", engine.CurrentItem?.MediaId);
+        var qAfterJump = await orchestrator.GetQueueSnapshotAsync();
+        Assert.Equal("ADV-M3", qAfterJump[0].MediaId);
+
+        // 2. COPY: Duplicate m3 at end -> generates unique ID and marks IsCopy = true
+        var (copyOk, _) = await orchestrator.CopyQueueItemsAsync(new[] { qAfterJump[0].Id }, qAfterJump.Count, "STUDIO_OP");
+        Assert.True(copyOk);
+        var qAfterCopy = await orchestrator.GetQueueSnapshotAsync();
+        Assert.Equal(3, qAfterCopy.Count);
+        Assert.True(qAfterCopy[2].IsCopy);
+        Assert.NotEqual(qAfterCopy[0].Id, qAfterCopy[2].Id);
+
+        // 3. INSERT VT: Insert linked voice track at index 1
+        var (vtOk, _) = await orchestrator.InsertMediaAtPositionAsync(
+            mVt, 1, PlaybackSourceType.LiveAssistManual,
+            isVoiceTrack: true, linkedPrevMediaId: "ADV-M3", linkedNextMediaId: "ADV-M2", addedBy: "STUDIO_OP");
+        Assert.True(vtOk);
+        var qAfterVt = await orchestrator.GetQueueSnapshotAsync();
+        Assert.True(qAfterVt[1].IsVoiceTrack);
+        Assert.Equal("ADV-M3", qAfterVt[1].LinkedPrevMediaId);
+        Assert.Equal("ADV-M2", qAfterVt[1].LinkedNextMediaId);
+
+        // 4. DELETE -> UNDELETE RECOVERY
+        string deletedId = qAfterVt[2].Id; // m2
+        await orchestrator.RemoveQueueItemAsync(deletedId, "STUDIO_OP");
+        var deletedPool = await _repo.GetDeletedPlaylistItemsAsync(10);
+        Assert.Single(deletedPool);
+        Assert.Equal("Song Beta", deletedPool[0].Title);
+
+        var (restoreOk, _) = await orchestrator.RestoreDeletedPlaylistItemAsync(deletedPool[0].Id, 0, "STUDIO_OP");
+        Assert.True(restoreOk);
+        var qAfterRestore = await orchestrator.GetQueueSnapshotAsync();
+        Assert.Equal("ADV-M2", qAfterRestore[0].MediaId);
+        Assert.Empty(await _repo.GetDeletedPlaylistItemsAsync(10));
+
+        // 5. RTMS LOCK PROTECTION: Locked commercial cannot be jumped or copied
+        var lockedSpot = new QueueItemDto
+        {
+            Id = "Q-LOCKED-ADV",
+            MediaId = "ADV-M2",
+            Title = "Locked Sponsor Spot",
+            FilePath = wav2,
+            DurationMs = 3000,
+            Source = PlaybackSourceType.CommercialBreak,
+            RtmsScheduleId = 555,
+            ScheduledTime = "14:00"
+        };
+        await orchestrator.EnqueueItemInternalAsync(lockedSpot, insertNext: false);
+        var (lockedJumpOk, _) = await orchestrator.JumpQueueItemAsync("Q-LOCKED-ADV", "STUDIO_OP");
+        Assert.False(lockedJumpOk);
+        var (lockedCopyOk, _) = await orchestrator.CopyQueueItemsAsync(new[] { "Q-LOCKED-ADV" }, 0, "STUDIO_OP");
+        Assert.False(lockedCopyOk);
     }
 
     public void Dispose()

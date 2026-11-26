@@ -1,0 +1,378 @@
+<UserControl x:Class="KrystalPlayout.Desktop.Controls.BroadcastLibraryWidget"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Background="#0B111C"
+             Foreground="#E2E8F0">
+
+    <UserControl.Resources>
+        <Style x:Key="LibToolBtn" TargetType="Button">
+            <Setter Property="Background" Value="#162030" />
+            <Setter Property="Foreground" Value="#E2E8F0" />
+            <Setter Property="BorderBrush" Value="#2A3A52" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="10,5" />
+            <Setter Property="Margin" Value="0,0,4,0" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="3" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#24354E" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#60A5FA" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.38" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
+    <Border Background="#0E1522" BorderBrush="#243145" BorderThickness="1" CornerRadius="4">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" /> <!-- Row 0: Header + Station Identity + Counts -->
+                <RowDefinition Height="Auto" /> <!-- Row 1: Search Bar + Clear -->
+                <RowDefinition Height="Auto" /> <!-- Row 2: Sort + Order + Pagination -->
+                <RowDefinition Height="Auto" /> <!-- Row 3: Selected Asset Insertion Banner -->
+                <RowDefinition Height="*" />    <!-- Row 4: Virtualized Media Tile Grid + Slide-up Info Overlay -->
+                <RowDefinition Height="Auto" /> <!-- Row 5: Bottom Action Bar (NEW | INFO | FULL EDIT | QUICK EDIT | DELETE) -->
+            </Grid.RowDefinitions>
+
+            <!-- ROW 0: LIBRARY HEADER -->
+            <Border Grid.Row="0" Background="#111A2B" BorderBrush="#1E293B" BorderThickness="0,0,0,1" Padding="10,7">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock x:Name="StationIdentityLabel" Text="KRYSTAL 99.5 FM" FontWeight="Black" FontSize="12.5" Foreground="#FFFFFF" VerticalAlignment="Center" />
+                        <TextBlock Text="  |  " Foreground="#475569" FontWeight="Bold" VerticalAlignment="Center" />
+                        <TextBlock Text="MEDIA LIBRARY" FontWeight="Black" FontSize="12" Foreground="#60A5FA" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border Background="#0B1320" BorderBrush="#243145" BorderThickness="1" CornerRadius="3" Padding="7,2" Margin="0,0,6,0">
+                            <TextBlock x:Name="AssetCountText" Text="0 ASSETS" FontFamily="Consolas" FontSize="10.5" FontWeight="Bold" Foreground="#93C5FD" />
+                        </Border>
+                        <Button Content="↻" Style="{StaticResource LibToolBtn}" Padding="7,2" Margin="0" Click="RefreshLibraryBtn_Click" ToolTip="Refresh Media Library" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- ROW 1: SEARCH BAR + CLEAR + VALIDATION -->
+            <Border Grid.Row="1" Background="#0D1522" BorderBrush="#1E293B" BorderThickness="0,0,0,1" Padding="10,7">
+                <StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <Border Grid.Column="0" Background="#080C12" BorderBrush="#2A3A52" BorderThickness="1" CornerRadius="3" Padding="6,0">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="🔍" Foreground="#64748B" VerticalAlignment="Center" Margin="2,0,6,0" FontSize="12" />
+                                <TextBox x:Name="SearchInputBox"
+                                         Grid.Column="1"
+                                         Background="Transparent"
+                                         BorderThickness="0"
+                                         Foreground="#FFFFFF"
+                                         CaretBrush="#60A5FA"
+                                         FontSize="12"
+                                         Padding="2,5"
+                                         VerticalContentAlignment="Center"
+                                         TextChanged="SearchInputBox_TextChanged"
+                                         ToolTip="Search title, artist, advertiser, ID, or use category syntax: MUS/3:00-3:30, ADV/1234, COM/ Madonna" />
+                                <TextBlock x:Name="SearchPlaceholderText"
+                                           Grid.Column="1"
+                                           Text="Search title, artist, ID, or syntax: MUS/3:00-3:30, COM/1234, COM/ Madonna..."
+                                           Foreground="#475569"
+                                           FontSize="11.5"
+                                           VerticalAlignment="Center"
+                                           Margin="4,0,0,0"
+                                           IsHitTestVisible="False" />
+                            </Grid>
+                        </Border>
+
+                        <Button x:Name="ClearSearchBtn"
+                                Grid.Column="1"
+                                Content="✕ Clear"
+                                Style="{StaticResource LibToolBtn}"
+                                Margin="6,0,0,0"
+                                Padding="10,5"
+                                Click="ClearSearchBtn_Click"
+                                ToolTip="Clear search text and restore default library view" />
+                    </Grid>
+
+                    <TextBlock x:Name="SearchFeedbackText"
+                               Text=""
+                               FontSize="10.5"
+                               Foreground="#94A3B8"
+                               Margin="2,4,0,0"
+                               Visibility="Collapsed"
+                               TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+
+            <!-- ROW 2: SORTING & PAGINATION BAR -->
+            <Border Grid.Row="2" Background="#0B111C" BorderBrush="#1E293B" BorderThickness="0,0,0,1" Padding="10,5">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <WrapPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="Sort:" FontSize="11" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,6,0" />
+                        <ComboBox x:Name="SortFieldCombo" Width="145" SelectedIndex="0" FontSize="11" VerticalContentAlignment="Center" SelectionChanged="SortFieldCombo_SelectionChanged" Margin="0,0,6,0">
+                            <ComboBoxItem Content="Title" Tag="title" />
+                            <ComboBoxItem Content="Artist" Tag="artist" />
+                            <ComboBoxItem Content="Trivia / Description" Tag="description" />
+                            <ComboBoxItem Content="Length" Tag="length" />
+                            <ComboBoxItem Content="Year" Tag="year" />
+                            <ComboBoxItem Content="Asset ID" Tag="assetid" />
+                            <ComboBoxItem Content="Created Date" Tag="created" />
+                            <ComboBoxItem Content="Stop Date" Tag="stopdate" />
+                        </ComboBox>
+                        <Button x:Name="SortOrderBtn"
+                                Content="▲ ASC"
+                                Style="{StaticResource LibToolBtn}"
+                                Padding="9,4"
+                                Click="SortOrderBtn_Click"
+                                ToolTip="Toggle Ascending / Descending sort order" />
+                    </WrapPanel>
+
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="PrevPageBtn" Content="◀ Prev" Style="{StaticResource LibToolBtn}" Padding="8,4" Click="PrevPageBtn_Click" />
+                        <TextBlock x:Name="PageIndicatorText" Text="Page 1 of 1" FontFamily="Consolas" FontSize="11" Foreground="#CBD5E1" VerticalAlignment="Center" Margin="6,0,10,0" />
+                        <Button x:Name="NextPageBtn" Content="Next ▶" Style="{StaticResource LibToolBtn}" Padding="8,4" Margin="0" Click="NextPageBtn_Click" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- ROW 3: SELECTED ASSET BANNER & CROSS-WIDGET INSERTION DESTINATIONS -->
+            <Border x:Name="SelectedAssetBanner" Grid.Row="3" Visibility="Collapsed" Background="#122B4A" BorderBrush="#2563EB" BorderThickness="0,0,0,1" Padding="10,6">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Orientation="Vertical" VerticalAlignment="Center">
+                        <TextBlock x:Name="SelectedAssetTitleBanner" Text="SELECTED ASSET: --" FontWeight="Bold" FontSize="11.5" Foreground="#FFFFFF" TextTrimming="CharacterEllipsis" />
+                        <TextBlock x:Name="SelectedAssetMetaBanner" Text="ID: -- • Click an insertion destination or use Playlist / Stack / Cartwall (Edit Mode)" FontSize="10" Foreground="#BFDBFE" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <WrapPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Content="+ Playlist Next" Background="#1E88E5" BorderBrush="#60A5FA" Foreground="White" Style="{StaticResource LibToolBtn}" Padding="8,4" Click="InsertPlaylistNextBtn_Click" ToolTip="Insert selected asset as Next-to-Play in Broadcast Playlist" />
+                        <Button Content="+ Playlist End" Background="#1565C0" BorderBrush="#3B82F6" Foreground="White" Style="{StaticResource LibToolBtn}" Padding="8,4" Click="InsertPlaylistEndBtn_Click" ToolTip="Append selected asset to end of Broadcast Playlist" />
+                        <Button Content="🎧 Cue Player" Background="#0F766E" BorderBrush="#14B8A6" Foreground="White" Style="{StaticResource LibToolBtn}" Padding="8,4" Click="LoadToPlayerBtn_Click" ToolTip="Load selected asset into PFL / Cue Player" />
+                        <Button Content="✕" Style="{StaticResource LibToolBtn}" Padding="7,4" Margin="0" Click="DeselectAssetBtn_Click" ToolTip="Deselect asset" />
+                    </WrapPanel>
+                </Grid>
+            </Border>
+
+            <!-- ROW 4: VIRTUALIZED MEDIA ASSET TILES + SLIDE-UP INFO PANEL -->
+            <Grid Grid.Row="4">
+                <ListBox x:Name="AssetTilesListBox"
+                         Background="Transparent"
+                         BorderThickness="0"
+                         SelectionMode="Single"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         ScrollViewer.VerticalScrollBarVisibility="Auto"
+                         VirtualizingPanel.IsVirtualizing="True"
+                         VirtualizingPanel.VirtualizationMode="Recycling"
+                         SelectionChanged="AssetTilesListBox_SelectionChanged"
+                         Padding="8,8,8,8">
+                    <ListBox.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <VirtualizingStackPanel Orientation="Vertical" />
+                        </ItemsPanelTemplate>
+                    </ListBox.ItemsPanel>
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            <Setter Property="Padding" Value="0" />
+                            <Setter Property="Margin" Value="0,0,0,5" />
+                            <Setter Property="Background" Value="Transparent" />
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ListBoxItem">
+                                        <Border x:Name="TileCard"
+                                                Background="#121B2B"
+                                                BorderBrush="#223047"
+                                                BorderThickness="1"
+                                                CornerRadius="4"
+                                                Cursor="Hand">
+                                            <ContentPresenter />
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="TileCard" Property="Background" Value="#182438" />
+                                                <Setter TargetName="TileCard" Property="BorderBrush" Value="#3B82F6" />
+                                            </Trigger>
+                                            <Trigger Property="IsSelected" Value="True">
+                                                <Setter TargetName="TileCard" Property="Background" Value="#164E87" />
+                                                <Setter TargetName="TileCard" Property="BorderBrush" Value="#60A5FA" />
+                                                <Setter TargetName="TileCard" Property="BorderThickness" Value="2" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <Grid MinHeight="56">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="5" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <!-- Category Color Accent Strip -->
+                                <Border Grid.Column="0" Background="{Binding CategoryBrush}" CornerRadius="3,0,0,3" />
+
+                                <!-- Center Asset Details -->
+                                <StackPanel Grid.Column="1" Margin="10,7,8,7" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding Title}" FontWeight="Bold" FontSize="12.5" Foreground="#FFFFFF" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{Binding SubtitleLine}" FontSize="11" Foreground="#CBD5E1" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+
+                                <!-- Right Badges: Category, Asset ID, Duration, Availability -->
+                                <StackPanel Grid.Column="2" Orientation="Vertical" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,6,10,6">
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                        <Border Background="{Binding CategoryBadgeBg}" CornerRadius="3" Padding="5,1" Margin="0,0,6,0">
+                                            <TextBlock Text="{Binding CategoryCode}" FontFamily="Consolas" FontWeight="Bold" FontSize="10" Foreground="#FFFFFF" />
+                                        </Border>
+                                        <TextBlock Text="{Binding FormattedDuration}" FontFamily="Consolas" FontWeight="Bold" FontSize="12" Foreground="#F8FAFC" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,3,0,0">
+                                        <TextBlock Text="{Binding MediaNumber}" FontFamily="Consolas" FontSize="10" Foreground="#94A3B8" Margin="0,0,6,0" />
+                                        <TextBlock Text="{Binding Format}" FontFamily="Consolas" FontSize="10" Foreground="#64748B" Margin="0,0,6,0" />
+                                        <TextBlock Text="{Binding AvailabilityLabel}" FontFamily="Consolas" FontWeight="Bold" FontSize="9.5" Foreground="{Binding AvailabilityBrush}" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Grid>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+
+                <!-- Empty State Overlay -->
+                <TextBlock x:Name="EmptyStateText"
+                           Text="No media assets match your search criteria."
+                           Foreground="#64748B"
+                           FontSize="12.5"
+                           HorizontalAlignment="Center"
+                           VerticalAlignment="Center"
+                           Visibility="Collapsed" />
+
+                <!-- SLIDE-UP ASSET INFORMATION PANEL (overlays inside Library without leaving it) -->
+                <Border x:Name="InfoSlideUpPanel"
+                        Visibility="Collapsed"
+                        VerticalAlignment="Bottom"
+                        Background="#0F1827"
+                        BorderBrush="#3B82F6"
+                        BorderThickness="0,2,0,0"
+                        Padding="14,10"
+                        MaxHeight="340">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+
+                        <DockPanel Grid.Row="0" Margin="0,0,0,8">
+                            <Button DockPanel.Dock="Right" Content="✕ Close" Style="{StaticResource LibToolBtn}" Padding="9,3" Margin="0" Click="CloseInfoPanelBtn_Click" />
+                            <TextBlock x:Name="InfoHeaderTitle" Text="ASSET INFORMATION" FontWeight="Black" FontSize="12" Foreground="#60A5FA" VerticalAlignment="Center" />
+                        </DockPanel>
+
+                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                            <Grid x:Name="InfoDetailsGrid">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="130" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="120" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+
+                                <TextBlock Grid.Row="0" Grid.Column="0" Text="Title:" Foreground="#94A3B8" FontSize="11" Margin="0,2" />
+                                <TextBlock x:Name="InfoTitleVal" Grid.Row="0" Grid.Column="1" Foreground="#FFFFFF" FontWeight="Bold" FontSize="11" Margin="0,2,10,2" TextWrapping="Wrap" />
+                                <TextBlock Grid.Row="0" Grid.Column="2" Text="Asset ID:" Foreground="#94A3B8" FontSize="11" Margin="0,2" />
+                                <TextBlock x:Name="InfoIdVal" Grid.Row="0" Grid.Column="3" Foreground="#93C5FD" FontFamily="Consolas" FontSize="11" Margin="0,2" />
+
+                                <TextBlock Grid.Row="1" Grid.Column="0" Text="Artist / Advertiser:" Foreground="#94A3B8" FontSize="11" Margin="0,2" />
+                                <TextBlock x:Name="InfoArtistVal" Grid.Row="1" Grid.Column="1" Foreground="#E2E8F0" FontSize="11" Margin="0,2,10,2" />
+                                <TextBlock Grid.Row="1" Grid.Column="2" Text="Product:" Foreground="#94A3B8" FontSize="11" Margin="0,2" />
+                                <TextBlock x:Name="InfoProductVal" Grid.Row="1" Grid.Column="3" Foreground="#E2E8F0" FontSize="11" Margin="0,2" />
+
+                                <TextBlock Grid.Row="2" Grid.Column="0" Text="Category:" Foreground="#94A3B8" FontSize="11" Margin="0,2" />
+                                <TextBlock x:Name="InfoCategoryVal" Grid.Row="2" Grid.Column="1" Foreground="#E2E8F0" FontSize="11" Margin="0,2,10,2" />
+                                <TextBlock Grid.Row="2" Grid.Column="2" Text="Duration / Year:" Foreground="#94A3B8" FontSize="11" Margin="0,2" />
+                                <TextBlock x:Name="InfoDurYearVal" Grid.Row="2" Grid.Column="3" Foreground="#E2E8F0" FontFamily="Consolas" FontSize="11" Margin="0,2" />
+
+                                <TextBlock Grid.Row="3" Grid.Column="0" Text="Format / Size:" Foreground="#94A3B8" FontSize="11" Margin="0,2" />
+                                <TextBlock x:Name="InfoFormatSizeVal" Grid.Row="3" Grid.Column="1" Foreground="#E2E8F0" FontSize="11" Margin="0,2,10,2" />
+                                <TextBlock Grid.Row="3" Grid.Column="2" Text="Availability:" Foreground="#94A3B8" FontSize="11" Margin="0,2" />
+                                <TextBlock x:Name="InfoAvailVal" Grid.Row="3" Grid.Column="3" Foreground="#4ADE80" FontWeight="Bold" FontSize="11" Margin="0,2" />
+
+                                <TextBlock Grid.Row="4" Grid.Column="0" Text="Created / Modified:" Foreground="#94A3B8" FontSize="11" Margin="0,2" />
+                                <TextBlock x:Name="InfoDatesVal" Grid.Row="4" Grid.Column="1" Foreground="#CBD5E1" FontSize="10.5" Margin="0,2,10,2" />
+                                <TextBlock Grid.Row="4" Grid.Column="2" Text="Stop Date:" Foreground="#94A3B8" FontSize="11" Margin="0,2" />
+                                <TextBlock x:Name="InfoStopDateVal" Grid.Row="4" Grid.Column="3" Foreground="#FBBF24" FontSize="10.5" Margin="0,2" />
+
+                                <TextBlock Grid.Row="5" Grid.Column="0" Text="Original File:" Foreground="#94A3B8" FontSize="11" Margin="0,2" />
+                                <TextBlock x:Name="InfoOrigFileVal" Grid.Row="5" Grid.Column="1" Grid.ColumnSpan="3" Foreground="#CBD5E1" FontSize="10.5" Margin="0,2" TextTrimming="CharacterEllipsis" />
+
+                                <TextBlock Grid.Row="6" Grid.Column="0" Text="File Location:" Foreground="#94A3B8" FontSize="11" Margin="0,2" />
+                                <TextBlock x:Name="InfoPathVal" Grid.Row="6" Grid.Column="1" Grid.ColumnSpan="3" Foreground="#94A3B8" FontFamily="Consolas" FontSize="10" Margin="0,2" TextTrimming="CharacterEllipsis" />
+
+                                <TextBlock Grid.Row="7" Grid.Column="0" Text="Description / Tags:" Foreground="#94A3B8" FontSize="11" Margin="0,2" />
+                                <TextBlock x:Name="InfoDescVal" Grid.Row="7" Grid.Column="1" Grid.ColumnSpan="3" Foreground="#CBD5E1" FontSize="10.5" Margin="0,2" TextWrapping="Wrap" />
+                            </Grid>
+                        </ScrollViewer>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <!-- ROW 5: BOTTOM 5 PRIMARY LIBRARY ACTION BUTTONS -->
+            <Border Grid.Row="5" Background="#0A101B" BorderBrush="#1E293B" BorderThickness="0,1,0,0" Padding="10,7">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <WrapPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="NewAssetBtn" Content="+ NEW" Background="#1E88E5" BorderBrush="#60A5FA" Foreground="White" Style="{StaticResource LibToolBtn}" Padding="12,5" Click="NewAssetBtn_Click" ToolTip="Create a new media asset in the Audio Editor" />
+                        <Button x:Name="InfoAssetBtn" Content="ℹ INFO" Style="{StaticResource LibToolBtn}" Padding="12,5" IsEnabled="False" Click="InfoAssetBtn_Click" ToolTip="Open slide-up Asset Information panel" />
+                        <Button x:Name="FullEditBtn" Content="✎ FULL EDIT" Style="{StaticResource LibToolBtn}" Padding="12,5" IsEnabled="False" Click="FullEditBtn_Click" ToolTip="Open selected asset in the Audio Editor" />
+                        <Button x:Name="QuickEditBtn" Content="〰 QUICK EDIT" Style="{StaticResource LibToolBtn}" Padding="12,5" IsEnabled="False" Click="QuickEditBtn_Click" ToolTip="Open selected asset in the Waveform Editor (trim, crop, fades, preview)" />
+                        <Button x:Name="DeleteAssetBtn" Content="🗑 DELETE" Background="#5C1A1A" BorderBrush="#991B1B" Foreground="#FECACA" Style="{StaticResource LibToolBtn}" Padding="12,5" IsEnabled="False" Click="DeleteAssetBtn_Click" ToolTip="Permanently delete selected media asset (permission &amp; dependency protected)" />
+                    </WrapPanel>
+                    <TextBlock x:Name="LibraryStatusFooter" Grid.Column="1" Text="Ready" FontSize="10.5" Foreground="#64748B" VerticalAlignment="Center" MaxWidth="260" TextTrimming="CharacterEllipsis" />
+                </Grid>
+            </Border>
+        </Grid>
+    </Border>
+</UserControl>

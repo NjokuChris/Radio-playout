@@ -116,3 +116,4 @@ c:\projects\radio_playout\tests\KrystalPlayout.Audio.Tests\obj\Release\net8.0-wi
 c:\projects\radio_playout\tests\KrystalPlayout.Audio.Tests\obj\Release\net8.0-windows\KrystalPlayout.Audio.Tests.pdb
 c:\projects\radio_playout\tests\KrystalPlayout.Audio.Tests\obj\Release\net8.0-windows\KrystalPlayout.Audio.Tests.genruntimeconfig.cache
 c:\projects\radio_playout\tests\KrystalPlayout.Audio.Tests\obj\Release\net8.0-windows\ref\KrystalPlayout.Audio.Tests.dll
+C:\projects\radio_playout\tests\KrystalPlayout.Audio.Tests\obj\Release\net8.0-windows\KrystalPlayout.Audio.Tests.sourcelink.json

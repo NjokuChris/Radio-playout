@@ -97,22 +97,28 @@ public static class PlayoutApiEndpoints
             return Results.Ok(orchestrator.GetCurrentTelemetry());
         });
 
-        api.MapPost("/playout/pause", async (IAudioEngine engine, PlayoutOrchestrator orchestrator) =>
+        api.MapPost("/playout/pause", async (IAudioEngine engine, PlayoutOrchestrator orchestrator, PlayoutRepository repo) =>
         {
             await engine.PauseAsync();
+            await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", "PLAYOUT_PAUSE", "Pause", "Transport");
             return Results.Ok(orchestrator.GetCurrentTelemetry());
         });
 
-        api.MapPost("/playout/stop", async (int? fadeOutMs, IAudioEngine engine, PlayoutOrchestrator orchestrator) =>
+        api.MapPost("/playout/stop", async (int? fadeOutMs, IAudioEngine engine, PlayoutOrchestrator orchestrator, PlayoutRepository repo) =>
         {
             orchestrator.NotifyOperatorStopped();
             await engine.StopAsync(fadeOutMs ?? 0, PlaybackRecordStatus.Interrupted);
+            await engine.StopAllCartsAsync(fadeOutMs ?? 0);
+            await engine.StopPrelistenAsync();
+            await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", "PLAYOUT_STOP", "Stop", "Transport");
             return Results.Ok(orchestrator.GetCurrentTelemetry());
         });
 
-        api.MapPost("/playout/next", async (bool? crossfade, PlayoutOrchestrator orchestrator) =>
+        api.MapPost("/playout/next", async (bool? crossfade, PlayoutOrchestrator orchestrator, PlayoutRepository repo) =>
         {
-            await orchestrator.PlayNextFromQueueAsync(crossfade ?? true);
+            bool cf = crossfade ?? true;
+            await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", "PLAYOUT_NEXT", cf ? "Fade Next" : "Next (Hard Cut)", "Transport");
+            await orchestrator.PlayNextFromQueueAsync(cf);
             return Results.Ok(orchestrator.GetCurrentTelemetry());
         });
 
@@ -122,9 +128,10 @@ public static class PlayoutApiEndpoints
             return Results.Ok(orchestrator.GetCurrentTelemetry());
         });
 
-        api.MapPost("/playout/live-input", async (LiveInputRequest req, IAudioEngine engine, PlayoutOrchestrator orchestrator) =>
+        api.MapPost("/playout/live-input", async (LiveInputRequest req, IAudioEngine engine, PlayoutOrchestrator orchestrator, PlayoutRepository repo) =>
         {
             await engine.SetLiveInputAsync(req.Enabled, req.InputDeviceId, req.DuckMainDeckDb);
+            await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", "LIVE_INPUT", req.Enabled ? "Mic / Live Input: Enabled" : "Mic / Live Input: Disabled", "Audio");
             return Results.Ok(orchestrator.GetCurrentTelemetry());
         });
 
@@ -158,13 +165,101 @@ public static class PlayoutApiEndpoints
             return Results.Ok(await orchestrator.GetQueueSnapshotAsync());
         });
 
+        api.MapPost("/queue/jump/{queueItemId}", async (string queueItemId, PlayoutOrchestrator orchestrator) =>
+        {
+            var (ok, msg) = await orchestrator.JumpQueueItemAsync(queueItemId);
+            return ok
+                ? Results.Ok(new { Ok = true, Message = msg, Queue = await orchestrator.GetQueueSnapshotAsync() })
+                : Results.BadRequest(new { Ok = false, Message = msg });
+        });
+
+        api.MapPost("/queue/move-batch", async (BatchQueuePositionRequest req, PlayoutOrchestrator orchestrator) =>
+        {
+            var (ok, msg) = await orchestrator.MoveQueueItemsAsync(req.QueueItemIds, req.TargetZeroBasedIndex, req.OperatedBy ?? "STUDIO_OP");
+            return ok
+                ? Results.Ok(new { Ok = true, Message = msg, Queue = await orchestrator.GetQueueSnapshotAsync() })
+                : Results.BadRequest(new { Ok = false, Message = msg });
+        });
+
+        api.MapPost("/queue/copy-batch", async (BatchQueuePositionRequest req, PlayoutOrchestrator orchestrator) =>
+        {
+            var (ok, msg) = await orchestrator.CopyQueueItemsAsync(req.QueueItemIds, req.TargetZeroBasedIndex, req.OperatedBy ?? "STUDIO_OP");
+            return ok
+                ? Results.Ok(new { Ok = true, Message = msg, Queue = await orchestrator.GetQueueSnapshotAsync() })
+                : Results.BadRequest(new { Ok = false, Message = msg });
+        });
+
+        api.MapPost("/queue/insert-at", async (InsertAtPositionRequest req, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
+        {
+            var media = await repo.GetMediaByIdAsync(req.MediaId);
+            if (media == null) return Results.NotFound(new { Ok = false, Message = "Media asset not found in library." });
+            var (ok, msg) = await orchestrator.InsertMediaAtPositionAsync(
+                media, req.TargetZeroBasedIndex, req.Source, req.IsVoiceTrack, req.LinkedPrevMediaId, req.LinkedNextMediaId, req.AddedBy ?? "STUDIO_OP");
+            return Results.Ok(new { Ok = ok, Message = msg, Queue = await orchestrator.GetQueueSnapshotAsync() });
+        });
+
+        api.MapGet("/queue/deleted", async (int? limit, PlayoutRepository repo) =>
+            Results.Ok(await repo.GetDeletedPlaylistItemsAsync(limit ?? 100)));
+
+        api.MapPost("/queue/restore", async (RestoreDeletedItemRequest req, PlayoutOrchestrator orchestrator) =>
+        {
+            var (ok, msg) = await orchestrator.RestoreDeletedPlaylistItemAsync(req.DeletedItemId, req.TargetZeroBasedIndex, req.OperatedBy ?? "STUDIO_OP");
+            return ok
+                ? Results.Ok(new { Ok = true, Message = msg, Queue = await orchestrator.GetQueueSnapshotAsync() })
+                : Results.BadRequest(new { Ok = false, Message = msg });
+        });
+
         // Media Library
         api.MapGet("/media", async (string? search, int? categoryId, PlayoutRepository repo) =>
             Results.Ok(await repo.GetMediaLibraryAsync(search, categoryId)));
 
+        api.MapGet("/media/categories", async (PlayoutRepository repo) =>
+            Results.Ok(await repo.GetMediaCategoriesAsync()));
+
+        api.MapGet("/media/search", async (string? q, string? sortBy, bool? desc, int? page, int? pageSize, PlayoutRepository repo) =>
+            Results.Ok(await repo.SearchMediaLibraryPagedAsync(q, sortBy ?? "title", desc ?? false, page ?? 1, pageSize ?? 24)));
+
+        api.MapGet("/media/{mediaId}/delete-check", async (string mediaId, PlayoutRepository repo) =>
+            Results.Ok(await repo.CheckMediaDeletionSafetyAsync(mediaId)));
+
+        api.MapGet("/media/{mediaId}/waveform", async (string mediaId, int? bins, IAudioEngine engine, PlayoutRepository repo) =>
+        {
+            var media = await repo.GetMediaByIdAsync(mediaId);
+            if (media == null) return Results.NotFound(new MediaWaveformDto { MediaId = mediaId, ErrorMessage = "Media asset not found." });
+            if (string.IsNullOrWhiteSpace(media.FilePath) || !File.Exists(media.FilePath))
+                return Results.Ok(new MediaWaveformDto { MediaId = mediaId, DurationMs = media.DurationMs, CueInMs = media.CueInMs, CueOutMs = media.CueOutMs, FadeInMs = media.FadeInMs, FadeOutMs = media.FadeOutMs, ErrorMessage = "Media file is missing on disk." });
+
+            var peaks = engine.ExtractWaveformPeaks(media.FilePath, Math.Clamp(bins ?? 240, 40, 600));
+            return Results.Ok(new MediaWaveformDto
+            {
+                MediaId = media.Id,
+                DurationMs = media.DurationMs,
+                CueInMs = media.CueInMs,
+                CueOutMs = media.CueOutMs,
+                FadeInMs = media.FadeInMs,
+                FadeOutMs = media.FadeOutMs,
+                Peaks = peaks
+            });
+        });
+
+        api.MapPost("/media/{mediaId}/quick-edit", async (string mediaId, QuickEditMediaRequest req, PlayoutRepository repo) =>
+        {
+            var (ok, msg) = await repo.UpdateMediaQuickEditAsync(mediaId, req.CueInMs, req.CueOutMs, req.FadeInMs, req.FadeOutMs, req.OperatedBy ?? "STUDIO_OP");
+            return ok
+                ? Results.Ok(new { Ok = true, Message = msg })
+                : Results.BadRequest(new { Ok = false, Message = msg });
+        });
+
         api.MapPost("/media", async (MediaItemDto item, IAudioEngine engine, PlayoutRepository repo) =>
         {
+            if (string.IsNullOrWhiteSpace(item.FilePath) || !File.Exists(item.FilePath))
+                return Results.BadRequest(new { Ok = false, Message = "Cannot register asset: audio file does not exist or is inaccessible." });
+
             var inspection = engine.InspectMediaFile(item.FilePath);
+            if (!inspection.IsValid && item.DurationMs <= 0)
+                return Results.BadRequest(new { Ok = false, Message = inspection.ErrorMessage ?? "Unsupported or unreadable audio file." });
+
+            bool isNew = string.IsNullOrWhiteSpace(item.Id) || (await repo.GetMediaByIdAsync(item.Id)) == null;
             var enriched = item with
             {
                 Id = string.IsNullOrWhiteSpace(item.Id) ? Guid.NewGuid().ToString("N") : item.Id,
@@ -174,13 +269,18 @@ public static class PlayoutApiEndpoints
                 IsMissing = !inspection.IsValid && !File.Exists(item.FilePath)
             };
             await repo.UpsertMediaItemAsync(enriched);
+            await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", isNew ? "MEDIA_CREATE" : "MEDIA_EDIT",
+                $"{(isNew ? "Created" : "Updated")} media asset '{enriched.Title}' ({enriched.MediaNumber})", "MediaLibrary", enriched.Id);
             return Results.Ok(enriched);
         });
 
-        api.MapDelete("/media/{mediaId}", async (string mediaId, bool? deletePhysicalFile, PlayoutRepository repo) =>
+        api.MapDelete("/media/{mediaId}", async (string mediaId, bool? deletePhysicalFile, string? operatedBy, int? role, PlayoutRepository repo) =>
         {
-            bool deleted = await repo.DeleteMediaItemAsync(mediaId, deletePhysicalFile ?? false);
-            return deleted ? Results.NoContent() : Results.NotFound();
+            var userRole = role.HasValue && Enum.IsDefined(typeof(UserRole), role.Value) ? (UserRole)role.Value : UserRole.Administrator;
+            var (ok, msg) = await repo.SafeDeleteMediaAssetAsync(mediaId, deletePhysicalFile ?? false, operatedBy ?? "STUDIO_OP", userRole);
+            return ok
+                ? Results.Ok(new { Ok = true, Message = msg })
+                : Results.Conflict(new { Ok = false, Message = msg });
         });
 
         // Playlists
@@ -222,18 +322,66 @@ public static class PlayoutApiEndpoints
             return Results.Ok(await evaluator.MaterializeDailyScheduleEventsAsync(target));
         });
 
-        // Cart Wall
+        // Cartwall (Instant Playback Hotkeys)
+        api.MapGet("/cartwall/pages", async (PlayoutRepository repo) =>
+            Results.Ok(await repo.GetCartwallPagesAsync()));
+
+        api.MapPost("/cartwall/pages", async (CreateCartwallPageRequest req, PlayoutRepository repo) =>
+        {
+            var userRole = req.Role.HasValue && Enum.IsDefined(typeof(UserRole), req.Role.Value) ? (UserRole)req.Role.Value : UserRole.Administrator;
+            var (ok, msg, page) = await repo.CreateCartwallPageAsync(req.Name, req.Description ?? "", req.OperatedBy ?? "STUDIO_OP", userRole);
+            return ok ? Results.Ok(new { Ok = true, Message = msg, Page = page }) : Results.BadRequest(new { Ok = false, Message = msg });
+        });
+
+        api.MapPut("/cartwall/pages/{pageId}", async (string pageId, RenameCartwallPageRequest req, PlayoutRepository repo) =>
+        {
+            var userRole = req.Role.HasValue && Enum.IsDefined(typeof(UserRole), req.Role.Value) ? (UserRole)req.Role.Value : UserRole.Administrator;
+            var (ok, msg) = await repo.RenameCartwallPageAsync(pageId, req.NewName, req.OperatedBy ?? "STUDIO_OP", userRole);
+            return ok ? Results.Ok(new { Ok = true, Message = msg }) : Results.BadRequest(new { Ok = false, Message = msg });
+        });
+
+        api.MapDelete("/cartwall/pages/{pageId}", async (string pageId, string? operatedBy, int? role, PlayoutRepository repo) =>
+        {
+            var userRole = role.HasValue && Enum.IsDefined(typeof(UserRole), role.Value) ? (UserRole)role.Value : UserRole.Administrator;
+            var (ok, msg) = await repo.DeleteCartwallPageAsync(pageId, operatedBy ?? "STUDIO_OP", userRole);
+            return ok ? Results.Ok(new { Ok = true, Message = msg }) : Results.Conflict(new { Ok = false, Message = msg });
+        });
+
+        api.MapPost("/cartwall/buttons/swap", async (SwapCartwallButtonsRequest req, PlayoutRepository repo) =>
+        {
+            var (ok, msg) = await repo.SwapCartwallButtonsAsync(req.BankNumber, req.SlotA, req.SlotB, req.OperatedBy ?? "STUDIO_OP");
+            return ok ? Results.Ok(new { Ok = true, Message = msg }) : Results.BadRequest(new { Ok = false, Message = msg });
+        });
+
+        api.MapDelete("/cartwall/buttons/{cartId}", async (string cartId, string? operatedBy, int? role, PlayoutRepository repo) =>
+        {
+            var userRole = role.HasValue && Enum.IsDefined(typeof(UserRole), role.Value) ? (UserRole)role.Value : UserRole.Administrator;
+            var (ok, msg) = await repo.DeleteCartwallButtonAsync(cartId, operatedBy ?? "STUDIO_OP", userRole);
+            return ok ? Results.Ok(new { Ok = true, Message = msg }) : Results.BadRequest(new { Ok = false, Message = msg });
+        });
+
         api.MapGet("/carts", async (int? bank, PlayoutRepository repo, IAudioEngine engine) =>
         {
             var carts = await repo.GetCartWallItemsAsync(bank ?? 1);
-            var activeIds = engine.GetActiveCartIds();
-            return Results.Ok(carts.Select(c => c with { IsPlaying = activeIds.Contains(c.Id) }).ToList());
+            var activeMap = engine.GetActiveCartPlaybacks().ToDictionary(a => a.CartId, a => a);
+            return Results.Ok(carts.Select(c =>
+                activeMap.TryGetValue(c.Id, out var act)
+                    ? c with { IsPlaying = true, IsFading = act.IsFading, RemainingMs = act.RemainingMs, DurationMs = act.TotalDurationMs > 0 ? act.TotalDurationMs : c.DurationMs }
+                    : c with { IsPlaying = false, IsFading = false, RemainingMs = 0 }).ToList());
         });
 
         api.MapPost("/carts", async (CartWallItemDto cart, PlayoutRepository repo) =>
         {
             await repo.SaveCartWallItemAsync(cart);
+            await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", "CARTWALL_BTN_SAVE", $"Saved Cartwall button '{cart.Label}' (Bank {cart.BankNumber}, Slot {cart.SlotIndex + 1})", "Cartwall", cart.Id);
             return Results.Ok(cart);
+        });
+
+        api.MapPost("/carts/{cartId}/stop", async (string cartId, int? fadeOutMs, IAudioEngine engine, PlayoutRepository repo) =>
+        {
+            await engine.StopCartAsync(cartId, fadeOutMs ?? 250);
+            await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", "CARTWALL_STOP", $"Fade/Stop Cartwall button {cartId} ({fadeOutMs ?? 250}ms)", "Cartwall", cartId);
+            return Results.Ok(new { Ok = true, ActiveCarts = engine.GetActiveCartPlaybacks() });
         });
 
         api.MapPost("/carts/{cartId}/trigger", async (string cartId, int? bank, PlayoutRepository repo, IAudioEngine engine) =>
@@ -242,12 +390,15 @@ public static class PlayoutApiEndpoints
             var cart = carts.FirstOrDefault(c => c.Id == cartId);
             if (cart == null) return Results.NotFound();
             bool playing = await engine.TriggerCartAsync(cart);
+            await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", playing ? "CART_PLAY" : "CART_STOP",
+                playing ? $"Cart [{cart.ShortcutKey}] Started: {cart.Label}" : $"Cart [{cart.ShortcutKey}] Stopped: {cart.Label}", "Cart", cartId);
             return Results.Ok(new { CartId = cartId, IsPlaying = playing });
         });
 
-        api.MapPost("/carts/stop-all", async (IAudioEngine engine) =>
+        api.MapPost("/carts/stop-all", async (IAudioEngine engine, PlayoutRepository repo) =>
         {
             await engine.StopAllCartsAsync();
+            await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", "CART_STOP_ALL", "Stop All Carts", "Cart");
             return Results.Ok();
         });
 
@@ -261,15 +412,22 @@ public static class PlayoutApiEndpoints
             return Results.Ok(new { ActiveDevice = engine.ActiveOutputDeviceName });
         });
 
-        // Playback Logs & RTMS Sync
+        // Playback Logs, Activity Log & RTMS Sync
         api.MapGet("/logs/playback", async (int? limit, PlayoutRepository repo) =>
             Results.Ok(await repo.GetPlaybackLogsAsync(limit ?? 200)));
 
-        api.MapPost("/rtms/sync", async (RtmsIntegrationAdapter rtms, PlayoutOrchestrator orchestrator) =>
+        api.MapGet("/logs/playback-by-date", async (string date, int? limit, PlayoutRepository repo) =>
+            Results.Ok(await repo.GetPlaybackLogsByDateAsync(date, limit ?? 500)));
+
+        api.MapGet("/logs/activity", async (int? limit, PlayoutRepository repo) =>
+            Results.Ok(await repo.GetActivityLogsAsync(limit ?? 300)));
+
+        api.MapPost("/rtms/sync", async (RtmsIntegrationAdapter rtms, PlayoutOrchestrator orchestrator, PlayoutRepository repo) =>
         {
             var summary = await rtms.SynchronizeAsync();
             orchestrator.RtmsSyncStatus = summary.StatusMessage;
             orchestrator.PendingRtmsSyncCount = summary.PendingOutboundCount;
+            await repo.RecordActivityLogAsync("SYSTEM", "RTMS", "RTMS_SYNC", $"RTMS Sync: {summary.StatusMessage}", "RTMS");
             return Results.Ok(summary);
         });
 
@@ -307,6 +465,7 @@ public static class PlayoutApiEndpoints
             var media = await repo.GetMediaByIdAsync(req.MediaId);
             if (media == null) return Results.NotFound(new { Message = "Media not found for prelisten" });
             await engine.StartPrelistenAsync(media, req.StartAtMs);
+            await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", "PFL_START", $"Cue / PFL: {media.Artist} - {media.Title}", "PFL", media.Id);
             return Results.Ok(engine.GetPrelistenStatus());
         });
 
@@ -319,9 +478,10 @@ public static class PlayoutApiEndpoints
             return Results.Ok(engine.GetPrelistenStatus());
         });
 
-        api.MapPost("/prelisten/stop", async (IAudioEngine engine) =>
+        api.MapPost("/prelisten/stop", async (IAudioEngine engine, PlayoutRepository repo) =>
         {
             await engine.StopPrelistenAsync();
+            await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", "PFL_STOP", "Cue / PFL: Stopped", "PFL");
             return Results.Ok(engine.GetPrelistenStatus());
         });
 
@@ -358,8 +518,9 @@ public static class PlayoutApiEndpoints
             return Results.Ok(engine.GetPrelistenStatus());
         });
 
-        api.MapPost("/admin/shutdown", async (IAudioEngine engine, PlayoutOrchestrator orchestrator, IHostApplicationLifetime lifetime) =>
+        api.MapPost("/admin/shutdown", async (IAudioEngine engine, PlayoutOrchestrator orchestrator, PlayoutRepository repo, IHostApplicationLifetime lifetime) =>
         {
+            await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", "SERVICE_EXIT", "Exit", "Service");
             orchestrator.NotifyOperatorStopped();
             await engine.StopAsync(0, PlaybackRecordStatus.Interrupted);
             await engine.StopAllCartsAsync(0);
@@ -376,25 +537,22 @@ public static class PlayoutApiEndpoints
 
         api.MapGet("/settings", async (PlayoutRepository repo) =>
         {
-            return Results.Ok(new Dictionary<string, string?>
-            {
-                ["StationName"] = await repo.GetSettingAsync("StationName"),
-                ["DefaultCrossfadeMs"] = await repo.GetSettingAsync("DefaultCrossfadeMs"),
-                ["SilenceThresholdDb"] = await repo.GetSettingAsync("SilenceThresholdDb"),
-                ["SilenceTimeoutSeconds"] = await repo.GetSettingAsync("SilenceTimeoutSeconds"),
-                ["SilenceAutoRecoveryEnabled"] = await repo.GetSettingAsync("SilenceAutoRecoveryEnabled"),
-                ["RtmsBaseUrl"] = await repo.GetSettingAsync("RtmsBaseUrl"),
-                ["RtmsSyncIntervalSeconds"] = await repo.GetSettingAsync("RtmsSyncIntervalSeconds"),
-                ["TimeZoneId"] = await repo.GetSettingAsync("TimeZoneId"),
-                ["AutoPlayOnServiceBoot"] = await repo.GetSettingAsync("AutoPlayOnServiceBoot")
-            });
+            var all = await repo.GetAllSettingsAsync();
+            all["_DatabasePath"] = repo.DatabaseFilePath;
+            return Results.Ok(all);
         });
 
-        api.MapPost("/settings", async (Dictionary<string, string> settings, PlayoutRepository repo, IAudioEngine engine, PlayoutOrchestrator orchestrator) =>
+        api.MapPost("/settings", async (Dictionary<string, string> settings, PlayoutRepository repo, IAudioEngine engine, PlayoutOrchestrator orchestrator, RtmsIntegrationAdapter rtms) =>
         {
             foreach (var kvp in settings)
             {
+                if (kvp.Key.StartsWith('_')) continue; // skip read-only diagnostic metadata keys
                 await repo.SetSettingAsync(kvp.Key, kvp.Value, "STUDIO_ADMIN");
+            }
+
+            if (settings.TryGetValue("StationName", out var stName) && !string.IsNullOrWhiteSpace(stName))
+            {
+                await orchestrator.SaveTimeAnnouncerConfigAsync(orchestrator.TimeAnnouncerConfig with { StationName = stName.Trim() });
             }
 
             if (settings.TryGetValue("DefaultCrossfadeMs", out var cfStr) && int.TryParse(cfStr, out int cfMs))
@@ -411,7 +569,18 @@ public static class PlayoutApiEndpoints
                 engine.ConfigureSilenceDetection(thrDb, toSec, autoRec);
             }
 
+            if (settings.TryGetValue("RtmsApiKey", out var rtmsKey) && !string.IsNullOrWhiteSpace(rtmsKey))
+            {
+                rtms.SetBearerToken(rtmsKey.Trim());
+            }
+
             return Results.Ok(settings);
+        });
+
+        api.MapPost("/settings/test-rtms", async (RtmsIntegrationAdapter rtms) =>
+        {
+            var summary = await rtms.SynchronizeAsync();
+            return Results.Ok(summary);
         });
     }
 }
@@ -422,7 +591,14 @@ public sealed record SetVolumeRequest(double MasterVolumeDb);
 public sealed record LiveInputRequest(bool Enabled, string? InputDeviceId, double DuckMainDeckDb = -12.0);
 public sealed record EnqueueMediaRequest(string MediaId, PlaybackSourceType Source = PlaybackSourceType.LiveAssistManual, bool InsertNext = false, string? AddedBy = "OPERATOR");
 public sealed record ReorderQueueRequest(string QueueItemId, int NewZeroBasedIndex);
+public sealed record BatchQueuePositionRequest(List<string> QueueItemIds, int TargetZeroBasedIndex, string? OperatedBy = "STUDIO_OP");
+public sealed record InsertAtPositionRequest(string MediaId, int TargetZeroBasedIndex, PlaybackSourceType Source = PlaybackSourceType.LiveAssistManual, bool IsVoiceTrack = false, string? LinkedPrevMediaId = null, string? LinkedNextMediaId = null, string? AddedBy = "STUDIO_OP");
+public sealed record RestoreDeletedItemRequest(string DeletedItemId, int TargetZeroBasedIndex, string? OperatedBy = "STUDIO_OP");
 public sealed record PrelistenStartRequest(string MediaId, long? StartAtMs = null);
 public sealed record PrelistenSeekRequest(long PositionMs);
 public sealed record UpdateCuePointsRequest(string MediaId, long? CueInMs = null, long? CueOutMs = null, long? IntroMs = null, long? OutroMs = null);
+public sealed record QuickEditMediaRequest(long CueInMs, long CueOutMs, int FadeInMs = 0, int FadeOutMs = 1500, string? OperatedBy = "STUDIO_OP");
+public sealed record CreateCartwallPageRequest(string Name, string? Description = "", string? OperatedBy = "STUDIO_OP", int? Role = null);
+public sealed record RenameCartwallPageRequest(string NewName, string? OperatedBy = "STUDIO_OP", int? Role = null);
+public sealed record SwapCartwallButtonsRequest(int BankNumber, int SlotA, int SlotB, string? OperatedBy = "STUDIO_OP");
 

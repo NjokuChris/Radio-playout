@@ -18,6 +18,14 @@ public static class Program
 {
     public static async Task Main(string[] args)
     {
+        // Enforce single instance so duplicate background services can never play overlapping audio.
+        using var singleInstanceMutex = new Mutex(initiallyOwned: true, "KrystalPlayoutService_SingleInstance_v1", out bool isFirstInstance);
+        if (!isFirstInstance)
+        {
+            Console.WriteLine("KrystalPlayout.Service is already running. Exiting duplicate instance.");
+            return;
+        }
+
         var builder = WebApplication.CreateBuilder(args);
         builder.Host.UseWindowsService(options =>
         {
@@ -107,6 +115,7 @@ public sealed class KrystalPlayoutBackgroundWorker : BackgroundService
         await _orchestrator.InitializeAsync(stoppingToken);
         await EnsureEmptyCartSlotsInitializedAsync(stoppingToken);
         await _audioEngine.InitializeAsync(cancellationToken: stoppingToken);
+        await _repository.RecordActivityLogAsync("SYSTEM", "Service", "SERVICE_START", "Started", "Service", "", stoppingToken);
 
         // Do not start blaring audio unexpectedly on initial service boot before the studio operator presses Play
         // unless AutoPlayOnServiceBoot is explicitly set to "true" in system_settings.

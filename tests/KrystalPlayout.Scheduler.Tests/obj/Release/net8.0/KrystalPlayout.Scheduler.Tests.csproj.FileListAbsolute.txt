@@ -131,3 +131,4 @@ c:\projects\radio_playout\tests\KrystalPlayout.Scheduler.Tests\obj\Release\net8.
 c:\projects\radio_playout\tests\KrystalPlayout.Scheduler.Tests\obj\Release\net8.0\KrystalPlayout.Scheduler.Tests.pdb
 c:\projects\radio_playout\tests\KrystalPlayout.Scheduler.Tests\obj\Release\net8.0\KrystalPlayout.Scheduler.Tests.genruntimeconfig.cache
 c:\projects\radio_playout\tests\KrystalPlayout.Scheduler.Tests\obj\Release\net8.0\ref\KrystalPlayout.Scheduler.Tests.dll
+C:\projects\radio_playout\tests\KrystalPlayout.Scheduler.Tests\obj\Release\net8.0\KrystalPlayout.Scheduler.Tests.sourcelink.json

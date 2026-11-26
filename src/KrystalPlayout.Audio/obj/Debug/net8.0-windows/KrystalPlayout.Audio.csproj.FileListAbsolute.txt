@@ -30,3 +30,7 @@ c:\projects\radio_playout\artifacts\ServiceClean\KrystalPlayout.Audio.pdb
 c:\projects\radio_playout\artifacts\ServiceClean2\KrystalPlayout.Audio.deps.json
 c:\projects\radio_playout\artifacts\ServiceClean2\KrystalPlayout.Audio.dll
 c:\projects\radio_playout\artifacts\ServiceClean2\KrystalPlayout.Audio.pdb
+c:\projects\radio_playout\src\KrystalPlayout.Audio\obj\Debug\net8.0-windows\KrystalPlayout.Audio.sourcelink.json
+c:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.Audio.deps.json
+c:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.Audio.dll
+c:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.Audio.pdb

@@ -129,3 +129,4 @@ c:\projects\radio_playout\tests\KrystalPlayout.Core.Tests\obj\Release\net8.0\ref
 c:\projects\radio_playout\tests\KrystalPlayout.Core.Tests\obj\Release\net8.0\KrystalPlayout.Core.Tests.pdb
 c:\projects\radio_playout\tests\KrystalPlayout.Core.Tests\obj\Release\net8.0\KrystalPlayout.Core.Tests.genruntimeconfig.cache
 c:\projects\radio_playout\tests\KrystalPlayout.Core.Tests\obj\Release\net8.0\ref\KrystalPlayout.Core.Tests.dll
+C:\projects\radio_playout\tests\KrystalPlayout.Core.Tests\obj\Release\net8.0\KrystalPlayout.Core.Tests.sourcelink.json

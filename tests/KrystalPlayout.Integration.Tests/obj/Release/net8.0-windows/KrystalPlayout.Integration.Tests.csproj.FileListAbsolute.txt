@@ -183,3 +183,4 @@ c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\obj\Release\net
 c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\obj\Release\net8.0-windows\KrystalPlayout.Integration.Tests.pdb
 c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\obj\Release\net8.0-windows\KrystalPlayout.Integration.Tests.genruntimeconfig.cache
 c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\obj\Release\net8.0-windows\ref\KrystalPlayout.Integration.Tests.dll
+C:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\obj\Release\net8.0-windows\KrystalPlayout.Integration.Tests.sourcelink.json

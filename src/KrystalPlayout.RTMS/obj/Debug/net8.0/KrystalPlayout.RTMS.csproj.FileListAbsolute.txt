@@ -29,3 +29,7 @@ c:\projects\radio_playout\artifacts\ServiceClean\KrystalPlayout.RTMS.pdb
 c:\projects\radio_playout\artifacts\ServiceClean2\KrystalPlayout.RTMS.deps.json
 c:\projects\radio_playout\artifacts\ServiceClean2\KrystalPlayout.RTMS.dll
 c:\projects\radio_playout\artifacts\ServiceClean2\KrystalPlayout.RTMS.pdb
+c:\projects\radio_playout\src\KrystalPlayout.RTMS\obj\Debug\net8.0\KrystalPlayout.RTMS.sourcelink.json
+c:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.RTMS.deps.json
+c:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.RTMS.dll
+c:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.RTMS.pdb

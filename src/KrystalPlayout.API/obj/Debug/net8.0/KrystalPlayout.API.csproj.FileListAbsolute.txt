@@ -33,3 +33,7 @@ c:\projects\radio_playout\artifacts\ServiceClean\KrystalPlayout.API.pdb
 c:\projects\radio_playout\artifacts\ServiceClean2\KrystalPlayout.API.deps.json
 c:\projects\radio_playout\artifacts\ServiceClean2\KrystalPlayout.API.dll
 c:\projects\radio_playout\artifacts\ServiceClean2\KrystalPlayout.API.pdb
+c:\projects\radio_playout\src\KrystalPlayout.API\obj\Debug\net8.0\KrystalPlayout.API.sourcelink.json
+c:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.API.deps.json
+c:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.API.dll
+c:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.API.pdb

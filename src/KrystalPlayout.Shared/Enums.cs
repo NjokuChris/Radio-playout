@@ -44,7 +44,10 @@ public enum PlaybackRecordStatus
     Completed = 3,
     Interrupted = 4,
     Failed = 5,
-    Missed = 6
+    Missed = 6,
+    PartiallyPlayed = 7,
+    Skipped = 8,
+    Cancelled = 9
 }
 
 public enum PlaybackSourceType
@@ -96,6 +99,13 @@ public enum CartPlaybackBehavior
     RestartOnTrigger = 1,
     StopOnSecondTrigger = 2,
     LoopUntilStopped = 3
+}
+
+public enum CartwallActionType
+{
+    PlayMediaAsset = 0,
+    JumpToPage = 1,
+    ExecuteWorkflow = 2
 }
 
 public enum ScheduleFrequencyType

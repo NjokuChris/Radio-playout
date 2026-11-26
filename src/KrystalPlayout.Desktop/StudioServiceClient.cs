@@ -126,6 +126,92 @@ public sealed class StudioServiceClient : IAsyncDisposable
         return await res.Content.ReadFromJsonAsync<List<QueueItemDto>>() ?? new();
     }
 
+    public async Task<(bool Ok, string Message)> JumpQueueItemAsync(string queueItemId)
+    {
+        var res = await _http.PostAsync($"/api/v1/queue/jump/{queueItemId}", null);
+        var body = await res.Content.ReadFromJsonAsync<QueueActionResult>();
+        return (res.IsSuccessStatusCode && (body?.Ok ?? true), body?.Message ?? res.ReasonPhrase ?? "Done");
+    }
+
+    public async Task<(bool Ok, string Message)> MoveQueueItemsAsync(List<string> queueItemIds, int targetZeroBasedIndex, string operatedBy = "STUDIO_OP")
+    {
+        var res = await _http.PostAsJsonAsync("/api/v1/queue/move-batch", new { QueueItemIds = queueItemIds, TargetZeroBasedIndex = targetZeroBasedIndex, OperatedBy = operatedBy });
+        var body = await res.Content.ReadFromJsonAsync<QueueActionResult>();
+        return (res.IsSuccessStatusCode && (body?.Ok ?? true), body?.Message ?? res.ReasonPhrase ?? "Done");
+    }
+
+    public async Task<(bool Ok, string Message)> CopyQueueItemsAsync(List<string> queueItemIds, int targetZeroBasedIndex, string operatedBy = "STUDIO_OP")
+    {
+        var res = await _http.PostAsJsonAsync("/api/v1/queue/copy-batch", new { QueueItemIds = queueItemIds, TargetZeroBasedIndex = targetZeroBasedIndex, OperatedBy = operatedBy });
+        var body = await res.Content.ReadFromJsonAsync<QueueActionResult>();
+        return (res.IsSuccessStatusCode && (body?.Ok ?? true), body?.Message ?? res.ReasonPhrase ?? "Done");
+    }
+
+    public async Task<(bool Ok, string Message)> InsertMediaAtPositionAsync(string mediaId, int targetZeroBasedIndex, PlaybackSourceType source = PlaybackSourceType.LiveAssistManual, bool isVoiceTrack = false, string? linkedPrevMediaId = null, string? linkedNextMediaId = null, string addedBy = "STUDIO_OP")
+    {
+        var res = await _http.PostAsJsonAsync("/api/v1/queue/insert-at", new
+        {
+            MediaId = mediaId,
+            TargetZeroBasedIndex = targetZeroBasedIndex,
+            Source = source,
+            IsVoiceTrack = isVoiceTrack,
+            LinkedPrevMediaId = linkedPrevMediaId,
+            LinkedNextMediaId = linkedNextMediaId,
+            AddedBy = addedBy
+        });
+        var body = await res.Content.ReadFromJsonAsync<QueueActionResult>();
+        return (res.IsSuccessStatusCode && (body?.Ok ?? true), body?.Message ?? res.ReasonPhrase ?? "Done");
+    }
+
+    public async Task<List<DeletedPlaylistItemDto>> GetDeletedPlaylistItemsAsync(int limit = 100) =>
+        await _http.GetFromJsonAsync<List<DeletedPlaylistItemDto>>($"/api/v1/queue/deleted?limit={limit}") ?? new();
+
+    public async Task<(bool Ok, string Message)> RestoreDeletedPlaylistItemAsync(string deletedItemId, int targetZeroBasedIndex, string operatedBy = "STUDIO_OP")
+    {
+        var res = await _http.PostAsJsonAsync("/api/v1/queue/restore", new { DeletedItemId = deletedItemId, TargetZeroBasedIndex = targetZeroBasedIndex, OperatedBy = operatedBy });
+        var body = await res.Content.ReadFromJsonAsync<QueueActionResult>();
+        return (res.IsSuccessStatusCode && (body?.Ok ?? true), body?.Message ?? res.ReasonPhrase ?? "Done");
+    }
+
+    public async Task<List<PlaybackLogDto>> GetPlaybackLogsByDateAsync(string dateYyyyMmDd, int limit = 500) =>
+        await _http.GetFromJsonAsync<List<PlaybackLogDto>>($"/api/v1/logs/playback-by-date?date={Uri.EscapeDataString(dateYyyyMmDd)}&limit={limit}") ?? new();
+
+    public async Task<List<MediaCategoryDto>> GetMediaCategoriesAsync() =>
+        await _http.GetFromJsonAsync<List<MediaCategoryDto>>("/api/v1/media/categories") ?? new();
+
+    public async Task<LibrarySearchResultDto> SearchMediaLibraryPagedAsync(string? query = null, string sortBy = "title", bool descending = false, int page = 1, int pageSize = 24)
+    {
+        string url = $"/api/v1/media/search?q={Uri.EscapeDataString(query ?? string.Empty)}&sortBy={Uri.EscapeDataString(sortBy)}&desc={descending.ToString().ToLowerInvariant()}&page={page}&pageSize={pageSize}";
+        return await _http.GetFromJsonAsync<LibrarySearchResultDto>(url) ?? new LibrarySearchResultDto();
+    }
+
+    public async Task<MediaDeleteSafetyDto> CheckMediaDeletionSafetyAsync(string mediaId) =>
+        await _http.GetFromJsonAsync<MediaDeleteSafetyDto>($"/api/v1/media/{Uri.EscapeDataString(mediaId)}/delete-check") ?? new MediaDeleteSafetyDto { CanDelete = false, Reason = "Unable to verify asset dependencies." };
+
+    public async Task<(bool Ok, string Message)> SafeDeleteMediaAssetAsync(string mediaId, bool deletePhysicalFile = false, string operatedBy = "STUDIO_OP", UserRole role = UserRole.Administrator)
+    {
+        var res = await _http.DeleteAsync($"/api/v1/media/{Uri.EscapeDataString(mediaId)}?deletePhysicalFile={deletePhysicalFile.ToString().ToLowerInvariant()}&operatedBy={Uri.EscapeDataString(operatedBy)}&role={(int)role}");
+        try
+        {
+            var body = await res.Content.ReadFromJsonAsync<QueueActionResult>();
+            return (res.IsSuccessStatusCode && (body?.Ok ?? true), body?.Message ?? res.ReasonPhrase ?? "Done");
+        }
+        catch
+        {
+            return (res.IsSuccessStatusCode, res.ReasonPhrase ?? "Done");
+        }
+    }
+
+    public async Task<MediaWaveformDto> GetMediaWaveformAsync(string mediaId, int bins = 240) =>
+        await _http.GetFromJsonAsync<MediaWaveformDto>($"/api/v1/media/{Uri.EscapeDataString(mediaId)}/waveform?bins={bins}") ?? new MediaWaveformDto { MediaId = mediaId, ErrorMessage = "Unable to load waveform." };
+
+    public async Task<(bool Ok, string Message)> SaveQuickEditAsync(string mediaId, long cueInMs, long cueOutMs, int fadeInMs, int fadeOutMs, string operatedBy = "STUDIO_OP")
+    {
+        var res = await _http.PostAsJsonAsync($"/api/v1/media/{Uri.EscapeDataString(mediaId)}/quick-edit", new { CueInMs = cueInMs, CueOutMs = cueOutMs, FadeInMs = fadeInMs, FadeOutMs = fadeOutMs, OperatedBy = operatedBy });
+        var body = await res.Content.ReadFromJsonAsync<QueueActionResult>();
+        return (res.IsSuccessStatusCode && (body?.Ok ?? true), body?.Message ?? res.ReasonPhrase ?? "Done");
+    }
+
     public async Task<List<PlaylistDto>> GetPlaylistsAsync() =>
         await _http.GetFromJsonAsync<List<PlaylistDto>>("/api/v1/playlists") ?? new();
 
@@ -163,6 +249,49 @@ public sealed class StudioServiceClient : IAsyncDisposable
     public async Task StopAllCartsAsync() =>
         await _http.PostAsync("/api/v1/carts/stop-all", null);
 
+    public async Task StopCartAsync(string cartId, int fadeOutMs = 250) =>
+        await _http.PostAsync($"/api/v1/carts/{Uri.EscapeDataString(cartId)}/stop?fadeOutMs={fadeOutMs}", null);
+
+    public async Task<List<CartwallPageDto>> GetCartwallPagesAsync() =>
+        await _http.GetFromJsonAsync<List<CartwallPageDto>>("/api/v1/cartwall/pages") ?? new();
+
+    public async Task<(bool Ok, string Message, CartwallPageDto? Page)> CreateCartwallPageAsync(string name, string description = "", string operatedBy = "STUDIO_OP", UserRole role = UserRole.Administrator)
+    {
+        var res = await _http.PostAsJsonAsync("/api/v1/cartwall/pages", new { Name = name, Description = description, OperatedBy = operatedBy, Role = (int)role });
+        var body = await res.Content.ReadFromJsonAsync<CartwallPageActionResult>();
+        return (res.IsSuccessStatusCode && (body?.Ok ?? true), body?.Message ?? res.ReasonPhrase ?? "Done", body?.Page);
+    }
+
+    public async Task<(bool Ok, string Message)> RenameCartwallPageAsync(string pageId, string newName, string operatedBy = "STUDIO_OP", UserRole role = UserRole.Administrator)
+    {
+        var res = await _http.PutAsJsonAsync($"/api/v1/cartwall/pages/{Uri.EscapeDataString(pageId)}", new { NewName = newName, OperatedBy = operatedBy, Role = (int)role });
+        var body = await res.Content.ReadFromJsonAsync<QueueActionResult>();
+        return (res.IsSuccessStatusCode && (body?.Ok ?? true), body?.Message ?? res.ReasonPhrase ?? "Done");
+    }
+
+    public async Task<(bool Ok, string Message)> DeleteCartwallPageAsync(string pageId, string operatedBy = "STUDIO_OP", UserRole role = UserRole.Administrator)
+    {
+        var res = await _http.DeleteAsync($"/api/v1/cartwall/pages/{Uri.EscapeDataString(pageId)}?operatedBy={Uri.EscapeDataString(operatedBy)}&role={(int)role}");
+        var body = await res.Content.ReadFromJsonAsync<QueueActionResult>();
+        return (res.IsSuccessStatusCode && (body?.Ok ?? true), body?.Message ?? res.ReasonPhrase ?? "Done");
+    }
+
+    public async Task<(bool Ok, string Message)> SwapCartwallButtonsAsync(int bankNumber, int slotA, int slotB, string operatedBy = "STUDIO_OP")
+    {
+        var res = await _http.PostAsJsonAsync("/api/v1/cartwall/buttons/swap", new { BankNumber = bankNumber, SlotA = slotA, SlotB = slotB, OperatedBy = operatedBy });
+        var body = await res.Content.ReadFromJsonAsync<QueueActionResult>();
+        return (res.IsSuccessStatusCode && (body?.Ok ?? true), body?.Message ?? res.ReasonPhrase ?? "Done");
+    }
+
+    public async Task<(bool Ok, string Message)> DeleteCartwallButtonAsync(string cartId, string operatedBy = "STUDIO_OP", UserRole role = UserRole.Administrator)
+    {
+        var res = await _http.DeleteAsync($"/api/v1/cartwall/buttons/{Uri.EscapeDataString(cartId)}?operatedBy={Uri.EscapeDataString(operatedBy)}&role={(int)role}");
+        var body = await res.Content.ReadFromJsonAsync<QueueActionResult>();
+        return (res.IsSuccessStatusCode && (body?.Ok ?? true), body?.Message ?? res.ReasonPhrase ?? "Done");
+    }
+
+    private sealed record CartwallPageActionResult(bool Ok, string Message, CartwallPageDto? Page);
+
     public async Task<List<AudioDeviceDto>> GetAudioDevicesAsync() =>
         await _http.GetFromJsonAsync<List<AudioDeviceDto>>("/api/v1/devices") ?? new();
 
@@ -171,6 +300,9 @@ public sealed class StudioServiceClient : IAsyncDisposable
 
     public async Task<List<PlaybackLogDto>> GetPlaybackLogsAsync(int limit = 200) =>
         await _http.GetFromJsonAsync<List<PlaybackLogDto>>($"/api/v1/logs/playback?limit={limit}") ?? new();
+
+    public async Task<List<ActivityLogDto>> GetActivityLogsAsync(int limit = 300) =>
+        await _http.GetFromJsonAsync<List<ActivityLogDto>>($"/api/v1/logs/activity?limit={limit}") ?? new();
 
     public async Task TriggerRtmsSyncAsync() =>
         await _http.PostAsync("/api/v1/rtms/sync", null);
@@ -254,6 +386,28 @@ public sealed class StudioServiceClient : IAsyncDisposable
     public async Task SaveSystemSettingsAsync(Dictionary<string, string> settings) =>
         await _http.PostAsJsonAsync("/api/v1/settings", settings);
 
+    public async Task<(bool Online, string Message)> TestLocalApiAsync()
+    {
+        try
+        {
+            var res = await _http.GetAsync("/api/v1/telemetry");
+            return res.IsSuccessStatusCode
+                ? (true, $"HTTP {(int)res.StatusCode} OK — Service online at {_baseUrl}")
+                : (false, $"HTTP {(int)res.StatusCode} ({res.ReasonPhrase})");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Unreachable: {ex.Message}");
+        }
+    }
+
+    public async Task<RtmsTestResponse?> TestRtmsConnectionAsync()
+    {
+        var res = await _http.PostAsync("/api/v1/settings/test-rtms", null);
+        if (!res.IsSuccessStatusCode) return null;
+        return await res.Content.ReadFromJsonAsync<RtmsTestResponse>();
+    }
+
     public async Task ClearAllDemoRecordsAsync() =>
         await _http.PostAsync("/api/v1/admin/clear-demo-records", null);
 
@@ -269,4 +423,6 @@ public sealed class StudioServiceClient : IAsyncDisposable
 
 public sealed record TimeAnnouncerStateResponse(TimeAnnouncerConfigDto Config, List<string> AvailableVoices);
 public sealed record TimeAnnouncerTriggerResponse(string SpokenPhrase, long DurationMs, DateTime TriggeredAtUtc);
+public sealed record RtmsTestResponse(bool Online, int SchedulesPulled, int MediaDownloaded, int OutboundLogsSynced, int PendingOutboundCount, string StatusMessage);
+public sealed record QueueActionResult(bool Ok, string Message);
 

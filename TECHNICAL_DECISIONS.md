@@ -105,4 +105,84 @@ Operational radio presenters and broadcast engineers require immediate visual cl
    - Compact left sidebar switches cleanly between all 8 operational modules (`On-Air Studio`, `Audio Library`, `Playlist Manager`, `Scheduler`, `RTMS Advertising`, `Playback Logs`, `Audio Diagnostics`, `Settings`) and collapses to a 52px icon rail for compact screens (`1366×768`).
    - Bottom PFL/Cue Deck can be toggled open or collapsed at any time while preserving off-air headphone audition isolation.
 
+---
+
+## ADR-007: Reusable WideOrbit-Inspired Broadcast Playlist Widget, Undelete Recovery & Voice-Track Linkage
+
+### Context
+Radio automation operators need a dedicated, reusable Broadcast Playlist Widget capable of live queue manipulation (`NOW`, `JUMP`, `MOVE`, `COPY`, `INSERT`, `INSERT VT`), historical log inspection back to midnight (`00:00`), deleted-item recovery (`Undelete`), hour-by-hour navigation and duration math, and contextual editing — all strictly synchronized with the independent `KrystalPlayout.Service` playback state and RTMS commercial lock rules.
+
+### Decision
+1. **Reusable WPF UserControl (`Controls/BroadcastPlaylistWidget.xaml`)**:
+   - Hosted inside `ViewPlaylistManager` (with a switcher tab preserving the existing Station Playlists editor) and fed directly by `StudioServiceClient` REST/SignalR telemetry and queue snapshots.
+   - Uses a virtualized 8-column `DataGrid` (`TIME`, `PLACE`, `STATUS`, `TITLE`, `ARTIST`, `LENGTH`, `MEDIA ASSET ID`, `VT / EDIT`) distinguishing actual playback timestamps (historical/live) from projected scheduled times (queued).
+   - Displays verified playback-state indicators (`●` Completed, `◐` Partial/Interrupted, `○` Skipped, `⊗` Failed, `PLAYING`, `NEXT`, `MISSING`) derived strictly from `playback_logs` and live `PlaybackTelemetryDto`.
+2. **Deleted-Item Recovery Table (`deleted_playlist_items`)**:
+   - Extended `PlayoutRepository` with a 17th normalized SQLite table `deleted_playlist_items` so every queue deletion captures full item metadata, original position, playlist date, actor, and timestamp without touching the physical media file on disk.
+   - Added `/api/v1/queue/deleted` and `/api/v1/queue/restore` endpoints with full `activity_logs` audit trail (`QUEUE_DELETE`, `QUEUE_RESTORE`, `QUEUE_JUMP`, `QUEUE_MOVE`, `QUEUE_COPY`).
+3. **RTMS Commercial Lock & Permission Enforcement**:
+   - `JumpQueueItemAsync`, `MoveQueueItemsAsync`, `CopyQueueItemsAsync`, and `RemoveQueueItemAsync` enforce `IsRtmsLocked` protection server-side and preserve active audio playback without interruption.
+4. **Honest Editor Scope**:
+   - `Segue Transition Editor` persists crossfade timing via `/api/v1/prelisten/cue-points`, and `Edit Media` updates metadata and Cue In/Out points via `/api/v1/media`.
+   - Voice-track insertion (`INSERT VT`) records `IsVoiceTrack`, `LinkedPrevMediaId`, and `LinkedNextMediaId` on the queue item and surfaces them in the dedicated Voice Track View, while live microphone voice-track recording and multi-track waveform editing remain explicitly scoped for a future audio-editing module.
+
+---
+
+## ADR-008: Professional Broadcast Library Widget, Database-Backed Search Parser & Cross-Widget Insertion
+
+### Context
+Radio automation operators require a fast, scalable media asset management surface capable of browsing large libraries without loading all records into memory, parsing WideOrbit-style `CATEGORY/ID`, `CATEGORY/ text`, and duration-range queries, performing safe permission-controlled deletions, and inserting selected assets cleanly into the Playlist, Stack, Player, and Cartwall (Edit Mode only).
+
+### Decision
+1. **Single Media Model & Additive SQLite Migrations**:
+   - Extended `MediaItemDto` and `media_files` in-place via idempotent `ALTER TABLE` migrations (`product_name`, `description`, `keywords`, `release_year`, `stop_date_utc`, `fade_in_ms`, `fade_out_ms`) and seeded `VT` (Voice Tracks), `PRO` (Promos), and `NWS` (News) in `media_categories` without creating a second media database.
+2. **Deterministic Search Parser & SQL Pagination (`LibrarySearchParser` + `SearchMediaLibraryPagedAsync`)**:
+   - Parses literal searches across 11 metadata fields, dynamic station category prefixes (`CATEGORY/`, `COM/` alias for `ADV`), numeric Asset ID queries (`COM/1234`), and inclusive duration ranges (`MUS/3:00-3:30`, `MUS/3 minutes to 3 minutes 30 seconds`) while validating bad category codes and inverted duration bounds.
+   - Executes all filtering, 8-field sorting (`ASC`/`DESC`), and `LIMIT`/`OFFSET` pagination directly in SQLite.
+3. **Non-Destructive Waveform Quick Edit & Dependency-Protected Deletion**:
+   - Added `ExtractWaveformPeaks` on `IAudioEngine` / `NaudioBroadcastEngine` and `GET /api/v1/media/{id}/waveform` + `POST /api/v1/media/{id}/quick-edit` to visualize real audio peaks, audition via PFL, and persist trim/fade boundaries without destructively overwriting the original audio file.
+   - `CheckMediaDeletionSafetyAsync` and `SafeDeleteMediaAssetAsync` enforce role permissions, block deletion whenever an asset is referenced by active queue, schedules, upcoming events, playlists, or cartwall slots, preserve historical `playback_logs`, and log `MEDIA_DELETE` in `activity_logs`.
+4. **Cross-Widget Selection Bridge & Cartwall Edit Mode**:
+   - `BroadcastLibraryWidget.SelectedAssetChanged` notifies `BroadcastPlaylistWidget`, Left On-Air Stack, and PFL Player to display contextual insertion controls.
+   - Cartwall tile assignment from Library selection is strictly gated by an explicit `✎ Edit: ON/OFF` toggle on the Cartwall header to prevent accidental live overwrites.
+
+---
+
+## ADR-009: Unified Professional Cartwall Widget, Real Audio-Service Countdown Telemetry & Page Persistence
+
+### Context
+Radio studios require one unified, consistently named **Cartwall** widget (using "Hotkeys" only as a secondary description/tooltip) supporting multi-page instant playback, custom 4-field display labels, styling, actions, rearrangement, and Insert Mode — while keeping all audio execution strictly inside the independent `KrystalPlayout.Service` background process so UI edits, page switches, or restarts never interrupt live audio.
+
+### Decision
+1. **Single Unified `BroadcastCartwallWidget` & Additive Schema (`cartwall_pages` + `cart_wall_items`)**:
+   - Added `cartwall_pages` SQLite table and additive columns on `cart_wall_items` (`display_label_2..4`, `text_color_hex`, `font_size`, `action_type`, `action_target`, `output_route`, `fade_out_ms`) while preserving all existing button records.
+   - Deleting a Cartwall button or page removes only the Cartwall assignment and never deletes underlying `media_files` or `playback_logs`.
+2. **Real Audio-Service Cart Telemetry (`PlaybackTelemetryDto.ActiveCarts`)**:
+   - Extended `ActiveCartChannel` and `IAudioEngine.GetActiveCartPlaybacks()` to report actual `ElapsedMs`, `RemainingMs`, `TotalDurationMs`, `IsFading`, and `OutputRoute` over SignalR every 50ms, eliminating any fake UI countdown timers.
+   - Pressing an active Cartwall button triggers smooth fade-out via `StopCartAsync(cartId, fadeOutMs)`.
+3. **Three Operating Modes & Metadata Preservation**:
+   - **Normal Mode** triggers instant playback / page jump / supported workflows (`STOP_ALL_CARTS`, `PLAY_TIME_ANNOUNCEMENT`, `NEXT_PLAYLIST_TRACK`, `FADE_NEXT_TRACK`).
+   - **Edit Mode** (unmistakable red state) enables Page Index management, Library asset assignment, click-to-swap rearrangement, 3-tab Button Configuration (`Labels` / `Action` / `Style`), and Delete Button mode.
+   - **Insert Mode** selects the underlying original `MediaItemDto` from the Library (never overwriting with custom Cartwall display labels) for insertion into Playlist, Stack, or PFL Player without triggering audio playback.
+4. **Output Routing Scope**:
+   - Cartwall channels currently mix onto the primary broadcast output bus (`Main Program`), while independent PFL monitoring runs on the dedicated Studio Monitor bus. Multi-bus per-button hardware output assignment (e.g., routing individual carts to arbitrary 3rd/4th sound cards) is explicitly documented as a future multi-bus routing enhancement.
+
+---
+
+## ADR-010: Broadcast Stack / On-Air Console Upgrade (Metallic Header, Continuous Queue, Global Preview & Delete Modes)
+
+### Context
+Live studio operators need the Left On-Air / Stack section to present one continuous, ordered playout sequence without multi-tab playlist clutter, topped by a high-contrast metallic broadcast-console header with real-time countdown, Automatic/Manual mode switching, final-10s EOM transition alert, Back Timer, Pause, Reload, Click-to-Move reordering, and global Preview/Delete modes — while preserving all existing transport controls, master volume, time announcer settings, and bottom navigation.
+
+### Decision
+1. **Non-Destructive Playlist Tab Removal**:
+   - Collapsed the legacy `PlaylistTabsPanel` inside the Left Stack while keeping all saved playlists intact in `playlists` / `ViewPlaylistManager` and preserving the bottom dock `On-Air` navigation button.
+2. **Metallic Broadcast-Console Header & Real Timing**:
+   - Styled with gunmetal/brushed-steel gradients (`#313B4A` → `#222A36` → `#161C26`).
+   - Countdown, light-blue PAUSED state, Intro countdown, final-10s red EOM warning on `AUTOMATIC`/`MANUAL`, and Back Timer (`plannedMs - msUntilTopOfHour`) are driven exclusively by live `PlaybackTelemetryDto` and `_liveQueueCache` from `KrystalPlayout.Service`.
+   - `Reload` restarts the last stopped on-air item from the beginning via `InsertMediaAtPositionAsync` + `PlayQueueItemNowAsync`.
+3. **Click-to-Move & Global Preview / Delete Modes**:
+   - Click-to-Move reorders eligible upcoming Stack events via `MoveQueueItemsAsync` while protecting `IsRtmsLocked` commercials and active playback.
+   - Global `Preview` (green) auditions events on the isolated PFL/Cue bus (with `Last 10s` seek and `Lock` panel toggle); Global `Delete` (red) removes scheduled Stack instances into `deleted_playlist_items` (recoverable via Playlist Undelete) without ever deleting Library media or historical playback logs.
+
 

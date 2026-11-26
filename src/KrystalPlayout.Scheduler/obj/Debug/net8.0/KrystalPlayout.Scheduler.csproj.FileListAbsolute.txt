@@ -32,3 +32,7 @@ c:\projects\radio_playout\artifacts\ServiceClean\KrystalPlayout.Scheduler.pdb
 c:\projects\radio_playout\artifacts\ServiceClean2\KrystalPlayout.Scheduler.deps.json
 c:\projects\radio_playout\artifacts\ServiceClean2\KrystalPlayout.Scheduler.dll
 c:\projects\radio_playout\artifacts\ServiceClean2\KrystalPlayout.Scheduler.pdb
+c:\projects\radio_playout\src\KrystalPlayout.Scheduler\obj\Debug\net8.0\KrystalPlayout.Scheduler.sourcelink.json
+c:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.Scheduler.deps.json
+c:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.Scheduler.dll
+c:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.Scheduler.pdb

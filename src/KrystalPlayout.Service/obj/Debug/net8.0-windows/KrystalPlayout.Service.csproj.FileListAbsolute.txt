@@ -116,3 +116,9 @@ c:\projects\radio_playout\artifacts\ServiceClean2\KrystalPlayout.Service.deps.js
 c:\projects\radio_playout\artifacts\ServiceClean2\KrystalPlayout.Service.runtimeconfig.json
 c:\projects\radio_playout\artifacts\ServiceClean2\KrystalPlayout.Service.dll
 c:\projects\radio_playout\artifacts\ServiceClean2\KrystalPlayout.Service.pdb
+c:\projects\radio_playout\src\KrystalPlayout.Service\obj\Debug\net8.0-windows\KrystalPlayout.Service.sourcelink.json
+c:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.Service.exe
+c:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.Service.deps.json
+c:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.Service.runtimeconfig.json
+c:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.Service.dll
+c:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.Service.pdb

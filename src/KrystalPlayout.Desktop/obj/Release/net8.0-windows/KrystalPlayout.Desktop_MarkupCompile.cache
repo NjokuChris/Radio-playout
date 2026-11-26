@@ -4,17 +4,17 @@
 winexe
 C#
 .cs
-c:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Release\net8.0-windows\
+C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Release\net8.0-windows\
 KrystalPlayout.Desktop
 none
 false
 TRACE;RELEASE;NET;NET8_0;NETCOREAPP
-c:\projects\radio_playout\src\KrystalPlayout.Desktop\App.xaml
-11407045341
+C:\projects\radio_playout\src\KrystalPlayout.Desktop\App.xaml
+41251208358
 
-4-1655123690
-215414164254
-MainWindow.xaml;
+7-57174274
+2241372924049
+Controls\BroadcastCartwallWidget.xaml;Controls\BroadcastLibraryWidget.xaml;Controls\BroadcastPlaylistWidget.xaml;MainWindow.xaml;
 
 False
 

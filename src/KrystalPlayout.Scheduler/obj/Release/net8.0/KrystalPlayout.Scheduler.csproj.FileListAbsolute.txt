@@ -17,3 +17,7 @@ c:\projects\radio_playout\src\KrystalPlayout.Scheduler\obj\Release\net8.0\Krysta
 c:\projects\radio_playout\src\KrystalPlayout.Scheduler\obj\Release\net8.0\refint\KrystalPlayout.Scheduler.dll
 c:\projects\radio_playout\src\KrystalPlayout.Scheduler\obj\Release\net8.0\KrystalPlayout.Scheduler.pdb
 c:\projects\radio_playout\src\KrystalPlayout.Scheduler\obj\Release\net8.0\ref\KrystalPlayout.Scheduler.dll
+C:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.Scheduler.deps.json
+C:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.Scheduler.dll
+C:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.Scheduler.pdb
+C:\projects\radio_playout\src\KrystalPlayout.Scheduler\obj\Release\net8.0\KrystalPlayout.Scheduler.sourcelink.json

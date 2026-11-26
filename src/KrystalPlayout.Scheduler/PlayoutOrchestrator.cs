@@ -55,6 +55,7 @@ public sealed class PlayoutOrchestrator : IDisposable
     public async Task InitializeAsync(CancellationToken ct = default)
     {
         await _repository.InitializeDatabaseAsync(ct);
+        await _repository.RecordActivityLogAsync("SYSTEM", "Service", "SERVICE_START", "Started", "Service", "", ct);
 
         string? savedMode = await _repository.GetSettingAsync("OperatingMode", ct);
         if (Enum.TryParse<OperatingMode>(savedMode, ignoreCase: true, out var mode))
@@ -185,11 +186,15 @@ public sealed class PlayoutOrchestrator : IDisposable
         BroadcastTelemetry();
     }
 
-    public async Task RemoveQueueItemAsync(string queueItemId, CancellationToken ct = default)
+    public async Task RemoveQueueItemAsync(string queueItemId, string deletedBy = "STUDIO_OP", CancellationToken ct = default)
     {
+        QueueItemDto? removed = null;
         await _queueLock.WaitAsync(ct);
         try
         {
+            removed = _queue.FirstOrDefault(q => q.Id == queueItemId);
+            if (removed == null || removed.IsRtmsLocked) return;
+
             _queue.RemoveAll(q => q.Id == queueItemId);
             ReindexQueuePositions();
             await _repository.SaveQueueAsync(_queue, ct);
@@ -199,8 +204,214 @@ public sealed class PlayoutOrchestrator : IDisposable
             _queueLock.Release();
         }
 
+        if (removed != null)
+        {
+            await _repository.RecordDeletedPlaylistItemAsync(new DeletedPlaylistItemDto
+            {
+                OriginalItemId = removed.Id,
+                PlaylistId = "__ON_AIR__",
+                PlaylistDate = DateTime.Now.ToString("yyyy-MM-dd"),
+                OriginalPosition = removed.Position,
+                MediaId = removed.MediaId,
+                MediaNumber = removed.MediaNumber,
+                Title = removed.Title,
+                Artist = removed.Artist,
+                CategoryName = removed.CategoryName,
+                DurationMs = removed.DurationMs,
+                CrossfadeMs = removed.CrossfadeMs,
+                ScheduledTime = removed.ScheduledTime,
+                DeletedBy = deletedBy,
+                DeletedAtUtc = DateTime.UtcNow
+            }, ct);
+            await _repository.RecordActivityLogAsync(deletedBy, "Operator", "QUEUE_DELETE", $"Deleted '{removed.Title}' (pos #{removed.Position})", "Playlist", removed.Id, ct);
+        }
+
         QueueUpdated?.Invoke(this, _queue.ToList());
         BroadcastTelemetry();
+    }
+
+    public async Task<(bool Ok, string Message)> JumpQueueItemAsync(string queueItemId, string operatedBy = "STUDIO_OP", CancellationToken ct = default)
+    {
+        string? jumpedTitle = null;
+        await _queueLock.WaitAsync(ct);
+        try
+        {
+            int idx = _queue.FindIndex(q => q.Id == queueItemId);
+            if (idx < 0) return (false, "Selected playlist item was not found in the active queue.");
+            var item = _queue[idx];
+            if (item.IsCurrentPlaying) return (false, "This item is already playing on air.");
+            if (item.IsRtmsLocked) return (false, "Locked RTMS commercial/scheduled events cannot be jumped.");
+            if (item.IsMissing) return (false, "Missing or unavailable media cannot be jumped to next-to-play.");
+
+            _queue.RemoveAt(idx);
+            _queue.Insert(0, item);
+            jumpedTitle = item.Title;
+            ReindexQueuePositions();
+            await _repository.SaveQueueAsync(_queue, ct);
+        }
+        finally
+        {
+            _queueLock.Release();
+        }
+
+        await _repository.RecordActivityLogAsync(operatedBy, "Operator", "QUEUE_JUMP", $"Jumped '{jumpedTitle}' to Next-to-Play", "Playlist", queueItemId, ct);
+        QueueUpdated?.Invoke(this, _queue.ToList());
+        BroadcastTelemetry();
+        return (true, $"Jumped '{jumpedTitle}' to Next-to-Play.");
+    }
+
+    public async Task<(bool Ok, string Message)> MoveQueueItemsAsync(IReadOnlyList<string> queueItemIds, int targetZeroBasedIndex, string operatedBy = "STUDIO_OP", CancellationToken ct = default)
+    {
+        if (queueItemIds == null || queueItemIds.Count == 0) return (false, "No items selected to move.");
+        var movedTitles = new List<string>();
+        await _queueLock.WaitAsync(ct);
+        try
+        {
+            var idSet = new HashSet<string>(queueItemIds, StringComparer.OrdinalIgnoreCase);
+            var selected = _queue.Where(q => idSet.Contains(q.Id)).ToList();
+            if (selected.Count == 0) return (false, "No matching items found in queue.");
+            if (selected.Any(q => q.IsRtmsLocked)) return (false, "Selection includes an RTMS-locked scheduled event that cannot be moved.");
+
+            int insertAt = Math.Clamp(targetZeroBasedIndex, 0, _queue.Count);
+            int removedBeforeInsert = 0;
+            for (int i = 0; i < insertAt && i < _queue.Count; i++)
+            {
+                if (idSet.Contains(_queue[i].Id)) removedBeforeInsert++;
+            }
+
+            _queue.RemoveAll(q => idSet.Contains(q.Id));
+            int adjustedIndex = Math.Clamp(insertAt - removedBeforeInsert, 0, _queue.Count);
+            _queue.InsertRange(adjustedIndex, selected);
+            movedTitles.AddRange(selected.Select(s => s.Title));
+
+            ReindexQueuePositions();
+            await _repository.SaveQueueAsync(_queue, ct);
+        }
+        finally
+        {
+            _queueLock.Release();
+        }
+
+        await _repository.RecordActivityLogAsync(operatedBy, "Operator", "QUEUE_MOVE", $"Moved {movedTitles.Count} item(s) to position #{targetZeroBasedIndex + 1}: {string.Join(", ", movedTitles.Take(3))}", "Playlist", "", ct);
+        QueueUpdated?.Invoke(this, _queue.ToList());
+        BroadcastTelemetry();
+        return (true, $"Moved {movedTitles.Count} item(s) to position #{targetZeroBasedIndex + 1}.");
+    }
+
+    public async Task<(bool Ok, string Message)> CopyQueueItemsAsync(IReadOnlyList<string> queueItemIds, int targetZeroBasedIndex, string operatedBy = "STUDIO_OP", CancellationToken ct = default)
+    {
+        if (queueItemIds == null || queueItemIds.Count == 0) return (false, "No items selected to copy.");
+        var copiedTitles = new List<string>();
+        await _queueLock.WaitAsync(ct);
+        try
+        {
+            var idSet = new HashSet<string>(queueItemIds, StringComparer.OrdinalIgnoreCase);
+            var selected = _queue.Where(q => idSet.Contains(q.Id)).ToList();
+            if (selected.Count == 0) return (false, "No matching items found to copy.");
+            if (selected.Any(q => q.IsRtmsLocked)) return (false, "Protected RTMS commercial events cannot be duplicated without traffic authorization.");
+
+            var copies = selected.Select(orig => orig with
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                IsCurrentPlaying = false,
+                IsCopy = true,
+                ScheduleEventId = null,
+                ScheduleId = null,
+                RtmsScheduleId = null,
+                ScheduledTime = string.Empty,
+                Status = PlaybackRecordStatus.Queued,
+                AddedBy = $"{operatedBy} (COPY)"
+            }).ToList();
+
+            int insertAt = Math.Clamp(targetZeroBasedIndex, 0, _queue.Count);
+            _queue.InsertRange(insertAt, copies);
+            copiedTitles.AddRange(copies.Select(c => c.Title));
+
+            ReindexQueuePositions();
+            await _repository.SaveQueueAsync(_queue, ct);
+        }
+        finally
+        {
+            _queueLock.Release();
+        }
+
+        await _repository.RecordActivityLogAsync(operatedBy, "Operator", "QUEUE_COPY", $"Copied {copiedTitles.Count} item(s) to position #{targetZeroBasedIndex + 1}", "Playlist", "", ct);
+        QueueUpdated?.Invoke(this, _queue.ToList());
+        BroadcastTelemetry();
+        return (true, $"Copied {copiedTitles.Count} item(s) to position #{targetZeroBasedIndex + 1}.");
+    }
+
+    public async Task<(bool Ok, string Message)> InsertMediaAtPositionAsync(
+        MediaItemDto media,
+        int targetZeroBasedIndex,
+        PlaybackSourceType source = PlaybackSourceType.LiveAssistManual,
+        bool isVoiceTrack = false,
+        string? linkedPrevMediaId = null,
+        string? linkedNextMediaId = null,
+        string addedBy = "STUDIO_OP",
+        CancellationToken ct = default)
+    {
+        bool fileMissing = string.IsNullOrWhiteSpace(media.FilePath) || !File.Exists(media.FilePath);
+        var item = new QueueItemDto
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            MediaId = media.Id,
+            MediaNumber = media.MediaNumber,
+            Title = media.Title,
+            Artist = media.Artist,
+            CategoryName = isVoiceTrack ? "Voice Track" : media.CategoryName,
+            FilePath = media.FilePath,
+            DurationMs = media.DurationMs,
+            CustomStartMs = media.CueInMs,
+            CustomEndMs = media.CueOutMs,
+            CrossfadeMs = media.CategoryId == (int)MediaCategoryType.Advertisements ? 0 : _audioEngine.DefaultCrossfadeMs,
+            TrackGainDb = media.TrackGainDb,
+            Source = source,
+            Status = PlaybackRecordStatus.Queued,
+            AddedBy = addedBy,
+            IsMissing = fileMissing,
+            UnplayableReason = fileMissing ? "Media file missing on disk" : null,
+            IsVoiceTrack = isVoiceTrack,
+            LinkedPrevMediaId = linkedPrevMediaId,
+            LinkedNextMediaId = linkedNextMediaId
+        };
+
+        await _queueLock.WaitAsync(ct);
+        try
+        {
+            int insertAt = Math.Clamp(targetZeroBasedIndex, 0, _queue.Count);
+            _queue.Insert(insertAt, item);
+            ReindexQueuePositions();
+            await _repository.SaveQueueAsync(_queue, ct);
+        }
+        finally
+        {
+            _queueLock.Release();
+        }
+
+        string action = isVoiceTrack ? "VOICE_TRACK_INSERT" : "QUEUE_INSERT";
+        await _repository.RecordActivityLogAsync(addedBy, "Operator", action, $"Inserted '{media.Title}' at position #{targetZeroBasedIndex + 1}", isVoiceTrack ? "VoiceTrack" : "Playlist", item.Id, ct);
+        QueueUpdated?.Invoke(this, _queue.ToList());
+        BroadcastTelemetry();
+        return (true, $"Inserted '{media.Title}' at position #{targetZeroBasedIndex + 1}.");
+    }
+
+    public async Task<(bool Ok, string Message)> RestoreDeletedPlaylistItemAsync(string deletedItemId, int targetZeroBasedIndex, string operatedBy = "STUDIO_OP", CancellationToken ct = default)
+    {
+        var deletedList = await _repository.GetDeletedPlaylistItemsAsync(200, ct);
+        var deleted = deletedList.FirstOrDefault(d => d.Id == deletedItemId);
+        if (deleted == null) return (false, "Deleted item record not found or already restored.");
+
+        var media = await _repository.GetMediaByIdAsync(deleted.MediaId, ct);
+        if (media == null) return (false, $"Referenced media asset '{deleted.Title}' no longer exists in the library.");
+
+        var (ok, msg) = await InsertMediaAtPositionAsync(media, targetZeroBasedIndex, PlaybackSourceType.LiveAssistManual, false, null, null, $"{operatedBy} (RESTORED)", ct);
+        if (ok)
+        {
+            await _repository.MarkDeletedItemRestoredAsync(deleted.Id, ct);
+            await _repository.RecordActivityLogAsync(operatedBy, "Operator", "QUEUE_RESTORE", $"Restored deleted item '{deleted.Title}' above position #{targetZeroBasedIndex + 1}", "Playlist", deleted.Id, ct);
+        }
+        return (ok, ok ? $"Restored '{deleted.Title}' at position #{targetZeroBasedIndex + 1}." : msg);
     }
 
     public async Task ReorderQueueItemAsync(string queueItemId, int newZeroBasedIndex, CancellationToken ct = default)
@@ -661,6 +872,14 @@ public sealed class PlayoutOrchestrator : IDisposable
             };
 
             await _repository.RecordPlaybackLogAsync(startLog, enqueueRtmsSyncIfCommercial: false);
+            string trackLine = string.IsNullOrWhiteSpace(e.Item.Artist)
+                ? $"[{(e.Item.Position > 0 ? e.Item.Position : 1)}] {e.Item.Title}"
+                : $"[{(e.Item.Position > 0 ? e.Item.Position : 1)}] {e.Item.Artist} - {e.Item.Title}";
+            await _repository.RecordActivityLogAsync("PLAYOUT", "Deck", "TRACK_PLAY", trackLine, "Media", e.Item.MediaId);
+            string displayTrack = string.IsNullOrWhiteSpace(e.Item.Artist)
+                ? $"[{Math.Max(1, e.Item.Position)}] {e.Item.Title}"
+                : $"[{Math.Max(1, e.Item.Position)}] {e.Item.Artist} - {e.Item.Title}";
+            await _repository.RecordActivityLogAsync("PLAYOUT", "AudioEngine", "TRACK_PLAY", displayTrack, "Media", e.Item.MediaId);
             if (!string.IsNullOrWhiteSpace(e.Item.ScheduleEventId))
             {
                 await _repository.UpdateScheduleEventStatusAsync(e.Item.ScheduleEventId, PlaybackRecordStatus.Started, e.PlaybackEventId);
@@ -709,8 +928,9 @@ public sealed class PlayoutOrchestrator : IDisposable
 
             PlaybackLogged?.Invoke(this, finalLog);
 
-            // If in Automated mode and no other track has taken over the active deck, advance immediately
-            if (OperatingMode == OperatingMode.Automated &&
+            // If in Automated mode, operator has not stopped playback, and no other track took over, advance immediately
+            if (_hasOperatorStartedAutomation &&
+                OperatingMode == OperatingMode.Automated &&
                 e.FinalStatus == PlaybackRecordStatus.Completed &&
                 _audioEngine.Status == PlaybackStatus.Stopped)
             {
@@ -731,7 +951,7 @@ public sealed class PlayoutOrchestrator : IDisposable
 
     private async void OnEngineCrossfadePointReached(object? sender, AudioCrossfadeTriggerEventArgs e)
     {
-        if (OperatingMode == OperatingMode.Automated)
+        if (_hasOperatorStartedAutomation && OperatingMode == OperatingMode.Automated)
         {
             await PlayNextFromQueueAsync(crossfade: true);
         }
@@ -833,7 +1053,8 @@ public sealed class PlayoutOrchestrator : IDisposable
             RtmsSyncStatus = RtmsSyncStatus,
             PendingRtmsSyncCount = PendingRtmsSyncCount,
             ServerTimestampUtc = DateTime.UtcNow,
-            ActiveAlerts = _activeAlerts.Values.ToArray()
+            ActiveAlerts = _activeAlerts.Values.ToArray(),
+            ActiveCarts = _audioEngine.GetActiveCartPlaybacks()
         };
     }
 

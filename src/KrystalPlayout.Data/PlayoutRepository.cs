@@ -230,6 +230,18 @@ public sealed class PlayoutRepository : IDisposable
                     last_verified_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS cartwall_pages (
+                    id TEXT PRIMARY KEY,
+                    bank_number INTEGER NOT NULL UNIQUE,
+                    name TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    sort_order INTEGER NOT NULL DEFAULT 1,
+                    is_default INTEGER NOT NULL DEFAULT 0,
+                    created_by TEXT NOT NULL DEFAULT 'SYSTEM',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS cart_wall_items (
                     id TEXT PRIMARY KEY,
                     bank_number INTEGER NOT NULL DEFAULT 1,
@@ -276,6 +288,25 @@ public sealed class PlayoutRepository : IDisposable
                     created_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS deleted_playlist_items (
+                    id TEXT PRIMARY KEY,
+                    original_item_id TEXT NOT NULL,
+                    playlist_id TEXT NOT NULL DEFAULT '__ON_AIR__',
+                    playlist_date TEXT NOT NULL,
+                    original_position INTEGER NOT NULL,
+                    media_id TEXT NOT NULL,
+                    media_number TEXT NOT NULL DEFAULT '',
+                    title TEXT NOT NULL,
+                    artist TEXT NOT NULL DEFAULT '',
+                    category_name TEXT NOT NULL DEFAULT 'Music',
+                    duration_ms INTEGER NOT NULL DEFAULT 0,
+                    crossfade_ms INTEGER NOT NULL DEFAULT 1500,
+                    scheduled_time TEXT NOT NULL DEFAULT '',
+                    deleted_by TEXT NOT NULL DEFAULT 'STUDIO_OP',
+                    deleted_at_utc TEXT NOT NULL,
+                    is_restored INTEGER NOT NULL DEFAULT 0
+                );
+
                 CREATE TABLE IF NOT EXISTS sync_queue (
                     id TEXT PRIMARY KEY,
                     idempotency_key TEXT NOT NULL UNIQUE,
@@ -314,6 +345,38 @@ public sealed class PlayoutRepository : IDisposable
             ";
             await cmd.ExecuteNonQueryAsync(cancellationToken);
 
+            // Idempotent additive migrations for existing SQLite databases (preserves all existing data)
+            string[] additiveMediaCols =
+            {
+                "ALTER TABLE media_files ADD COLUMN product_name TEXT NOT NULL DEFAULT '';",
+                "ALTER TABLE media_files ADD COLUMN description TEXT NOT NULL DEFAULT '';",
+                "ALTER TABLE media_files ADD COLUMN keywords TEXT NOT NULL DEFAULT '';",
+                "ALTER TABLE media_files ADD COLUMN release_year INTEGER NULL;",
+                "ALTER TABLE media_files ADD COLUMN stop_date_utc TEXT NULL;",
+                "ALTER TABLE media_files ADD COLUMN fade_in_ms INTEGER NOT NULL DEFAULT 0;",
+                "ALTER TABLE media_files ADD COLUMN fade_out_ms INTEGER NOT NULL DEFAULT 1500;",
+                "ALTER TABLE cart_wall_items ADD COLUMN display_label_2 TEXT NOT NULL DEFAULT '';",
+                "ALTER TABLE cart_wall_items ADD COLUMN display_label_3 TEXT NOT NULL DEFAULT '';",
+                "ALTER TABLE cart_wall_items ADD COLUMN display_label_4 TEXT NOT NULL DEFAULT '';",
+                "ALTER TABLE cart_wall_items ADD COLUMN text_color_hex TEXT NOT NULL DEFAULT '#FFFFFF';",
+                "ALTER TABLE cart_wall_items ADD COLUMN font_size REAL NOT NULL DEFAULT 12.0;",
+                "ALTER TABLE cart_wall_items ADD COLUMN action_type INTEGER NOT NULL DEFAULT 0;",
+                "ALTER TABLE cart_wall_items ADD COLUMN action_target TEXT NOT NULL DEFAULT '';",
+                "ALTER TABLE cart_wall_items ADD COLUMN output_route TEXT NOT NULL DEFAULT 'Main Program';",
+                "ALTER TABLE cart_wall_items ADD COLUMN fade_out_ms INTEGER NOT NULL DEFAULT 250;"
+            };
+            foreach (string alterSql in additiveMediaCols)
+            {
+                try
+                {
+                    await using var alterCmd = conn.CreateCommand();
+                    alterCmd.Transaction = tx;
+                    alterCmd.CommandText = alterSql;
+                    await alterCmd.ExecuteNonQueryAsync(cancellationToken);
+                }
+                catch (SqliteException) { /* Column already exists */ }
+            }
+
             await SeedDefaultDataAsync(conn, tx, cancellationToken);
             await tx.CommitAsync(cancellationToken);
         }
@@ -335,7 +398,10 @@ public sealed class PlayoutRepository : IDisposable
             ((int)MediaCategoryType.Programmes, "Programmes", "PRG", "#43A047", 1000),
             ((int)MediaCategoryType.Interviews, "Interviews", "INT", "#3949AB", 500),
             ((int)MediaCategoryType.SoundEffects, "Sound Effects", "SFX", "#FDD835", 0),
-            ((int)MediaCategoryType.Other, "Other", "OTH", "#757575", 500)
+            ((int)MediaCategoryType.Other, "Other", "OTH", "#757575", 500),
+            (10, "Voice Tracks", "VT", "#EC4899", 200),
+            (11, "Promos", "PRO", "#10B981", 300),
+            (12, "News", "NWS", "#F59E0B", 200)
         };
 
         string nowIso = DateTime.UtcNow.ToString("O");
@@ -355,6 +421,30 @@ public sealed class PlayoutRepository : IDisposable
             cmd.Parameters.AddWithValue("$fadeOut", cat.FadeOut);
             cmd.Parameters.AddWithValue("$now", nowIso);
             await cmd.ExecuteNonQueryAsync(ct);
+        }
+
+        // Seed default Cartwall pages (non-destructive, preserves user pages & existing cart_wall_items)
+        var defaultPages = new (string Id, int Bank, string Name, int Order, int IsDefault)[]
+        {
+            ("CW-PAGE-1", 1, "Station IDs & Jingles", 1, 1),
+            ("CW-PAGE-2", 2, "Sweepers & Promos", 2, 0),
+            ("CW-PAGE-3", 3, "Sound Effects", 3, 0)
+        };
+        foreach (var p in defaultPages)
+        {
+            await using var pCmd = conn.CreateCommand();
+            pCmd.Transaction = tx;
+            pCmd.CommandText = @"
+                INSERT OR IGNORE INTO cartwall_pages (id, bank_number, name, description, sort_order, is_default, created_by, created_at, updated_at)
+                VALUES ($id, $bank, $name, '', $ord, $def, 'SYSTEM', $now, $now);
+            ";
+            pCmd.Parameters.AddWithValue("$id", p.Id);
+            pCmd.Parameters.AddWithValue("$bank", p.Bank);
+            pCmd.Parameters.AddWithValue("$name", p.Name);
+            pCmd.Parameters.AddWithValue("$ord", p.Order);
+            pCmd.Parameters.AddWithValue("$def", p.IsDefault);
+            pCmd.Parameters.AddWithValue("$now", nowIso);
+            await pCmd.ExecuteNonQueryAsync(ct);
         }
 
         // Seed default operational users across all 5 broadcast roles
@@ -387,15 +477,30 @@ public sealed class PlayoutRepository : IDisposable
         // Seed default system settings
         var defaultSettings = new (string Key, string Value, string Category, string Desc)[]
         {
-            ("StationName", "Krystal 99.5 FM", "Station", "Broadcast Station On-Air Call Sign"),
-            ("OperatingMode", "Automated", "Playout", "Current Playout Operating Mode"),
-            ("DefaultCrossfadeMs", "1500", "Audio", "Default Crossfade Duration in Milliseconds"),
-            ("SilenceThresholdDb", "-55.0", "Audio", "Silence Detection Threshold in dBFS"),
-            ("SilenceTimeoutSeconds", "15.0", "Audio", "Silence Duration Before Emergency Fallback"),
-            ("SilenceAutoRecoveryEnabled", "true", "Audio", "Trigger Emergency Fallback Playlist on Silence"),
-            ("RtmsBaseUrl", "http://127.0.0.1:8000/api", "RTMS", "Krystal RTMS Server API URL"),
-            ("RtmsSyncIntervalSeconds", "60", "RTMS", "Automatic RTMS Schedule & Log Sync Interval"),
-            ("TimeZoneId", "W. Central Africa Standard Time", "Scheduler", "Broadcast Station Time Zone")
+            ("StationName", "Krystal 99.5 FM", "General", "Broadcast Station On-Air Call Sign"),
+            ("ProcessPriority", "High", "General", "Desktop Studio Process Priority"),
+            ("CloseAction", "Ask", "General", "Window Close Action (Ask, KeepServiceRunning, StopAllAndExit)"),
+            ("AskOnClose", "true", "General", "Prompt before closing Krystal Playout Studio"),
+            ("StartWithWindows", "false", "General", "Launch Krystal Playout on Windows startup"),
+            ("VoiceTrackFolder", "VoiceTracks\\", "General", "Default Voice Track & Sweeper Folder"),
+            ("OperatingMode", "Automated", "Playback", "Default Playout Operating Mode"),
+            ("DefaultCrossfadeMs", "1500", "Playback", "Default Crossfade Duration in Milliseconds"),
+            ("VolumeScale", "Logarithmic (dB)", "Playback", "Master Volume Fader Scale"),
+            ("AutoPlayOnServiceBoot", "false", "Playback", "Automatically Start Playout on Service Boot"),
+            ("KeepScheduledTracksOnExit", "true", "Playback", "Preserve Scheduled Tracks in Queue on Exit"),
+            ("SilenceThresholdDb", "-55.0", "Silence", "Silence Detection Threshold in dBFS"),
+            ("SilenceTimeoutSeconds", "15.0", "Silence", "Silence Duration Before Emergency Fallback"),
+            ("SilenceAutoRecoveryEnabled", "true", "Silence", "Trigger Emergency Fallback Playlist on Silence"),
+            ("TimeZoneId", "W. Central Africa Standard Time", "Scheduler", "Broadcast Station Time Zone"),
+            ("ApiEnabled", "true", "API", "Enable Local Krystal Playout REST & SignalR API"),
+            ("ApiHost", "127.0.0.1", "API", "Local API Bind Address (127.0.0.1 or 0.0.0.0)"),
+            ("ApiPort", "5188", "API", "Local HTTP REST & SignalR Port"),
+            ("ApiKey", "", "API", "Optional Bearer / X-API-Key for External API Clients"),
+            ("ApiCorsEnabled", "true", "API", "Allow Cross-Origin Requests (CORS) for Web Dashboards"),
+            ("RtmsBaseUrl", "http://127.0.0.1:8000/api", "API", "Krystal RTMS Server API Base URL"),
+            ("RtmsApiKey", "", "API", "Krystal RTMS Server API Bearer Token / Key"),
+            ("RtmsSyncIntervalSeconds", "60", "API", "Automatic RTMS Schedule & Log Sync Interval"),
+            ("RtmsAutoSyncEnabled", "true", "API", "Enable Periodic Automatic RTMS Synchronization")
         };
 
         foreach (var s in defaultSettings)
@@ -456,11 +561,15 @@ public sealed class PlayoutRepository : IDisposable
                 INSERT INTO media_files (
                     id, media_number, title, artist, album, category_id, file_path, original_filename,
                     file_size_bytes, format, duration_ms, cue_in_ms, cue_out_ms, intro_ms, outro_ms,
-                    track_gain_db, is_missing, rtms_media_id, client_name, created_at, updated_at
+                    track_gain_db, is_missing, rtms_media_id, client_name,
+                    product_name, description, keywords, release_year, stop_date_utc, fade_in_ms, fade_out_ms,
+                    created_at, updated_at
                 ) VALUES (
                     $id, $num, $title, $artist, $album, $catId, $path, $orig,
                     $size, $fmt, $dur, $cueIn, $cueOut, $intro, $outro,
-                    $gain, $missing, $rtmsId, $client, $now, $now
+                    $gain, $missing, $rtmsId, $client,
+                    $product, $desc, $keywords, $year, $stopDate, $fadeIn, $fadeOut,
+                    $now, $now
                 )
                 ON CONFLICT(id) DO UPDATE SET
                     media_number = excluded.media_number,
@@ -478,10 +587,17 @@ public sealed class PlayoutRepository : IDisposable
                     is_missing = excluded.is_missing,
                     rtms_media_id = excluded.rtms_media_id,
                     client_name = excluded.client_name,
+                    product_name = excluded.product_name,
+                    description = excluded.description,
+                    keywords = excluded.keywords,
+                    release_year = excluded.release_year,
+                    stop_date_utc = excluded.stop_date_utc,
+                    fade_in_ms = excluded.fade_in_ms,
+                    fade_out_ms = excluded.fade_out_ms,
                     updated_at = excluded.updated_at;
             ";
             cmd.Parameters.AddWithValue("$id", item.Id);
-            cmd.Parameters.AddWithValue("$num", string.IsNullOrWhiteSpace(item.MediaNumber) ? $"MED-{item.Id[..6].ToUpperInvariant()}" : item.MediaNumber);
+            cmd.Parameters.AddWithValue("$num", string.IsNullOrWhiteSpace(item.MediaNumber) ? $"MED-{item.Id[..Math.Min(6, item.Id.Length)].ToUpperInvariant()}" : item.MediaNumber);
             cmd.Parameters.AddWithValue("$title", item.Title);
             cmd.Parameters.AddWithValue("$artist", item.Artist);
             cmd.Parameters.AddWithValue("$album", item.Album);
@@ -499,6 +615,13 @@ public sealed class PlayoutRepository : IDisposable
             cmd.Parameters.AddWithValue("$missing", item.IsMissing ? 1 : 0);
             cmd.Parameters.AddWithValue("$rtmsId", item.RtmsMediaId.HasValue ? item.RtmsMediaId.Value : DBNull.Value);
             cmd.Parameters.AddWithValue("$client", item.ClientName);
+            cmd.Parameters.AddWithValue("$product", item.ProductName ?? string.Empty);
+            cmd.Parameters.AddWithValue("$desc", item.Description ?? string.Empty);
+            cmd.Parameters.AddWithValue("$keywords", item.Keywords ?? string.Empty);
+            cmd.Parameters.AddWithValue("$year", item.Year.HasValue ? item.Year.Value : DBNull.Value);
+            cmd.Parameters.AddWithValue("$stopDate", item.StopDateUtc.HasValue ? item.StopDateUtc.Value.ToString("O") : DBNull.Value);
+            cmd.Parameters.AddWithValue("$fadeIn", item.FadeInMs);
+            cmd.Parameters.AddWithValue("$fadeOut", item.FadeOutMs);
             cmd.Parameters.AddWithValue("$now", nowIso);
             await cmd.ExecuteNonQueryAsync(ct);
         }
@@ -517,7 +640,9 @@ public sealed class PlayoutRepository : IDisposable
             SELECT m.id, m.media_number, m.title, m.artist, m.album, m.category_id, c.name,
                    m.file_path, m.original_filename, m.file_size_bytes, m.format, m.duration_ms,
                    m.cue_in_ms, m.cue_out_ms, m.intro_ms, m.outro_ms, m.track_gain_db, m.is_missing,
-                   m.rtms_media_id, m.client_name, m.created_at
+                   m.rtms_media_id, m.client_name, m.created_at,
+                   c.code, c.color_hex, m.product_name, m.description, m.keywords,
+                   m.release_year, m.stop_date_utc, m.fade_in_ms, m.fade_out_ms, m.updated_at
             FROM media_files m
             LEFT JOIN media_categories c ON c.id = m.category_id
             WHERE 1=1
@@ -531,45 +656,66 @@ public sealed class PlayoutRepository : IDisposable
 
         if (!string.IsNullOrWhiteSpace(search))
         {
-            sql.Append(" AND (m.title LIKE $q OR m.artist LIKE $q OR m.media_number LIKE $q OR m.client_name LIKE $q)");
+            sql.Append(" AND (m.title LIKE $q OR m.artist LIKE $q OR m.media_number LIKE $q OR m.client_name LIKE $q OR m.product_name LIKE $q OR m.album LIKE $q OR m.description LIKE $q OR m.keywords LIKE $q OR m.original_filename LIKE $q)");
             cmd.Parameters.AddWithValue("$q", $"%{search.Trim()}%");
         }
 
-        sql.Append(" ORDER BY m.title ASC;");
+        sql.Append(" ORDER BY m.title COLLATE NOCASE ASC;");
         cmd.CommandText = sql.ToString();
 
         var list = new List<MediaItemDto>();
         await using var r = await cmd.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct))
         {
-            string filePath = r.GetString(7);
-            bool missingOnDisk = !File.Exists(filePath);
-            list.Add(new MediaItemDto
-            {
-                Id = r.GetString(0),
-                MediaNumber = r.GetString(1),
-                Title = r.GetString(2),
-                Artist = r.GetString(3),
-                Album = r.GetString(4),
-                CategoryId = r.GetInt32(5),
-                CategoryName = r.IsDBNull(6) ? "Music" : r.GetString(6),
-                FilePath = filePath,
-                OriginalFilename = r.GetString(8),
-                FileSizeBytes = r.GetInt64(9),
-                Format = r.GetString(10),
-                DurationMs = r.GetInt64(11),
-                CueInMs = r.GetInt64(12),
-                CueOutMs = r.GetInt64(13),
-                IntroMs = r.GetInt64(14),
-                OutroMs = r.GetInt64(15),
-                TrackGainDb = r.GetDouble(16),
-                IsMissing = r.GetInt32(17) == 1 || missingOnDisk,
-                RtmsMediaId = r.IsDBNull(18) ? null : r.GetInt32(18),
-                ClientName = r.GetString(19)
-            });
+            list.Add(ReadMediaItemFromReader(r));
         }
         return list;
     }
+
+    private static MediaItemDto ReadMediaItemFromReader(SqliteDataReader r)
+    {
+        string filePath = r.GetString(7);
+        bool missingOnDisk = !File.Exists(filePath);
+        DateTime.TryParse(r.IsDBNull(20) ? null : r.GetString(20), out var createdUtc);
+        DateTime? stopDateUtc = !r.IsDBNull(27) && DateTime.TryParse(r.GetString(27), out var sd) ? sd : null;
+        DateTime.TryParse(r.IsDBNull(30) ? null : r.GetString(30), out var updatedUtc);
+
+        return new MediaItemDto
+        {
+            Id = r.GetString(0),
+            MediaNumber = r.GetString(1),
+            Title = r.GetString(2),
+            Artist = r.GetString(3),
+            Album = r.GetString(4),
+            CategoryId = r.GetInt32(5),
+            CategoryName = r.IsDBNull(6) ? "Music" : r.GetString(6),
+            FilePath = filePath,
+            OriginalFilename = r.GetString(8),
+            FileSizeBytes = r.GetInt64(9),
+            Format = r.GetString(10),
+            DurationMs = r.GetInt64(11),
+            CueInMs = r.GetInt64(12),
+            CueOutMs = r.GetInt64(13),
+            IntroMs = r.GetInt64(14),
+            OutroMs = r.GetInt64(15),
+            TrackGainDb = r.GetDouble(16),
+            IsMissing = r.GetInt32(17) == 1 || missingOnDisk,
+            RtmsMediaId = r.IsDBNull(18) ? null : r.GetInt32(18),
+            ClientName = r.GetString(19),
+            CreatedAtUtc = createdUtc == default ? DateTime.UtcNow : createdUtc,
+            CategoryCode = r.IsDBNull(21) ? "MUS" : r.GetString(21),
+            CategoryColorHex = r.IsDBNull(22) ? "#1E88E5" : r.GetString(22),
+            ProductName = r.IsDBNull(23) ? string.Empty : r.GetString(23),
+            Description = r.IsDBNull(24) ? string.Empty : r.GetString(24),
+            Keywords = r.IsDBNull(25) ? string.Empty : r.GetString(25),
+            Year = r.IsDBNull(26) ? null : r.GetInt32(26),
+            StopDateUtc = stopDateUtc,
+            FadeInMs = r.IsDBNull(28) ? 0 : r.GetInt32(28),
+            FadeOutMs = r.IsDBNull(29) ? 1500 : r.GetInt32(29),
+            UpdatedAtUtc = updatedUtc == default ? createdUtc : updatedUtc
+        };
+    }
+
 
     public async Task<MediaItemDto?> GetMediaByIdAsync(string mediaId, CancellationToken ct = default)
     {
@@ -630,6 +776,37 @@ public sealed class PlayoutRepository : IDisposable
             _writeLock.Release();
         }
     }
+
+    public async Task<List<ActivityLogDto>> GetActivityLogsAsync(int limit = 300, CancellationToken ct = default)
+    {
+        var list = new List<ActivityLogDto>();
+        await using var conn = OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            SELECT id, username, action, entity_type, details, created_at
+            FROM activity_logs
+            ORDER BY created_at DESC
+            LIMIT $limit;
+        ";
+        cmd.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 2000));
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            DateTime.TryParse(r.GetString(5), null, System.Globalization.DateTimeStyles.RoundtripKind, out var dt);
+            list.Add(new ActivityLogDto
+            {
+                Id = r.GetString(0),
+                Username = r.IsDBNull(1) ? "SYSTEM" : r.GetString(1),
+                Action = r.IsDBNull(2) ? string.Empty : r.GetString(2),
+                EntityType = r.IsDBNull(3) ? string.Empty : r.GetString(3),
+                Title = r.IsDBNull(4) ? string.Empty : r.GetString(4),
+                CreatedAtUtc = dt == default ? DateTime.UtcNow : dt
+            });
+        }
+        return list;
+    }
+
+
 
     public async Task SaveQueueAsync(IEnumerable<QueueItemDto> queueItems, CancellationToken ct = default)
     {
@@ -737,6 +914,8 @@ public sealed class PlayoutRepository : IDisposable
         }
         return list;
     }
+
+
 
     public async Task RecordPlaybackLogAsync(PlaybackLogDto log, bool enqueueRtmsSyncIfCommercial = true, CancellationToken ct = default)
     {
@@ -1130,6 +1309,8 @@ public sealed class PlayoutRepository : IDisposable
         return list;
     }
 
+
+
     public async Task<bool> TryInsertOrGetScheduleEventAsync(ScheduleEventDto ev, CancellationToken ct = default)
     {
         await _writeLock.WaitAsync(ct);
@@ -1241,6 +1422,8 @@ public sealed class PlayoutRepository : IDisposable
         return list;
     }
 
+
+
     public async Task SaveCartWallItemAsync(CartWallItemDto cart, CancellationToken ct = default)
     {
         await _writeLock.WaitAsync(ct);
@@ -1249,14 +1432,31 @@ public sealed class PlayoutRepository : IDisposable
             await using var conn = OpenConnection();
             await using var cmd = conn.CreateCommand();
             cmd.CommandText = @"
-                INSERT INTO cart_wall_items (id, bank_number, slot_index, label, color_hex, shortcut_key, media_id, playback_behavior, volume_db, updated_at)
-                VALUES ($id, $bank, $slot, $label, $color, $key, $mid, $beh, $vol, $now)
+                INSERT INTO cart_wall_items (
+                    id, bank_number, slot_index, label, display_label_2, display_label_3, display_label_4,
+                    color_hex, text_color_hex, font_size, shortcut_key, media_id,
+                    playback_behavior, action_type, action_target, output_route, fade_out_ms, volume_db, updated_at
+                )
+                VALUES (
+                    $id, $bank, $slot, $label, $l2, $l3, $l4,
+                    $color, $tcolor, $fsize, $key, $mid,
+                    $beh, $atype, $atarget, $route, $fade, $vol, $now
+                )
                 ON CONFLICT(bank_number, slot_index) DO UPDATE SET
                     label = excluded.label,
+                    display_label_2 = excluded.display_label_2,
+                    display_label_3 = excluded.display_label_3,
+                    display_label_4 = excluded.display_label_4,
                     color_hex = excluded.color_hex,
+                    text_color_hex = excluded.text_color_hex,
+                    font_size = excluded.font_size,
                     shortcut_key = excluded.shortcut_key,
                     media_id = excluded.media_id,
                     playback_behavior = excluded.playback_behavior,
+                    action_type = excluded.action_type,
+                    action_target = excluded.action_target,
+                    output_route = excluded.output_route,
+                    fade_out_ms = excluded.fade_out_ms,
                     volume_db = excluded.volume_db,
                     updated_at = excluded.updated_at;
             ";
@@ -1264,10 +1464,19 @@ public sealed class PlayoutRepository : IDisposable
             cmd.Parameters.AddWithValue("$bank", cart.BankNumber);
             cmd.Parameters.AddWithValue("$slot", cart.SlotIndex);
             cmd.Parameters.AddWithValue("$label", cart.Label);
+            cmd.Parameters.AddWithValue("$l2", cart.DisplayLabel2 ?? string.Empty);
+            cmd.Parameters.AddWithValue("$l3", cart.DisplayLabel3 ?? string.Empty);
+            cmd.Parameters.AddWithValue("$l4", cart.DisplayLabel4 ?? string.Empty);
             cmd.Parameters.AddWithValue("$color", cart.ColorHex);
+            cmd.Parameters.AddWithValue("$tcolor", string.IsNullOrWhiteSpace(cart.TextColorHex) ? "#FFFFFF" : cart.TextColorHex);
+            cmd.Parameters.AddWithValue("$fsize", cart.FontSize > 6 ? cart.FontSize : 12.0);
             cmd.Parameters.AddWithValue("$key", cart.ShortcutKey);
             cmd.Parameters.AddWithValue("$mid", (object?)cart.MediaId ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$beh", (int)cart.PlaybackBehavior);
+            cmd.Parameters.AddWithValue("$atype", (int)cart.ActionType);
+            cmd.Parameters.AddWithValue("$atarget", cart.ActionTarget ?? string.Empty);
+            cmd.Parameters.AddWithValue("$route", string.IsNullOrWhiteSpace(cart.OutputRoute) ? "Main Program" : cart.OutputRoute);
+            cmd.Parameters.AddWithValue("$fade", Math.Max(0, cart.FadeOutMs));
             cmd.Parameters.AddWithValue("$vol", cart.VolumeDb);
             cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
             await cmd.ExecuteNonQueryAsync(ct);
@@ -1278,13 +1487,16 @@ public sealed class PlayoutRepository : IDisposable
         }
     }
 
+
     public async Task<List<CartWallItemDto>> GetCartWallItemsAsync(int bankNumber = 1, CancellationToken ct = default)
     {
         await using var conn = OpenConnection();
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = @"
             SELECT c.id, c.bank_number, c.slot_index, c.label, c.color_hex, c.shortcut_key,
-                   c.media_id, m.title, m.file_path, m.duration_ms, c.playback_behavior, c.volume_db
+                   c.media_id, m.title, m.file_path, m.duration_ms, c.playback_behavior, c.volume_db,
+                   c.display_label_2, c.display_label_3, c.display_label_4, c.text_color_hex, c.font_size,
+                   c.action_type, c.action_target, c.output_route, c.fade_out_ms
             FROM cart_wall_items c
             LEFT JOIN media_files m ON m.id = c.media_id
             WHERE c.bank_number = $bank
@@ -1296,6 +1508,10 @@ public sealed class PlayoutRepository : IDisposable
         await using var r = await cmd.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct))
         {
+            string? mediaId = r.IsDBNull(6) ? null : r.GetString(6);
+            string filePath = r.IsDBNull(8) ? "" : r.GetString(8);
+            var actionType = (CartwallActionType)(r.IsDBNull(17) ? 0 : r.GetInt32(17));
+            bool missing = actionType == CartwallActionType.PlayMediaAsset && !string.IsNullOrWhiteSpace(mediaId) && (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath));
             list.Add(new CartWallItemDto
             {
                 Id = r.GetString(0),
@@ -1304,16 +1520,259 @@ public sealed class PlayoutRepository : IDisposable
                 Label = r.GetString(3),
                 ColorHex = r.GetString(4),
                 ShortcutKey = r.GetString(5),
-                MediaId = r.IsDBNull(6) ? null : r.GetString(6),
+                MediaId = mediaId,
                 MediaTitle = r.IsDBNull(7) ? "" : r.GetString(7),
-                FilePath = r.IsDBNull(8) ? "" : r.GetString(8),
+                FilePath = filePath,
                 DurationMs = r.IsDBNull(9) ? 0 : r.GetInt64(9),
                 PlaybackBehavior = (CartPlaybackBehavior)r.GetInt32(10),
-                VolumeDb = r.GetDouble(11)
+                VolumeDb = r.GetDouble(11),
+                DisplayLabel2 = r.IsDBNull(12) ? "" : r.GetString(12),
+                DisplayLabel3 = r.IsDBNull(13) ? "" : r.GetString(13),
+                DisplayLabel4 = r.IsDBNull(14) ? "" : r.GetString(14),
+                TextColorHex = r.IsDBNull(15) ? "#FFFFFF" : r.GetString(15),
+                FontSize = r.IsDBNull(16) ? 12.0 : r.GetDouble(16),
+                ActionType = actionType,
+                ActionTarget = r.IsDBNull(18) ? "" : r.GetString(18),
+                OutputRoute = r.IsDBNull(19) ? "Main Program" : r.GetString(19),
+                FadeOutMs = r.IsDBNull(20) ? 250 : r.GetInt32(20),
+                IsMissing = missing
             });
         }
         return list;
     }
+
+    public async Task<List<CartwallPageDto>> GetCartwallPagesAsync(CancellationToken ct = default)
+    {
+        await using var conn = OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT id, bank_number, name, description, sort_order, is_default, created_by, created_at, updated_at FROM cartwall_pages ORDER BY sort_order ASC, bank_number ASC;";
+        var list = new List<CartwallPageDto>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            DateTime.TryParse(r.GetString(7), out var cAt);
+            DateTime.TryParse(r.GetString(8), out var uAt);
+            list.Add(new CartwallPageDto
+            {
+                Id = r.GetString(0),
+                BankNumber = r.GetInt32(1),
+                Name = r.GetString(2),
+                Description = r.GetString(3),
+                SortOrder = r.GetInt32(4),
+                IsDefault = r.GetInt32(5) == 1,
+                CreatedBy = r.GetString(6),
+                CreatedAtUtc = cAt == default ? DateTime.UtcNow : cAt,
+                UpdatedAtUtc = uAt == default ? DateTime.UtcNow : uAt
+            });
+        }
+        return list;
+    }
+
+    public async Task<(bool Ok, string Message, CartwallPageDto? Page)> CreateCartwallPageAsync(string name, string description = "", string createdBy = "STUDIO_OP", UserRole role = UserRole.Administrator, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return (false, "Page title cannot be empty.", null);
+
+        await _writeLock.WaitAsync(ct);
+        CartwallPageDto page;
+        try
+        {
+            await using var conn = OpenConnection();
+            int nextBank = 1;
+            int nextOrder = 1;
+            await using (var maxCmd = conn.CreateCommand())
+            {
+                maxCmd.CommandText = "SELECT COALESCE(MAX(bank_number), 0), COALESCE(MAX(sort_order), 0) FROM cartwall_pages;";
+                await using var r = await maxCmd.ExecuteReaderAsync(ct);
+                if (await r.ReadAsync(ct))
+                {
+                    nextBank = r.GetInt32(0) + 1;
+                    nextOrder = r.GetInt32(1) + 1;
+                }
+            }
+
+            string nowIso = DateTime.UtcNow.ToString("O");
+            page = new CartwallPageDto
+            {
+                Id = $"CW-PAGE-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}",
+                BankNumber = nextBank,
+                Name = name.Trim(),
+                Description = description.Trim(),
+                SortOrder = nextOrder,
+                IsDefault = false,
+                CreatedBy = createdBy,
+                CreatedAtUtc = DateTime.UtcNow,
+                UpdatedAtUtc = DateTime.UtcNow
+            };
+
+            await using var ins = conn.CreateCommand();
+            ins.CommandText = @"
+                INSERT INTO cartwall_pages (id, bank_number, name, description, sort_order, is_default, created_by, created_at, updated_at)
+                VALUES ($id, $bank, $name, $desc, $ord, 0, $by, $now, $now);
+            ";
+            ins.Parameters.AddWithValue("$id", page.Id);
+            ins.Parameters.AddWithValue("$bank", page.BankNumber);
+            ins.Parameters.AddWithValue("$name", page.Name);
+            ins.Parameters.AddWithValue("$desc", page.Description);
+            ins.Parameters.AddWithValue("$ord", page.SortOrder);
+            ins.Parameters.AddWithValue("$by", createdBy);
+            ins.Parameters.AddWithValue("$now", nowIso);
+            await ins.ExecuteNonQueryAsync(ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+
+        await RecordActivityLogAsync(createdBy, role.ToString(), "CARTWALL_PAGE_CREATE", $"Created Cartwall page '{page.Name}' (Bank {page.BankNumber})", "Cartwall", page.Id, ct);
+        return (true, $"Created Cartwall page '{page.Name}'.", page);
+    }
+
+    public async Task<(bool Ok, string Message)> RenameCartwallPageAsync(string pageId, string newName, string operatedBy = "STUDIO_OP", UserRole role = UserRole.Administrator, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(newName))
+            return (false, "Page title cannot be empty.");
+
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            await using var conn = OpenConnection();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE cartwall_pages SET name = $name, updated_at = $now WHERE id = $id;";
+            cmd.Parameters.AddWithValue("$name", newName.Trim());
+            cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+            cmd.Parameters.AddWithValue("$id", pageId);
+            int affected = await cmd.ExecuteNonQueryAsync(ct);
+            if (affected == 0) return (false, "Cartwall page not found.");
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+
+        await RecordActivityLogAsync(operatedBy, role.ToString(), "CARTWALL_PAGE_RENAME", $"Renamed Cartwall page {pageId} to '{newName.Trim()}'", "Cartwall", pageId, ct);
+        return (true, $"Renamed page to '{newName.Trim()}'.");
+    }
+
+    public async Task<(bool Ok, string Message)> DeleteCartwallPageAsync(string pageId, string operatedBy = "STUDIO_OP", UserRole role = UserRole.Administrator, CancellationToken ct = default)
+    {
+        if (role is not (UserRole.Administrator or UserRole.StationManager or UserRole.TrafficOperator or UserRole.TechnicalOperator))
+            return (false, $"Permission denied: role '{role}' cannot delete Cartwall pages.");
+
+        var pages = await GetCartwallPagesAsync(ct);
+        if (pages.Count <= 1)
+            return (false, "Cannot delete the final remaining Cartwall page.");
+
+        var target = pages.FirstOrDefault(p => p.Id == pageId);
+        if (target == null) return (false, "Cartwall page not found.");
+        if (target.IsDefault)
+            return (false, $"Cannot delete the default Cartwall page '{target.Name}'.");
+
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            await using var conn = OpenConnection();
+            await using var tx = conn.BeginTransaction();
+            // Delete only Cartwall button assignments on this page — NEVER delete media_files or playback_logs!
+            await using (var delBtns = conn.CreateCommand())
+            {
+                delBtns.Transaction = tx;
+                delBtns.CommandText = "DELETE FROM cart_wall_items WHERE bank_number = $bank;";
+                delBtns.Parameters.AddWithValue("$bank", target.BankNumber);
+                await delBtns.ExecuteNonQueryAsync(ct);
+            }
+            await using (var delPage = conn.CreateCommand())
+            {
+                delPage.Transaction = tx;
+                delPage.CommandText = "DELETE FROM cartwall_pages WHERE id = $id;";
+                delPage.Parameters.AddWithValue("$id", pageId);
+                await delPage.ExecuteNonQueryAsync(ct);
+            }
+            await tx.CommitAsync(ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+
+        await RecordActivityLogAsync(operatedBy, role.ToString(), "CARTWALL_PAGE_DELETE", $"Deleted Cartwall page '{target.Name}' (Bank {target.BankNumber}); Library media preserved.", "Cartwall", pageId, ct);
+        return (true, $"Deleted Cartwall page '{target.Name}'. All Media Library assets preserved.");
+    }
+
+    public async Task<(bool Ok, string Message)> SwapCartwallButtonsAsync(int bankNumber, int slotA, int slotB, string operatedBy = "STUDIO_OP", CancellationToken ct = default)
+    {
+        if (slotA == slotB) return (true, "No change.");
+
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            await using var conn = OpenConnection();
+            await using var tx = conn.BeginTransaction();
+
+            // Use temporary negative slot index to satisfy UNIQUE(bank_number, slot_index)
+            await using (var c1 = conn.CreateCommand())
+            {
+                c1.Transaction = tx;
+                c1.CommandText = "UPDATE cart_wall_items SET slot_index = -9999 WHERE bank_number = $bank AND slot_index = $a;";
+                c1.Parameters.AddWithValue("$bank", bankNumber);
+                c1.Parameters.AddWithValue("$a", slotA);
+                await c1.ExecuteNonQueryAsync(ct);
+            }
+            await using (var c2 = conn.CreateCommand())
+            {
+                c2.Transaction = tx;
+                c2.CommandText = "UPDATE cart_wall_items SET slot_index = $a WHERE bank_number = $bank AND slot_index = $b;";
+                c2.Parameters.AddWithValue("$bank", bankNumber);
+                c2.Parameters.AddWithValue("$a", slotA);
+                c2.Parameters.AddWithValue("$b", slotB);
+                await c2.ExecuteNonQueryAsync(ct);
+            }
+            await using (var c3 = conn.CreateCommand())
+            {
+                c3.Transaction = tx;
+                c3.CommandText = "UPDATE cart_wall_items SET slot_index = $b WHERE bank_number = $bank AND slot_index = -9999;";
+                c3.Parameters.AddWithValue("$bank", bankNumber);
+                c3.Parameters.AddWithValue("$b", slotB);
+                await c3.ExecuteNonQueryAsync(ct);
+            }
+
+            await tx.CommitAsync(ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+
+        await RecordActivityLogAsync(operatedBy, "Operator", "CARTWALL_SWAP", $"Swapped Cartwall buttons at slots {slotA + 1} and {slotB + 1} on Bank {bankNumber}", "Cartwall", $"BANK-{bankNumber}", ct);
+        return (true, $"Swapped slots {slotA + 1} and {slotB + 1}.");
+    }
+
+    public async Task<(bool Ok, string Message)> DeleteCartwallButtonAsync(string cartId, string operatedBy = "STUDIO_OP", UserRole role = UserRole.Administrator, CancellationToken ct = default)
+    {
+        if (role is not (UserRole.Administrator or UserRole.StationManager or UserRole.TrafficOperator or UserRole.TechnicalOperator or UserRole.PresenterDj))
+            return (false, "Permission denied.");
+
+        await _writeLock.WaitAsync(ct);
+        int affected;
+        try
+        {
+            await using var conn = OpenConnection();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM cart_wall_items WHERE id = $id;";
+            cmd.Parameters.AddWithValue("$id", cartId);
+            affected = await cmd.ExecuteNonQueryAsync(ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+
+        if (affected == 0) return (false, "Cartwall button not found.");
+        await RecordActivityLogAsync(operatedBy, role.ToString(), "CARTWALL_BTN_DELETE", $"Removed Cartwall button assignment {cartId} (Library media asset preserved)", "Cartwall", cartId, ct);
+        return (true, "Removed Cartwall button assignment (original Library media asset preserved).");
+    }
+
+
 
     public async Task RecordSilenceIncidentAsync(SilenceIncidentDto incident, CancellationToken ct = default)
     {
@@ -1443,6 +1902,7 @@ public sealed class PlayoutRepository : IDisposable
         }
     }
 
+
     public async Task RecordActivityLogAsync(string username, string role, string action, string details, string entityType = "", string entityId = "", CancellationToken ct = default)
     {
         await _writeLock.WaitAsync(ct);
@@ -1471,6 +1931,8 @@ public sealed class PlayoutRepository : IDisposable
         }
     }
 
+
+
     public async Task RecordErrorLogAsync(string severity, string module, string message, string? exceptionDetail = null, CancellationToken ct = default)
     {
         await _writeLock.WaitAsync(ct);
@@ -1496,6 +1958,7 @@ public sealed class PlayoutRepository : IDisposable
         }
     }
 
+
     public async Task<string?> GetSettingAsync(string key, CancellationToken ct = default)
     {
         await using var conn = OpenConnection();
@@ -1504,6 +1967,22 @@ public sealed class PlayoutRepository : IDisposable
         cmd.Parameters.AddWithValue("$k", key);
         var res = await cmd.ExecuteScalarAsync(ct);
         return res?.ToString();
+    }
+
+    public async Task<Dictionary<string, string?>> GetAllSettingsAsync(CancellationToken ct = default)
+    {
+        var dict = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        await using var conn = OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT key, value FROM system_settings ORDER BY key;";
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            string k = reader.GetString(0);
+            string? v = reader.IsDBNull(1) ? null : reader.GetString(1);
+            dict[k] = v;
+        }
+        return dict;
     }
 
     public async Task SetSettingAsync(string key, string value, string updatedBy = "ADMIN", CancellationToken ct = default)
@@ -1532,6 +2011,7 @@ public sealed class PlayoutRepository : IDisposable
             _writeLock.Release();
         }
     }
+
 
     /// <summary>
     /// Purges all media, playlists, schedules, events, active queue, playback logs, sync queue, silence incidents,
@@ -1643,6 +2123,417 @@ public sealed class PlayoutRepository : IDisposable
     public void Dispose()
     {
         _writeLock.Dispose();
+    }
+
+    public async Task RecordDeletedPlaylistItemAsync(DeletedPlaylistItemDto item, CancellationToken ct = default)
+    {
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            await using var conn = OpenConnection();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = @"
+                INSERT INTO deleted_playlist_items (
+                    id, original_item_id, playlist_id, playlist_date, original_position,
+                    media_id, media_number, title, artist, category_name, duration_ms,
+                    crossfade_ms, scheduled_time, deleted_by, deleted_at_utc, is_restored
+                ) VALUES (
+                    $id, $origId, $plId, $plDate, $pos,
+                    $mid, $mnum, $title, $artist, $cat, $dur,
+                    $cf, $sched, $by, $at, 0
+                );
+            ";
+            cmd.Parameters.AddWithValue("$id", item.Id);
+            cmd.Parameters.AddWithValue("$origId", item.OriginalItemId);
+            cmd.Parameters.AddWithValue("$plId", item.PlaylistId);
+            cmd.Parameters.AddWithValue("$plDate", item.PlaylistDate);
+            cmd.Parameters.AddWithValue("$pos", item.OriginalPosition);
+            cmd.Parameters.AddWithValue("$mid", item.MediaId);
+            cmd.Parameters.AddWithValue("$mnum", item.MediaNumber);
+            cmd.Parameters.AddWithValue("$title", item.Title);
+            cmd.Parameters.AddWithValue("$artist", item.Artist);
+            cmd.Parameters.AddWithValue("$cat", item.CategoryName);
+            cmd.Parameters.AddWithValue("$dur", item.DurationMs);
+            cmd.Parameters.AddWithValue("$cf", item.CrossfadeMs);
+            cmd.Parameters.AddWithValue("$sched", item.ScheduledTime);
+            cmd.Parameters.AddWithValue("$by", item.DeletedBy);
+            cmd.Parameters.AddWithValue("$at", item.DeletedAtUtc.ToString("O"));
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
+    public async Task<List<DeletedPlaylistItemDto>> GetDeletedPlaylistItemsAsync(int limit = 100, CancellationToken ct = default)
+    {
+        var list = new List<DeletedPlaylistItemDto>();
+        await using var conn = OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            SELECT id, original_item_id, playlist_id, playlist_date, original_position,
+                   media_id, media_number, title, artist, category_name, duration_ms,
+                   crossfade_ms, scheduled_time, deleted_by, deleted_at_utc, is_restored
+            FROM deleted_playlist_items
+            WHERE is_restored = 0
+            ORDER BY deleted_at_utc DESC
+            LIMIT $limit;
+        ";
+        cmd.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 500));
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            DateTime.TryParse(r.GetString(14), null, System.Globalization.DateTimeStyles.RoundtripKind, out var dt);
+            list.Add(new DeletedPlaylistItemDto
+            {
+                Id = r.GetString(0),
+                OriginalItemId = r.GetString(1),
+                PlaylistId = r.GetString(2),
+                PlaylistDate = r.GetString(3),
+                OriginalPosition = r.GetInt32(4),
+                MediaId = r.GetString(5),
+                MediaNumber = r.GetString(6),
+                Title = r.GetString(7),
+                Artist = r.GetString(8),
+                CategoryName = r.GetString(9),
+                DurationMs = r.GetInt64(10),
+                CrossfadeMs = r.GetInt32(11),
+                ScheduledTime = r.GetString(12),
+                DeletedBy = r.GetString(13),
+                DeletedAtUtc = dt == default ? DateTime.UtcNow : dt,
+                IsRestored = r.GetInt32(15) == 1
+            });
+        }
+        return list;
+    }
+
+    public async Task MarkDeletedItemRestoredAsync(string deletedId, CancellationToken ct = default)
+    {
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            await using var conn = OpenConnection();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE deleted_playlist_items SET is_restored = 1 WHERE id = $id;";
+            cmd.Parameters.AddWithValue("$id", deletedId);
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
+    public async Task<List<PlaybackLogDto>> GetPlaybackLogsByDateAsync(string localDateYyyyMmDd, int limit = 500, CancellationToken ct = default)
+    {
+        var all = await GetPlaybackLogsAsync(limit, ct);
+        return all
+            .Where(l => l.StartedAtUtc.ToLocalTime().ToString("yyyy-MM-dd") == localDateYyyyMmDd)
+            .OrderBy(l => l.StartedAtUtc)
+            .ToList();
+    }
+
+    // ================= BROADCAST LIBRARY WIDGET: CATEGORIES, PAGED SEARCH, SAFETY DELETE & QUICK EDIT =================
+
+    public async Task<List<MediaCategoryDto>> GetMediaCategoriesAsync(CancellationToken ct = default)
+    {
+        await using var conn = OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT id, name, code, color_hex FROM media_categories ORDER BY id ASC;";
+        var list = new List<MediaCategoryDto>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            list.Add(new MediaCategoryDto
+            {
+                Id = r.GetInt32(0),
+                Name = r.GetString(1),
+                Code = r.GetString(2),
+                ColorHex = r.GetString(3)
+            });
+        }
+        return list;
+    }
+
+    public async Task<LibrarySearchResultDto> SearchMediaLibraryPagedAsync(
+        string? query = null,
+        string sortBy = "title",
+        bool descending = false,
+        int page = 1,
+        int pageSize = 24,
+        CancellationToken ct = default)
+    {
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 6, 120);
+
+        var categories = await GetMediaCategoriesAsync(ct);
+        var validCodes = categories.Select(c => c.Code).ToList();
+        var parsed = KrystalPlayout.Core.LibrarySearchParser.Parse(query, validCodes);
+
+        await using var conn = OpenConnection();
+
+        int totalLibraryCount;
+        await using (var totalCmd = conn.CreateCommand())
+        {
+            totalCmd.CommandText = "SELECT COUNT(*) FROM media_files;";
+            totalLibraryCount = Convert.ToInt32(await totalCmd.ExecuteScalarAsync(ct));
+        }
+
+        if (!parsed.IsValid)
+        {
+            return new LibrarySearchResultDto
+            {
+                Items = new(),
+                TotalLibraryCount = totalLibraryCount,
+                FilteredCount = 0,
+                Page = 1,
+                PageSize = pageSize,
+                ValidationMessage = parsed.ValidationMessage
+            };
+        }
+
+        var where = new StringBuilder(" WHERE 1=1");
+        var parameters = new List<(string Name, object Value)>();
+
+        if (!string.IsNullOrWhiteSpace(parsed.CategoryCode))
+        {
+            where.Append(" AND UPPER(c.code) = UPPER($catCode)");
+            parameters.Add(("$catCode", parsed.CategoryCode));
+        }
+
+        if (!string.IsNullOrWhiteSpace(parsed.AssetIdFilter))
+        {
+            where.Append(" AND (m.media_number LIKE $assetId OR m.id LIKE $assetId)");
+            parameters.Add(("$assetId", $"%{parsed.AssetIdFilter}%"));
+        }
+
+        if (!string.IsNullOrWhiteSpace(parsed.TextFilter))
+        {
+            where.Append(@" AND (
+                m.title LIKE $q OR m.artist LIKE $q OR m.client_name LIKE $q OR
+                m.product_name LIKE $q OR c.name LIKE $q OR c.code LIKE $q OR
+                m.album LIKE $q OR m.description LIKE $q OR m.keywords LIKE $q OR
+                m.media_number LIKE $q OR m.original_filename LIKE $q
+            )");
+            parameters.Add(("$q", $"%{parsed.TextFilter}%"));
+        }
+
+        if (parsed.MinDurationSeconds.HasValue)
+        {
+            where.Append(" AND m.duration_ms >= $minDurMs");
+            parameters.Add(("$minDurMs", (long)Math.Floor(parsed.MinDurationSeconds.Value * 1000.0)));
+        }
+
+        if (parsed.MaxDurationSeconds.HasValue)
+        {
+            where.Append(" AND m.duration_ms <= $maxDurMs");
+            parameters.Add(("$maxDurMs", (long)Math.Ceiling(parsed.MaxDurationSeconds.Value * 1000.0)));
+        }
+
+        int filteredCount;
+        await using (var countCmd = conn.CreateCommand())
+        {
+            countCmd.CommandText = $"SELECT COUNT(*) FROM media_files m LEFT JOIN media_categories c ON c.id = m.category_id {where};";
+            foreach (var (n, v) in parameters) countCmd.Parameters.AddWithValue(n, v);
+            filteredCount = Convert.ToInt32(await countCmd.ExecuteScalarAsync(ct));
+        }
+
+        string dir = descending ? "DESC" : "ASC";
+        string orderBy = (sortBy ?? "title").Trim().ToLowerInvariant() switch
+        {
+            "artist" => $"m.artist COLLATE NOCASE {dir}, m.title COLLATE NOCASE ASC",
+            "description" or "trivia" => $"m.description COLLATE NOCASE {dir}, m.title COLLATE NOCASE ASC",
+            "length" or "duration" => $"m.duration_ms {dir}, m.title COLLATE NOCASE ASC",
+            "year" => $"COALESCE(m.release_year, 0) {dir}, m.title COLLATE NOCASE ASC",
+            "assetid" or "id" or "media_number" => $"m.media_number COLLATE NOCASE {dir}, m.title COLLATE NOCASE ASC",
+            "created" or "createddate" => $"m.created_at {dir}, m.title COLLATE NOCASE ASC",
+            "stopdate" or "stop" => $"COALESCE(m.stop_date_utc, '9999-12-31') {dir}, m.title COLLATE NOCASE ASC",
+            _ => $"m.title COLLATE NOCASE {dir}"
+        };
+
+        int totalPages = Math.Max(1, (int)Math.Ceiling((double)filteredCount / pageSize));
+        int clampedPage = Math.Clamp(page, 1, totalPages);
+        int offset = (clampedPage - 1) * pageSize;
+
+        var items = new List<MediaItemDto>();
+        await using (var dataCmd = conn.CreateCommand())
+        {
+            dataCmd.CommandText = $@"
+                SELECT m.id, m.media_number, m.title, m.artist, m.album, m.category_id, c.name,
+                       m.file_path, m.original_filename, m.file_size_bytes, m.format, m.duration_ms,
+                       m.cue_in_ms, m.cue_out_ms, m.intro_ms, m.outro_ms, m.track_gain_db, m.is_missing,
+                       m.rtms_media_id, m.client_name, m.created_at,
+                       c.code, c.color_hex, m.product_name, m.description, m.keywords,
+                       m.release_year, m.stop_date_utc, m.fade_in_ms, m.fade_out_ms, m.updated_at
+                FROM media_files m
+                LEFT JOIN media_categories c ON c.id = m.category_id
+                {where}
+                ORDER BY {orderBy}
+                LIMIT $limit OFFSET $offset;
+            ";
+            foreach (var (n, v) in parameters) dataCmd.Parameters.AddWithValue(n, v);
+            dataCmd.Parameters.AddWithValue("$limit", pageSize);
+            dataCmd.Parameters.AddWithValue("$offset", offset);
+
+            await using var r = await dataCmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                items.Add(ReadMediaItemFromReader(r));
+            }
+        }
+
+        return new LibrarySearchResultDto
+        {
+            Items = items,
+            TotalLibraryCount = totalLibraryCount,
+            FilteredCount = filteredCount,
+            Page = clampedPage,
+            PageSize = pageSize,
+            AppliedCategoryCode = parsed.CategoryCode,
+            MinDurationSeconds = parsed.MinDurationSeconds,
+            MaxDurationSeconds = parsed.MaxDurationSeconds
+        };
+    }
+
+    public async Task<MediaDeleteSafetyDto> CheckMediaDeletionSafetyAsync(string mediaId, CancellationToken ct = default)
+    {
+        var refs = new List<string>();
+        await using var conn = OpenConnection();
+
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT COUNT(*) FROM playback_queue WHERE media_id = $id;";
+            cmd.Parameters.AddWithValue("$id", mediaId);
+            int c = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
+            if (c > 0) refs.Add($"Active On-Air Queue ({c})");
+        }
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT COUNT(*) FROM schedules WHERE media_id = $id AND LOWER(status) = 'active';";
+            cmd.Parameters.AddWithValue("$id", mediaId);
+            int c = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
+            if (c > 0) refs.Add($"Active Broadcast Schedules / RTMS Campaigns ({c})");
+        }
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT COUNT(*) FROM schedule_events WHERE media_id = $id AND execution_status IN (0, 1, 2);";
+            cmd.Parameters.AddWithValue("$id", mediaId);
+            int c = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
+            if (c > 0) refs.Add($"Upcoming Scheduled Events ({c})");
+        }
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT COUNT(*) FROM playlist_items WHERE media_id = $id;";
+            cmd.Parameters.AddWithValue("$id", mediaId);
+            int c = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
+            if (c > 0) refs.Add($"Station Playlists ({c})");
+        }
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT COUNT(*) FROM cart_wall_items WHERE media_id = $id;";
+            cmd.Parameters.AddWithValue("$id", mediaId);
+            int c = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
+            if (c > 0) refs.Add($"Cartwall / Instant Player Slots ({c})");
+        }
+
+        if (refs.Count > 0)
+        {
+            return new MediaDeleteSafetyDto
+            {
+                CanDelete = false,
+                ActiveReferences = refs,
+                Reason = $"Cannot delete media asset because it is currently referenced by: {string.Join("; ", refs)}. Remove those references first."
+            };
+        }
+
+        return new MediaDeleteSafetyDto
+        {
+            CanDelete = true,
+            Reason = "Asset has no active queue, schedule, playlist, or cartwall references and can be safely deleted (historical playback logs are preserved)."
+        };
+    }
+
+    public async Task<(bool Ok, string Message)> SafeDeleteMediaAssetAsync(
+        string mediaId,
+        bool deletePhysicalFile,
+        string operatedBy = "STUDIO_OP",
+        UserRole role = UserRole.Administrator,
+        CancellationToken ct = default)
+    {
+        if (role is not (UserRole.Administrator or UserRole.StationManager or UserRole.TrafficOperator))
+        {
+            return (false, $"Permission denied: role '{role}' is not authorized to permanently delete media assets.");
+        }
+
+        var existing = await GetMediaByIdAsync(mediaId, ct);
+        if (existing == null) return (false, "Media asset not found.");
+
+        var safety = await CheckMediaDeletionSafetyAsync(mediaId, ct);
+        if (!safety.CanDelete) return (false, safety.Reason);
+
+        bool deleted = await DeleteMediaItemAsync(mediaId, deletePhysicalFile, ct);
+        if (!deleted) return (false, "Failed to delete media asset from database.");
+
+        await RecordActivityLogAsync(
+            operatedBy,
+            role.ToString(),
+            "MEDIA_DELETE",
+            $"Permanently deleted media asset '{existing.Title}' ({existing.MediaNumber}, ID={existing.Id}). PhysicalFileDeleted={deletePhysicalFile}",
+            "MediaLibrary",
+            existing.Id,
+            ct);
+
+        return (true, $"Permanently deleted '{existing.Title}' ({existing.MediaNumber}). Historical playback logs preserved.");
+    }
+
+    public async Task<(bool Ok, string Message)> UpdateMediaQuickEditAsync(
+        string mediaId,
+        long cueInMs,
+        long cueOutMs,
+        int fadeInMs,
+        int fadeOutMs,
+        string operatedBy = "STUDIO_OP",
+        CancellationToken ct = default)
+    {
+        var existing = await GetMediaByIdAsync(mediaId, ct);
+        if (existing == null) return (false, "Media asset not found.");
+        if (cueInMs < 0 || cueOutMs < 0 || (cueOutMs > 0 && cueOutMs <= cueInMs))
+            return (false, "Invalid trim range: End point must be greater than Start point.");
+
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            await using var conn = OpenConnection();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = @"
+                UPDATE media_files
+                SET cue_in_ms = $cueIn, cue_out_ms = $cueOut, fade_in_ms = $fadeIn, fade_out_ms = $fadeOut, updated_at = $now
+                WHERE id = $id;
+            ";
+            cmd.Parameters.AddWithValue("$cueIn", cueInMs);
+            cmd.Parameters.AddWithValue("$cueOut", cueOutMs);
+            cmd.Parameters.AddWithValue("$fadeIn", Math.Max(0, fadeInMs));
+            cmd.Parameters.AddWithValue("$fadeOut", Math.Max(0, fadeOutMs));
+            cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+            cmd.Parameters.AddWithValue("$id", mediaId);
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+
+        await RecordActivityLogAsync(
+            operatedBy,
+            "Operator",
+            "MEDIA_QUICK_EDIT",
+            $"Updated waveform trim/fades for '{existing.Title}' (Start={cueInMs}ms, End={cueOutMs}ms, FadeIn={fadeInMs}ms, FadeOut={fadeOutMs}ms; original file preserved)",
+            "MediaLibrary",
+            mediaId,
+            ct);
+
+        return (true, $"Saved non-destructive trim & fade settings for '{existing.Title}' (original audio file preserved).");
     }
 }
 

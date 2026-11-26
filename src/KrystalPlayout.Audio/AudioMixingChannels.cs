@@ -108,6 +108,18 @@ internal sealed class ActiveCartChannel : IDisposable
 
     public ISampleProvider SampleProvider => _envelopeProvider;
     public bool IsFinished => _envelopeProvider.IsFinished;
+    public bool IsFading { get; private set; }
+    public string CartId => _cart.Id;
+    public string OutputRoute => string.IsNullOrWhiteSpace(_cart.OutputRoute) ? "Main Program" : _cart.OutputRoute;
+    public long TotalDurationMs => (long)_sourceStream.TotalTime.TotalMilliseconds;
+    public long ElapsedMs => Math.Clamp((long)_sourceStream.CurrentTime.TotalMilliseconds, 0, Math.Max(0, TotalDurationMs));
+    public long RemainingMs => Math.Max(0, TotalDurationMs - ElapsedMs);
+
+    public void StartFadeOut(int fadeOutMs)
+    {
+        IsFading = true;
+        _envelopeProvider.BeginFadeOut(Math.Max(50, fadeOutMs));
+    }
 
     public ActiveCartChannel(CartWallItemDto cart, WaveStream sourceStream, int targetSampleRate, int targetChannels)
     {
@@ -277,6 +289,7 @@ internal sealed class MasterMeterAndGainSampleProvider : ISampleProvider
 
     public double LeftPeakDb { get; private set; } = -96.0;
     public double RightPeakDb { get; private set; } = -96.0;
+    public DateTime LastReadUtc { get; private set; } = DateTime.UtcNow;
 
     public MasterMeterAndGainSampleProvider(ISampleProvider source)
     {
@@ -285,6 +298,7 @@ internal sealed class MasterMeterAndGainSampleProvider : ISampleProvider
 
     public int Read(float[] buffer, int offset, int count)
     {
+        LastReadUtc = DateTime.UtcNow;
         int read = _source.Read(buffer, offset, count);
         if (read <= 0)
         {

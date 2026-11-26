@@ -60,3 +60,10 @@ c:\projects\radio_playout\artifacts\StudioApp9\KrystalPlayout.Shared.pdb
 c:\projects\radio_playout\artifacts\StudioApp10\KrystalPlayout.Shared.deps.json
 c:\projects\radio_playout\artifacts\StudioApp10\KrystalPlayout.Shared.dll
 c:\projects\radio_playout\artifacts\StudioApp10\KrystalPlayout.Shared.pdb
+c:\projects\radio_playout\src\KrystalPlayout.Shared\obj\Debug\net8.0\KrystalPlayout.Shared.sourcelink.json
+c:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.Shared.deps.json
+c:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.Shared.dll
+c:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.Shared.pdb
+c:\projects\radio_playout\artifacts\StudioApp11\KrystalPlayout.Shared.deps.json
+c:\projects\radio_playout\artifacts\StudioApp11\KrystalPlayout.Shared.dll
+c:\projects\radio_playout\artifacts\StudioApp11\KrystalPlayout.Shared.pdb

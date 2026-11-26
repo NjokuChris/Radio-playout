@@ -86,3 +86,12 @@ C:\Users\CHRIS\.dotnet\dotnet.exe run --project src\KrystalPlayout.Desktop\Kryst
 | `traffic` | `KrystalTraffic!2026` | Traffic Operator |
 | `tech` | `KrystalTech!2026` | Technical Operator |
 
+---
+
+## 5. Core Broadcast Studio Widgets
+
+- **Broadcast Playlist Widget:** 8-column virtualized broadcast log (`TIME`, `PLACE`, `STATUS`, `TITLE`, `ARTIST`, `LENGTH`, `MEDIA ASSET ID`, `VT / EDIT`) with `NOW`, `JUMP`, `MOVE`, `COPY`, `CLEAR`, `INSERT`, `INSERT VT`, `MORE`, Undelete recovery, Hour Navigation (`00:00–23:00`), live Hour Counter, and contextual Segue/Media Editors.
+- **Broadcast Library Widget:** Database-backed virtualized media tile browser with literal and advanced search (`CATEGORY/`, `CATEGORY/1234`, `CATEGORY/ text`, `MUS/3:00-3:30`, natural duration expressions), 8-field sorting, pagination, slide-up Asset Information panel, Audio Editor (`NEW` / `FULL EDIT`), non-destructive Waveform Editor (`QUICK EDIT`), dependency-protected `DELETE`, and cross-widget insertion.
+- **Cartwall Widget (Instant Playback Hotkeys):** Multi-page configurable instant-play soundboard with Page Index (Create/Rename/Delete), Previous/Next navigation, 3 operating modes (`Normal`, `Edit Mode`, `Insert Mode`), 3-tab Button Configuration (`Labels` with 4 fields, `Action` for Play Media / Jump Page / Studio Workflow, `Style` with font size & colour pickers), click-to-swap rearrangement, real-time audio-service countdown & fade-out telemetry, and Insert Mode preserving original Media Library metadata.
+- **Broadcast Stack / On-Air Console:** Continuous ordered playout stack topped by a gunmetal metallic console header (Station Identity, Date/Day, real-time Countdown with light-blue PAUSED state & Intro Countdown, `AUTOMATIC`/`MANUAL` mode toggle with final-10s red EOM alert, 12h/24h Station Clock, real Back Timer, Output Indicator, Pause, Reload, and persistent Stack Configuration), Click-to-Move queue ordering, and global `Preview` (with PFL `Last 10s` & `Lock`) and `Delete` modes in the glossy bounce-animated bottom dock.
+

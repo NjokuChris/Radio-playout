@@ -82,6 +82,7 @@ public interface IAudioEngine : IAsyncDisposable, IDisposable
 
     Task InitializeAsync(AudioDeviceDto? primaryDevice = null, AudioDeviceDto? backupDevice = null, CancellationToken cancellationToken = default);
     MediaFileInspectionResult InspectMediaFile(string filePath);
+    double[] ExtractWaveformPeaks(string filePath, int bins = 240);
 
     /// <summary>
     /// Loads and starts playing a queue item on the primary deck, or crossfades from the active deck if crossfade is requested.
@@ -101,6 +102,7 @@ public interface IAudioEngine : IAsyncDisposable, IDisposable
     Task StopCartAsync(string cartId, int fadeOutMs = 150, CancellationToken cancellationToken = default);
     Task StopAllCartsAsync(int fadeOutMs = 200, CancellationToken cancellationToken = default);
     IReadOnlyCollection<string> GetActiveCartIds();
+    IReadOnlyList<ActiveCartPlaybackDto> GetActiveCartPlaybacks();
 
     /// <summary>
     /// Enables or disables live studio input routing (microphone / external mixer line-in) with optional main deck ducking.

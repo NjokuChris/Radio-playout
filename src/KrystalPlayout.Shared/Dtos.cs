@@ -9,6 +9,15 @@ public sealed record MediaItemDto
     public string Album { get; init; } = string.Empty;
     public int CategoryId { get; init; } = (int)MediaCategoryType.Music;
     public string CategoryName { get; init; } = "Music";
+    public string CategoryCode { get; init; } = "MUS";
+    public string CategoryColorHex { get; init; } = "#1E88E5";
+    public string ProductName { get; init; } = string.Empty;
+    public string Description { get; init; } = string.Empty;
+    public string Keywords { get; init; } = string.Empty;
+    public int? Year { get; init; }
+    public DateTime? StopDateUtc { get; init; }
+    public int FadeInMs { get; init; }
+    public int FadeOutMs { get; init; } = 1500;
     public string FilePath { get; init; } = string.Empty;
     public string OriginalFilename { get; init; } = string.Empty;
     public long FileSizeBytes { get; init; }
@@ -25,11 +34,54 @@ public sealed record MediaItemDto
     public int? RtmsMediaId { get; init; }
     public string ClientName { get; init; } = string.Empty;
     public DateTime CreatedAtUtc { get; init; } = DateTime.UtcNow;
+    public DateTime UpdatedAtUtc { get; init; } = DateTime.UtcNow;
 
     public string FormattedDuration => TimeSpan.FromMilliseconds(Math.Max(0, DurationMs)).ToString(@"mm\:ss");
     public string FormattedFileSize => FileSizeBytes >= 1048576
         ? $"{FileSizeBytes / 1048576.0:F2} MB"
         : $"{Math.Max(1, FileSizeBytes / 1024)} KB";
+    public string AvailabilityLabel => IsMissing ? "MISSING" : "READY";
+}
+
+public sealed record MediaCategoryDto
+{
+    public int Id { get; init; }
+    public string Name { get; init; } = string.Empty;
+    public string Code { get; init; } = string.Empty;
+    public string ColorHex { get; init; } = "#1E88E5";
+}
+
+public sealed record LibrarySearchResultDto
+{
+    public List<MediaItemDto> Items { get; init; } = new();
+    public int TotalLibraryCount { get; init; }
+    public int FilteredCount { get; init; }
+    public int Page { get; init; } = 1;
+    public int PageSize { get; init; } = 24;
+    public int TotalPages => Math.Max(1, (int)Math.Ceiling((double)FilteredCount / Math.Max(1, PageSize)));
+    public string? ValidationMessage { get; init; }
+    public string? AppliedCategoryCode { get; init; }
+    public double? MinDurationSeconds { get; init; }
+    public double? MaxDurationSeconds { get; init; }
+}
+
+public sealed record MediaDeleteSafetyDto
+{
+    public bool CanDelete { get; init; }
+    public string Reason { get; init; } = string.Empty;
+    public List<string> ActiveReferences { get; init; } = new();
+}
+
+public sealed record MediaWaveformDto
+{
+    public string MediaId { get; init; } = string.Empty;
+    public long DurationMs { get; init; }
+    public long CueInMs { get; init; }
+    public long CueOutMs { get; init; }
+    public int FadeInMs { get; init; }
+    public int FadeOutMs { get; init; }
+    public double[] Peaks { get; init; } = Array.Empty<double>();
+    public string? ErrorMessage { get; init; }
 }
 
 public sealed record QueueItemDto
@@ -59,10 +111,39 @@ public sealed record QueueItemDto
     public string EstimatedAirTime { get; init; } = string.Empty;
     public bool IsMissing { get; init; }
     public bool IsCurrentPlaying { get; init; }
+    public bool IsVoiceTrack { get; init; }
+    public string? LinkedPrevMediaId { get; init; }
+    public string? LinkedNextMediaId { get; init; }
+    public bool HasAcceptedSegueEdit { get; init; }
+    public bool HasAcceptedMediaEdit { get; init; }
+    public bool IsCopy { get; init; }
+    public string? UnplayableReason { get; init; }
     public bool IsRtmsLocked => Source == PlaybackSourceType.CommercialBreak || RtmsScheduleId.HasValue || !string.IsNullOrWhiteSpace(ScheduleEventId);
     public string DisplayTime => !string.IsNullOrWhiteSpace(ScheduledTime) ? ScheduledTime : (string.IsNullOrWhiteSpace(EstimatedAirTime) ? "--:--:--" : EstimatedAirTime);
-    public string StateBadgeText => IsMissing ? "UNAVAILABLE" : (IsCurrentPlaying ? "ON AIR" : Status.ToString().ToUpperInvariant());
+    public string StateBadgeText => IsMissing ? "MISSING MEDIA" : (IsCurrentPlaying ? "ON AIR" : Status.ToString().ToUpperInvariant());
 
+    public string FormattedDuration => TimeSpan.FromMilliseconds(Math.Max(0, DurationMs)).ToString(@"mm\:ss");
+}
+
+public sealed record DeletedPlaylistItemDto
+{
+    public string Id { get; init; } = Guid.NewGuid().ToString("N");
+    public string OriginalItemId { get; init; } = string.Empty;
+    public string PlaylistId { get; init; } = "__ON_AIR__";
+    public string PlaylistDate { get; init; } = DateTime.Now.ToString("yyyy-MM-dd");
+    public int OriginalPosition { get; init; }
+    public string MediaId { get; init; } = string.Empty;
+    public string MediaNumber { get; init; } = string.Empty;
+    public string Title { get; init; } = string.Empty;
+    public string Artist { get; init; } = string.Empty;
+    public string CategoryName { get; init; } = "Music";
+    public long DurationMs { get; init; }
+    public int CrossfadeMs { get; init; } = 1500;
+    public string ScheduledTime { get; init; } = string.Empty;
+    public string DeletedBy { get; init; } = "STUDIO_OP";
+    public DateTime DeletedAtUtc { get; init; } = DateTime.UtcNow;
+    public bool IsRestored { get; init; }
+    public string LocalDeletedTime => DeletedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
     public string FormattedDuration => TimeSpan.FromMilliseconds(Math.Max(0, DurationMs)).ToString(@"mm\:ss");
 }
 
@@ -126,6 +207,30 @@ public sealed record PlaybackTelemetryDto
     public int PendingRtmsSyncCount { get; init; }
     public DateTime ServerTimestampUtc { get; init; } = DateTime.UtcNow;
     public IReadOnlyList<string> ActiveAlerts { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<ActiveCartPlaybackDto> ActiveCarts { get; init; } = Array.Empty<ActiveCartPlaybackDto>();
+}
+
+public sealed record ActiveCartPlaybackDto
+{
+    public string CartId { get; init; } = string.Empty;
+    public long ElapsedMs { get; init; }
+    public long RemainingMs { get; init; }
+    public long TotalDurationMs { get; init; }
+    public bool IsFading { get; init; }
+    public string OutputRoute { get; init; } = "Main Program";
+}
+
+public sealed record CartwallPageDto
+{
+    public string Id { get; init; } = Guid.NewGuid().ToString("N");
+    public int BankNumber { get; init; } = 1;
+    public string Name { get; init; } = "Page 1";
+    public string Description { get; init; } = string.Empty;
+    public int SortOrder { get; init; } = 1;
+    public bool IsDefault { get; init; }
+    public string CreatedBy { get; init; } = "SYSTEM";
+    public DateTime CreatedAtUtc { get; init; } = DateTime.UtcNow;
+    public DateTime UpdatedAtUtc { get; init; } = DateTime.UtcNow;
 }
 
 public sealed record PlaybackLogDto
@@ -227,17 +332,31 @@ public sealed record CartWallItemDto
     public int BankNumber { get; init; } = 1;
     public int SlotIndex { get; init; }
     public string Label { get; init; } = string.Empty;
-    public string ColorHex { get; init; } = "#1E88E5";
+    public string DisplayLabel2 { get; init; } = string.Empty;
+    public string DisplayLabel3 { get; init; } = string.Empty;
+    public string DisplayLabel4 { get; init; } = string.Empty;
+    public string ColorHex { get; init; } = "#1E3A5F";
+    public string TextColorHex { get; init; } = "#FFFFFF";
+    public double FontSize { get; init; } = 12.0;
     public string ShortcutKey { get; init; } = string.Empty;
     public string? MediaId { get; init; }
     public string MediaTitle { get; init; } = string.Empty;
     public string FilePath { get; init; } = string.Empty;
     public long DurationMs { get; init; }
     public CartPlaybackBehavior PlaybackBehavior { get; init; } = CartPlaybackBehavior.PlayToEnd;
+    public CartwallActionType ActionType { get; init; } = CartwallActionType.PlayMediaAsset;
+    public string ActionTarget { get; init; } = string.Empty;
+    public string OutputRoute { get; init; } = "Main Program";
+    public int FadeOutMs { get; init; } = 250;
     public double VolumeDb { get; init; } = 0.0;
     public bool IsPlaying { get; init; }
+    public bool IsFading { get; init; }
+    public bool IsMissing { get; init; }
+    public long RemainingMs { get; init; }
     public string FormattedDuration => TimeSpan.FromMilliseconds(Math.Max(0, DurationMs)).ToString(@"mm\:ss");
-    public string StateLabel => IsPlaying ? "▶ PLAYING" : "READY";
+    public string StateLabel => IsMissing
+        ? "⚠ MISSING"
+        : (IsFading ? "FADING..." : (IsPlaying ? "▶ PLAYING" : (ActionType == CartwallActionType.JumpToPage ? "↪ PAGE" : (ActionType == CartwallActionType.ExecuteWorkflow ? "⚡ ACTION" : "READY"))));
 }
 
 public sealed record AudioDeviceDto
@@ -283,5 +402,17 @@ public sealed record SystemHealthDto
     public int PlaybackErrorsToday { get; init; }
     public string RtmsConnectionState { get; init; } = "Online";
     public DateTime? LastRtmsSyncUtc { get; init; }
+}
+
+public sealed record ActivityLogDto
+{
+    public string Id { get; init; } = string.Empty;
+    public DateTime CreatedAtUtc { get; init; }
+    public string LocalTime => CreatedAtUtc.ToLocalTime().ToString("h:mm:ss tt");
+    public string LocalDate => CreatedAtUtc.ToLocalTime().ToString("yyyy-MM-dd");
+    public string Action { get; init; } = string.Empty;
+    public string Title { get; init; } = string.Empty;
+    public string Username { get; init; } = "SYSTEM";
+    public string EntityType { get; init; } = string.Empty;
 }
 

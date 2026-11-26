@@ -246,6 +246,44 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
         return BroadcastAudioDecoder.Inspect(filePath);
     }
 
+    public double[] ExtractWaveformPeaks(string filePath, int bins = 240)
+    {
+        bins = Math.Clamp(bins, 20, 600);
+        var peaks = new double[bins];
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+            return peaks;
+
+        try
+        {
+            using var reader = new AudioFileReader(filePath);
+            long totalSamples = reader.Length / (reader.WaveFormat.BitsPerSample / 8);
+            if (totalSamples <= 0) return peaks;
+
+            int channels = Math.Max(1, reader.WaveFormat.Channels);
+            long samplesPerBin = Math.Max(channels, totalSamples / bins);
+            float[] buffer = new float[Math.Min(16384, Math.Max(channels * 256, (int)Math.Min(samplesPerBin, 16384)))];
+
+            long sampleCursor = 0;
+            int read;
+            while ((read = reader.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                for (int i = 0; i < read; i++)
+                {
+                    int bin = (int)Math.Min(bins - 1, (sampleCursor + i) * bins / totalSamples);
+                    double abs = Math.Abs(buffer[i]);
+                    if (abs > peaks[bin]) peaks[bin] = abs;
+                }
+                sampleCursor += read;
+            }
+        }
+        catch
+        {
+            // Return zeroed peaks gracefully if file cannot be decoded
+        }
+
+        return peaks;
+    }
+
     public Task<string> PlayItemAsync(QueueItemDto item, bool crossfadeFromActive = false, int? customCrossfadeMs = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(item);
@@ -398,12 +436,26 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
                 _activeDeck = null;
             }
 
+            // Guarantee no stray deck, crossfade tail, or cart sample provider remains in the master mixer
+            foreach (var kvp in _activeCarts.ToArray())
+            {
+                if (_activeCarts.TryRemove(kvp.Key, out var cart))
+                {
+                    cart.Dispose();
+                }
+            }
+            _masterMixer.RemoveAllMixerInputs();
+            if (IsLiveInputEnabled && _liveInputSampleProvider != null)
+            {
+                _masterMixer.AddMixerInput(_liveInputSampleProvider);
+            }
+
             Status = PlaybackStatus.Stopped;
         }
 
         if (fadingToFinalize != null)
         {
-            FinalizeDeck(fadingToFinalize, PlaybackRecordStatus.Completed);
+            FinalizeDeck(fadingToFinalize, reason);
         }
 
         if (deckToFinalize != null)
@@ -427,24 +479,11 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
 
         if (_activeCarts.TryGetValue(cart.Id, out var existingCart))
         {
-            if (cart.PlaybackBehavior == CartPlaybackBehavior.StopOnSecondTrigger)
-            {
-                _masterMixer.RemoveMixerInput(existingCart.SampleProvider);
-                existingCart.Dispose();
-                _activeCarts.TryRemove(cart.Id, out _);
-                return Task.FromResult(false);
-            }
-
-            if (cart.PlaybackBehavior == CartPlaybackBehavior.RestartOnTrigger)
-            {
-                _masterMixer.RemoveMixerInput(existingCart.SampleProvider);
-                existingCart.Dispose();
-                _activeCarts.TryRemove(cart.Id, out _);
-            }
-            else if (cart.PlaybackBehavior == CartPlaybackBehavior.PlayToEnd)
-            {
-                return Task.FromResult(true);
-            }
+            // Second click on any playing cart stops it immediately
+            _masterMixer.RemoveMixerInput(existingCart.SampleProvider);
+            existingCart.Dispose();
+            _activeCarts.TryRemove(cart.Id, out _);
+            return Task.FromResult(false);
         }
 
         if (string.IsNullOrWhiteSpace(cart.FilePath) || !File.Exists(cart.FilePath))
@@ -466,10 +505,17 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
 
     public Task StopCartAsync(string cartId, int fadeOutMs = 150, CancellationToken cancellationToken = default)
     {
-        if (_activeCarts.TryRemove(cartId, out var cart))
+        if (_activeCarts.TryGetValue(cartId, out var cart))
         {
-            _masterMixer.RemoveMixerInput(cart.SampleProvider);
-            cart.Dispose();
+            if (fadeOutMs > 0 && !cart.IsFading)
+            {
+                cart.StartFadeOut(fadeOutMs);
+            }
+            else if (_activeCarts.TryRemove(cartId, out var removed))
+            {
+                _masterMixer.RemoveMixerInput(removed.SampleProvider);
+                removed.Dispose();
+            }
         }
         return Task.CompletedTask;
     }
@@ -490,6 +536,22 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
     public IReadOnlyCollection<string> GetActiveCartIds()
     {
         return _activeCarts.Keys.ToArray();
+    }
+
+    public IReadOnlyList<ActiveCartPlaybackDto> GetActiveCartPlaybacks()
+    {
+        return _activeCarts.Values
+            .Where(c => !c.IsFinished)
+            .Select(c => new ActiveCartPlaybackDto
+            {
+                CartId = c.CartId,
+                ElapsedMs = c.ElapsedMs,
+                RemainingMs = c.RemainingMs,
+                TotalDurationMs = c.TotalDurationMs,
+                IsFading = c.IsFading,
+                OutputRoute = c.OutputRoute
+            })
+            .ToArray();
     }
 
     public Task SetLiveInputAsync(bool enabled, string? inputDeviceId = null, double duckMainDeckDb = -12.0, CancellationToken cancellationToken = default)
@@ -835,6 +897,7 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
                 _prelistenDeck.Dispose();
                 _prelistenDeck = null;
             }
+            _prelistenMixer.RemoveAllMixerInputs();
             _prelistenStatus = PlaybackStatus.Stopped;
         }
         return Task.CompletedTask;
@@ -883,6 +946,16 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
             long nowMs = sw.ElapsedMilliseconds;
             long deltaMs = Math.Max(1, nowMs - lastTickMs);
             lastTickMs = nowMs;
+
+            // Detect stalled WASAPI endpoint (e.g., headset plugged/unplugged or Multistreaming toggled)
+            // where PlaybackState still reports Playing but Windows stopped pulling audio buffers.
+            if (_hardwarePlayer != null &&
+                _hardwarePlayer.PlaybackState == PlaybackState.Playing &&
+                (DateTime.UtcNow - _masterBus.LastReadUtc).TotalMilliseconds > 1800)
+            {
+                InitializeOutputDevice(null, isFailover: false);
+                InitializePrelistenMonitorDevice(null);
+            }
 
             // If running without a physical hardware pull thread (or if hardware player stopped/faulted),
             // pull samples deterministically from _masterBus at exact wall-clock rate (multiplied by SimulationSpeedFactor).

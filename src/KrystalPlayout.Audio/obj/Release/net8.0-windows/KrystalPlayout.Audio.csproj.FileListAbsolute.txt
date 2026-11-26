@@ -15,3 +15,7 @@ c:\projects\radio_playout\src\KrystalPlayout.Audio\obj\Release\net8.0-windows\Kr
 c:\projects\radio_playout\src\KrystalPlayout.Audio\obj\Release\net8.0-windows\refint\KrystalPlayout.Audio.dll
 c:\projects\radio_playout\src\KrystalPlayout.Audio\obj\Release\net8.0-windows\KrystalPlayout.Audio.pdb
 c:\projects\radio_playout\src\KrystalPlayout.Audio\obj\Release\net8.0-windows\ref\KrystalPlayout.Audio.dll
+C:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.Audio.deps.json
+C:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.Audio.dll
+C:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.Audio.pdb
+C:\projects\radio_playout\src\KrystalPlayout.Audio\obj\Release\net8.0-windows\KrystalPlayout.Audio.sourcelink.json

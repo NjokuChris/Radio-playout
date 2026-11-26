@@ -89,3 +89,15 @@ c:\projects\radio_playout\artifacts\StudioApp10\KrystalPlayout.Desktop.deps.json
 c:\projects\radio_playout\artifacts\StudioApp10\KrystalPlayout.Desktop.runtimeconfig.json
 c:\projects\radio_playout\artifacts\StudioApp10\KrystalPlayout.Desktop.dll
 c:\projects\radio_playout\artifacts\StudioApp10\KrystalPlayout.Desktop.pdb
+c:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Debug\net8.0-windows\KrystalPlayout.Desktop.sourcelink.json
+c:\projects\radio_playout\artifacts\StudioApp11\KrystalPlayout.Desktop.exe
+c:\projects\radio_playout\artifacts\StudioApp11\KrystalPlayout.Desktop.deps.json
+c:\projects\radio_playout\artifacts\StudioApp11\KrystalPlayout.Desktop.runtimeconfig.json
+c:\projects\radio_playout\artifacts\StudioApp11\KrystalPlayout.Desktop.dll
+c:\projects\radio_playout\artifacts\StudioApp11\KrystalPlayout.Desktop.pdb
+C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Debug\net8.0-windows\Controls\BroadcastPlaylistWidget.baml
+C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Debug\net8.0-windows\Controls\BroadcastPlaylistWidget.g.cs
+C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Debug\net8.0-windows\GeneratedInternalTypeHelper.g.cs
+C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Debug\net8.0-windows\KrystalPlayout.Desktop_MarkupCompile.lref
+C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Debug\net8.0-windows\Controls\BroadcastLibraryWidget.baml
+C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Debug\net8.0-windows\Controls\BroadcastLibraryWidget.g.cs
