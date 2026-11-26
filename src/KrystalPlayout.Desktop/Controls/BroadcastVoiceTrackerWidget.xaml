@@ -1,0 +1,535 @@
+<UserControl x:Class="KrystalPlayout.Desktop.Controls.BroadcastVoiceTrackerWidget"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:KrystalPlayout.Desktop.Controls"
+             Background="#0B1018"
+             Foreground="#E2E8F0">
+    <UserControl.Resources>
+        <Style x:Key="VtToolButton" TargetType="Button" BasedOn="{StaticResource BroadcastTransportButton}">
+            <Setter Property="Padding" Value="10,5" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Margin" Value="0,0,6,0" />
+            <Setter Property="Background" Value="#162132" />
+            <Setter Property="BorderBrush" Value="#2D3F59" />
+            <Setter Property="Foreground" Value="#E2E8F0" />
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+
+        <Style x:Key="VtCardBorder" TargetType="Border">
+            <Setter Property="Background" Value="#111927" />
+            <Setter Property="BorderBrush" Value="#243247" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="Padding" Value="10" />
+        </Style>
+
+        <Style x:Key="VtFieldBox" TargetType="TextBox">
+            <Setter Property="Background" Value="#080C12" />
+            <Setter Property="Foreground" Value="#F8FAFC" />
+            <Setter Property="BorderBrush" Value="#2A3B54" />
+            <Setter Property="Padding" Value="7,4" />
+            <Setter Property="FontSize" Value="11.5" />
+        </Style>
+    </UserControl.Resources>
+
+    <Border BorderBrush="#243247" BorderThickness="1" CornerRadius="4" ClipToBounds="True">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- 0. SLIDE-DOWN TOP SUCCESS / FEEDBACK NOTIFICATION BANNER -->
+            <Border x:Name="SavedNotificationBanner" Grid.Row="0" Visibility="Collapsed"
+                    Background="#0E4A2C" BorderBrush="#22C55E" BorderThickness="0,0,0,2" Padding="12,7">
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" Content="✕" Width="22" Height="22" Padding="0"
+                            Background="Transparent" Foreground="#BBF7D0" BorderThickness="0"
+                            Click="DismissNotificationBtn_Click" Cursor="Hand" />
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="✔" Foreground="#4ADE80" FontWeight="Black" FontSize="13" Margin="0,0,8,0" />
+                        <TextBlock x:Name="SavedNotificationText" Text="Successfully saved VT entry."
+                                   FontWeight="Bold" FontSize="12" Foreground="#F0FDF4" VerticalAlignment="Center" />
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <!-- 1. VOICE TRACKER HEADER -->
+            <Border Grid.Row="1" BorderBrush="#1E293B" BorderThickness="0,0,0,1" Padding="12,8">
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#162235" Offset="0.0" />
+                        <GradientStop Color="#0D1420" Offset="1.0" />
+                    </LinearGradientBrush>
+                </Border.Background>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border Width="26" Height="26" CornerRadius="6" Margin="0,0,9,0">
+                            <Border.Background>
+                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                    <GradientStop Color="#4ADE80" Offset="0.0" />
+                                    <GradientStop Color="#16A34A" Offset="0.55" />
+                                    <GradientStop Color="#14532D" Offset="1.0" />
+                                </LinearGradientBrush>
+                            </Border.Background>
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE720;" FontSize="14" Foreground="White"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <StackPanel VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="VOICE TRACKER" FontWeight="Black" FontSize="12.5" Foreground="#4ADE80" />
+                                <TextBlock Text="  •  " Foreground="#475569" />
+                                <TextBlock x:Name="HeaderStationText" Text="KRYSTAL 99.5 FM" FontWeight="Bold" FontSize="12" Foreground="#FFFFFF" />
+                                <TextBlock Text="  •  " Foreground="#475569" />
+                                <TextBlock x:Name="HeaderPlaylistText" Text="Today (On-Air)" FontSize="11.5" Foreground="#93C5FD" />
+                            </StackPanel>
+                            <TextBlock x:Name="HeaderSubtitleText" Text="Select a Voice Track entry from Playlist to begin production."
+                                       FontSize="10.5" Foreground="#94A3B8" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border x:Name="VersionBadge" Visibility="Collapsed" Background="#1E293B" BorderBrush="#475569"
+                                BorderThickness="1" CornerRadius="3" Padding="7,2" Margin="0,0,6,0" VerticalAlignment="Center">
+                            <TextBlock x:Name="VersionBadgeText" Text="v1" FontFamily="Consolas" FontSize="10.5" FontWeight="Bold" Foreground="#CBD5E1" />
+                        </Border>
+                        <Border x:Name="StateBadge" Background="#1E293B" BorderBrush="#475569"
+                                BorderThickness="1" CornerRadius="3" Padding="8,3" VerticalAlignment="Center">
+                            <TextBlock x:Name="StateBadgeText" Text="EMPTY" FontSize="10" FontWeight="Black" Foreground="#CBD5E1" />
+                        </Border>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- 2. MAIN WORKSPACE (EMPTY STATE OR 3-CARD PRODUCTION SEQUENCE + SLIDE-UP OVERLAY) -->
+            <Grid Grid.Row="2" Margin="10,8,10,6">
+                <!-- 2A. EMPTY STATE -->
+                <Border x:Name="EmptyStatePanel" Visibility="Visible" Style="{StaticResource VtCardBorder}" Padding="24">
+                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="480">
+                        <Border Width="54" Height="54" CornerRadius="14" HorizontalAlignment="Center" Margin="0,0,0,12">
+                            <Border.Background>
+                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                    <GradientStop Color="#4ADE80" Offset="0.0" />
+                                    <GradientStop Color="#16A34A" Offset="0.55" />
+                                    <GradientStop Color="#14532D" Offset="1.0" />
+                                </LinearGradientBrush>
+                            </Border.Background>
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE720;" FontSize="26" Foreground="White"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <TextBlock Text="No Voice Track Entry Selected" FontSize="16" FontWeight="Bold" Foreground="#F8FAFC" HorizontalAlignment="Center" Margin="0,0,0,6" />
+                        <TextBlock Text="To record or edit a voice track, select a Voice Track entry in the Playlist widget and click 'Edit VT', or open the slide-up Playlist panel below to pick an existing voice-track slot. Live On-Air playback is never interrupted while producing voice tracks."
+                                   TextWrapping="Wrap" TextAlignment="Center" FontSize="11.5" Foreground="#94A3B8" Margin="0,0,0,14" />
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                            <Button x:Name="EmptyLoadFirstVtBtn" Content="🎙 Load Next VT From Playlist" Background="#16A34A" BorderBrush="#4ADE80"
+                                    Foreground="White" Style="{StaticResource VtToolButton}" Padding="14,7" Click="EmptyLoadFirstVtBtn_Click" />
+                            <Button Content="☰ Open Playlist Panel" Style="{StaticResource VtToolButton}" Padding="14,7" Margin="0" Click="TogglePlaylistPanelBtn_Click" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- 2B. ACTIVE PRODUCTION WORKSPACE (3-CARD SEQUENCE) -->
+                <Grid x:Name="ProductionWorkspaceGrid" Visibility="Collapsed">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <!-- 3-Column Sequence: Previous Asset | Voice-Track Recording Deck | Following Asset -->
+                    <Grid Grid.Row="0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="1*" MinWidth="170" />
+                            <ColumnDefinition Width="1.45*" MinWidth="260" />
+                            <ColumnDefinition Width="1*" MinWidth="170" />
+                        </Grid.ColumnDefinitions>
+
+                        <!-- CARD 1: PRECEDING AUDIO ASSET (PRE-CUT) -->
+                        <Border Grid.Column="0" Style="{StaticResource VtCardBorder}" Margin="0,0,8,0">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <DockPanel Grid.Row="0" Margin="0,0,0,6">
+                                    <Border Background="#78350F" BorderBrush="#F59E0B" BorderThickness="1" CornerRadius="3" Padding="6,1" DockPanel.Dock="Left">
+                                        <TextBlock Text="1. PRE-CUT (OUTGOING)" FontSize="9.5" FontWeight="Black" Foreground="#FDE68A" />
+                                    </Border>
+                                </DockPanel>
+
+                                <StackPanel Grid.Row="1" VerticalAlignment="Top">
+                                    <TextBlock x:Name="PrevTitleText" Text="(No preceding asset)" FontWeight="Bold" FontSize="13" Foreground="#F8FAFC" TextWrapping="Wrap" Margin="0,2,0,3" />
+                                    <TextBlock x:Name="PrevArtistText" Text="—" FontSize="11" Foreground="#94A3B8" TextTrimming="CharacterEllipsis" Margin="0,0,0,8" />
+                                    <Border Background="#0B111C" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="4" Padding="8,6" Margin="0,0,0,8">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="LENGTH" FontSize="9" Foreground="#64748B" FontWeight="Bold" />
+                                                <TextBlock x:Name="PrevDurationText" Text="00:00" FontFamily="Consolas" FontSize="12.5" FontWeight="Bold" Foreground="#E2E8F0" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1">
+                                                <TextBlock Text="EOM / 10s TAIL" FontSize="9" Foreground="#64748B" FontWeight="Bold" />
+                                                <TextBlock x:Name="PrevEomText" Text="00:00" FontFamily="Consolas" FontSize="12.5" FontWeight="Bold" Foreground="#FBBF24" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                    <TextBlock x:Name="PrevWarningText" Visibility="Collapsed" Text="⚠ No preceding audio asset in playlist."
+                                               FontSize="10.5" Foreground="#FBBF24" TextWrapping="Wrap" Margin="0,0,0,6" />
+                                    <TextBlock x:Name="PrevPlaybackClockText" Text="Cue Idle" FontFamily="Consolas" FontSize="10.5" Foreground="#94A3B8" />
+                                </StackPanel>
+
+                                <Button x:Name="PlayPreCutCompletelyBtn" Grid.Row="2" Margin="0,8,0,0" Padding="8,7"
+                                        Background="#1E3A5F" BorderBrush="#3B82F6" Foreground="White"
+                                        Style="{StaticResource VtToolButton}" Click="PlayPreCutCompletelyBtn_Click"
+                                        ToolTip="Play the entire preceding audio asset from 00:00 (e.g. music bed for traffic report)">
+                                    <TextBlock Text="▶ PLAY PRE-CUT COMPLETELY" FontSize="10.5" FontWeight="Bold" TextWrapping="Wrap" TextAlignment="Center" />
+                                </Button>
+                            </Grid>
+                        </Border>
+
+                        <!-- CARD 2: CENTER VOICE-TRACK RECORDING DECK -->
+                        <Border Grid.Column="1" Style="{StaticResource VtCardBorder}" BorderBrush="#16A34A" Margin="0,0,8,0">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+
+                                <!-- Title + Input Device -->
+                                <StackPanel Grid.Row="0" Margin="0,0,0,8">
+                                    <TextBlock Text="2. VOICE TRACK TITLE" FontSize="9.5" FontWeight="Black" Foreground="#4ADE80" Margin="0,0,0,3" />
+                                    <TextBox x:Name="VtTitleBox" Style="{StaticResource VtFieldBox}" Text="Voice Track" Margin="0,0,0,6" />
+                                    <DockPanel>
+                                        <TextBlock DockPanel.Dock="Left" Text="MIC INPUT:" FontSize="9.5" FontWeight="Bold" Foreground="#94A3B8" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                        <ComboBox x:Name="MicInputCombo" FontSize="10.5" DisplayMemberPath="Name" />
+                                    </DockPanel>
+                                </StackPanel>
+
+                                <!-- Recording Clock + Real L/R Input Meters -->
+                                <Border Grid.Row="1" Background="#080C12" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="5" Padding="10,8" Margin="0,0,0,8">
+                                    <StackPanel>
+                                        <DockPanel Margin="0,0,0,6">
+                                            <StackPanel DockPanel.Dock="Left">
+                                                <TextBlock x:Name="StageLabelText" Text="STAGE 1/4 • READY" FontSize="9.5" FontWeight="Black" Foreground="#60A5FA" />
+                                                <TextBlock x:Name="RecordTimerText" Text="00:00.0" FontFamily="Consolas" FontSize="24" FontWeight="Black" Foreground="#F8FAFC" />
+                                            </StackPanel>
+                                            <TextBlock x:Name="AutoEomHintText" DockPanel.Dock="Right" Text="Auto-record arms at Pre-Cut EOM" FontSize="9.5" Foreground="#64748B" VerticalAlignment="Bottom" TextWrapping="Wrap" TextAlignment="Right" MaxWidth="135" />
+                                        </DockPanel>
+                                        <DockPanel Margin="0,0,0,3">
+                                            <TextBlock x:Name="ClipIndicatorText" DockPanel.Dock="Right" Text="CLIP" Visibility="Collapsed"
+                                                       FontSize="9.5" FontWeight="Black" Foreground="#F87171" />
+                                            <TextBlock x:Name="InputPeakDbText" Text="MIC L/R: -96.0 dBFS" FontFamily="Consolas" FontSize="10" Foreground="#94A3B8" />
+                                        </DockPanel>
+                                        <ProgressBar x:Name="MicMeterLeft" Height="8" Minimum="0" Maximum="100" Value="0" Background="#111927" Foreground="#22C55E" BorderThickness="0" Margin="0,0,0,3" />
+                                        <ProgressBar x:Name="MicMeterRight" Height="8" Minimum="0" Maximum="100" Value="0" Background="#111927" Foreground="#22C55E" BorderThickness="0" />
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- 4-STAGE GREEN MICROPHONE WORKFLOW BUTTON (Full-Width) + STOP & BLUE PREVIEW BELOW -->
+                                <StackPanel Grid.Row="2" VerticalAlignment="Center">
+                                    <Button x:Name="GreenMicButton" Height="58" Margin="0,0,0,8"
+                                            Click="GreenMicButton_Click" Cursor="Hand"
+                                            ToolTip="4-Stage Workflow: 1) Play Pre-Cut 10s tail → 2) Start Recording (or Auto at EOM) → 3) Start Following Asset → 4) Stop &amp; Finalize">
+                                        <Button.Template>
+                                            <ControlTemplate TargetType="Button">
+                                                <Border x:Name="MicBd" CornerRadius="8" BorderThickness="1.5" BorderBrush="#4ADE80" Padding="10,6">
+                                                    <Border.Background>
+                                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                                            <GradientStop Color="#22C55E" Offset="0.0" />
+                                                            <GradientStop Color="#15803D" Offset="0.55" />
+                                                            <GradientStop Color="#14532D" Offset="1.0" />
+                                                        </LinearGradientBrush>
+                                                    </Border.Background>
+                                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="MicBd" Property="BorderBrush" Value="#BBF7D0" />
+                                                        <Setter TargetName="MicBd" Property="Opacity" Value="0.93" />
+                                                    </Trigger>
+                                                    <Trigger Property="IsEnabled" Value="False">
+                                                        <Setter TargetName="MicBd" Property="Opacity" Value="0.45" />
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Button.Template>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE720;" FontSize="20" Foreground="White" Margin="0,0,9,0" VerticalAlignment="Center" />
+                                            <StackPanel VerticalAlignment="Center">
+                                                <TextBlock x:Name="GreenMicPrimaryText" Text="START PRE-CUT (10s)" FontSize="12" FontWeight="Black" Foreground="White" />
+                                                <TextBlock x:Name="GreenMicSubText" Text="Press 1 of 4 • Plays final 10s before EOM" FontSize="9.5" Foreground="#DCFCE7" TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Button>
+
+                                    <UniformGrid Columns="2">
+                                        <Button x:Name="StopRestartBtn" Height="42" Margin="0,0,4,0"
+                                                Background="#3F1D22" BorderBrush="#EF4444" Foreground="#FECACA"
+                                                Style="{StaticResource VtToolButton}" Click="StopRestartBtn_Click"
+                                                ToolTip="Stop active capture/playback and reset workflow (preserves recoverable draft)">
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE71A;" FontSize="13" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                                <TextBlock Text="STOP / RESTART" FontSize="10" FontWeight="Bold" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+
+                                        <Button x:Name="BluePreviewBtn" Height="42" Margin="4,0,0,0" IsEnabled="False"
+                                                Background="#1D4ED8" BorderBrush="#60A5FA" Foreground="White"
+                                                Style="{StaticResource VtToolButton}" Click="BluePreviewBtn_Click"
+                                                ToolTip="Preview completed Voice Track on isolated PFL/Cue output (never interrupts On-Air)">
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7F6;" FontSize="14" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="BluePreviewBtnText" Text="PREVIEW" FontSize="10.5" FontWeight="Black" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+                                    </UniformGrid>
+                                </StackPanel>
+
+                                <!-- Draft / Distribution Status Line -->
+                                <Border Grid.Row="3" Background="#0B111C" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="4" Padding="8,5" Margin="0,8,0,0">
+                                    <DockPanel>
+                                        <TextBlock x:Name="DistributionQuickText" DockPanel.Dock="Right" Text="Dest: Krystal 99.5 FM" FontSize="10" Foreground="#93C5FD" VerticalAlignment="Center" Margin="8,0,0,0" />
+                                        <TextBlock x:Name="WorkflowFeedbackText" Text="Ready. Press Green Mic to play Pre-Cut 10s tail." FontSize="10.5" Foreground="#CBD5E1" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                    </DockPanel>
+                                </Border>
+                            </Grid>
+                        </Border>
+
+                        <!-- CARD 3: FOLLOWING AUDIO ASSET (POST-CUT) -->
+                        <Border Grid.Column="2" Style="{StaticResource VtCardBorder}">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <DockPanel Grid.Row="0" Margin="0,0,0,6">
+                                    <Border Background="#0C4A6E" BorderBrush="#38BDF8" BorderThickness="1" CornerRadius="3" Padding="6,1" DockPanel.Dock="Left">
+                                        <TextBlock Text="3. POST-CUT (FOLLOWING)" FontSize="9.5" FontWeight="Black" Foreground="#BAE6FD" />
+                                    </Border>
+                                </DockPanel>
+
+                                <StackPanel Grid.Row="1" VerticalAlignment="Top">
+                                    <TextBlock x:Name="NextTitleText" Text="(No following asset)" FontWeight="Bold" FontSize="13" Foreground="#F8FAFC" TextWrapping="Wrap" Margin="0,2,0,3" />
+                                    <TextBlock x:Name="NextArtistText" Text="—" FontSize="11" Foreground="#94A3B8" TextTrimming="CharacterEllipsis" Margin="0,0,0,8" />
+                                    <Border Background="#0B111C" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="4" Padding="8,6" Margin="0,0,0,8">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="LENGTH" FontSize="9" Foreground="#64748B" FontWeight="Bold" />
+                                                <TextBlock x:Name="NextDurationText" Text="00:00" FontFamily="Consolas" FontSize="12.5" FontWeight="Bold" Foreground="#E2E8F0" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1">
+                                                <TextBlock Text="INTRO / CUE" FontSize="9" Foreground="#64748B" FontWeight="Bold" />
+                                                <TextBlock x:Name="NextIntroText" Text="00:00" FontFamily="Consolas" FontSize="12.5" FontWeight="Bold" Foreground="#38BDF8" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                    <TextBlock x:Name="NextWarningText" Visibility="Collapsed" Text="⚠ No following audio asset in playlist."
+                                               FontSize="10.5" Foreground="#FBBF24" TextWrapping="Wrap" />
+                                </StackPanel>
+
+                                <TextBlock Grid.Row="2" Text="Starts automatically on Mic Press 3 while VT finishes." FontSize="10" Foreground="#64748B" TextWrapping="Wrap" Margin="0,8,0,0" />
+                            </Grid>
+                        </Border>
+                    </Grid>
+                </Grid>
+
+                <!-- 2C. NON-DESTRUCTIVE SLIDE-UP DRAWER OVERLAY (Cartwall / Playlist / SEG / Distribution) -->
+                <Border x:Name="SlideUpOverlay" Visibility="Collapsed" VerticalAlignment="Bottom"
+                        Background="#0F172A" BorderBrush="#3B82F6" BorderThickness="1,2,1,1" CornerRadius="8,8,4,4"
+                        Margin="0,14,0,0" MinHeight="230" MaxHeight="380">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+
+                        <!-- Slide-Up Header -->
+                        <Border Grid.Row="0" Background="#162235" BorderBrush="#26364D" BorderThickness="0,0,0,1" Padding="10,6" CornerRadius="7,7,0,0">
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Content="▼ Close Panel" Style="{StaticResource VtToolButton}" Margin="0" Padding="8,2" Click="CloseSlideUpBtn_Click" />
+                                <TextBlock x:Name="SlideUpTitleText" Text="PANEL" FontWeight="Black" FontSize="11.5" Foreground="#60A5FA" VerticalAlignment="Center" />
+                            </DockPanel>
+                        </Border>
+
+                        <!-- Panel 1: Cartwall Slide-Up -->
+                        <Grid x:Name="SlideUpCartwallHost" Grid.Row="1" Visibility="Collapsed" Margin="6">
+                            <controls:BroadcastCartwallWidget x:Name="EmbeddedCartwallWidget" />
+                        </Grid>
+
+                        <!-- Panel 2: Playlist Slide-Up -->
+                        <Grid x:Name="SlideUpPlaylistHost" Grid.Row="1" Visibility="Collapsed" Margin="8">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+                            <TextBlock Grid.Row="0" Text="Full Station Playlist — Amber: Pre-Cut • Green: Active VT • Cyan: Post-Cut (double-click any Voice Track row to load it)"
+                                       FontSize="10.5" Foreground="#94A3B8" Margin="0,0,0,6" />
+                            <DataGrid x:Name="SlideUpPlaylistGrid" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True"
+                                      SelectionMode="Single" RowHeight="26" FontSize="11"
+                                      MouseDoubleClick="SlideUpPlaylistGrid_MouseDoubleClick">
+                                <DataGrid.RowStyle>
+                                    <Style TargetType="DataGridRow">
+                                        <Setter Property="Background" Value="#111927" />
+                                        <Setter Property="Foreground" Value="#E2E8F0" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding RoleHighlight}" Value="PREV">
+                                                <Setter Property="Background" Value="#422006" />
+                                                <Setter Property="Foreground" Value="#FEF3C7" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding RoleHighlight}" Value="VT">
+                                                <Setter Property="Background" Value="#0E4A2C" />
+                                                <Setter Property="Foreground" Value="#FFFFFF" />
+                                                <Setter Property="FontWeight" Value="Bold" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding RoleHighlight}" Value="NEXT">
+                                                <Setter Property="Background" Value="#0C4A6E" />
+                                                <Setter Property="Foreground" Value="#E0F2FE" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </DataGrid.RowStyle>
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="#" Binding="{Binding Position}" Width="38" FontFamily="Consolas" />
+                                    <DataGridTextColumn Header="ROLE" Binding="{Binding RoleLabel}" Width="76" FontWeight="Bold" />
+                                    <DataGridTextColumn Header="TITLE" Binding="{Binding Title}" Width="*" />
+                                    <DataGridTextColumn Header="ARTIST" Binding="{Binding Artist}" Width="120" />
+                                    <DataGridTextColumn Header="LENGTH" Binding="{Binding FormattedDuration}" Width="58" FontFamily="Consolas" />
+                                    <DataGridTextColumn Header="STATE" Binding="{Binding VtStateLabel}" Width="90" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </Grid>
+
+                        <!-- Panel 3: SEG (Segue Transition Editor) Slide-Up -->
+                        <ScrollViewer x:Name="SlideUpSegHost" Grid.Row="1" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="12">
+                            <StackPanel>
+                                <TextBlock Text="Adjust Voice-Track start/end trims, overlap transitions, and fade curves. Original adjacent audio files are never modified."
+                                           FontSize="10.5" Foreground="#94A3B8" Margin="0,0,0,10" TextWrapping="Wrap" />
+                                <UniformGrid Columns="4" Margin="0,0,0,10">
+                                    <StackPanel Margin="0,0,8,8">
+                                        <TextBlock Text="VT Start Offset (ms)" FontSize="10" Foreground="#CBD5E1" Margin="0,0,0,2" />
+                                        <TextBox x:Name="SegVtStartBox" Style="{StaticResource VtFieldBox}" Text="0" />
+                                    </StackPanel>
+                                    <StackPanel Margin="0,0,8,8">
+                                        <TextBlock Text="VT End Offset (ms)" FontSize="10" Foreground="#CBD5E1" Margin="0,0,0,2" />
+                                        <TextBox x:Name="SegVtEndBox" Style="{StaticResource VtFieldBox}" Text="0" />
+                                    </StackPanel>
+                                    <StackPanel Margin="0,0,8,8">
+                                        <TextBlock Text="Prev → VT Overlap (ms)" FontSize="10" Foreground="#FDE68A" Margin="0,0,0,2" />
+                                        <TextBox x:Name="SegPrevToVtBox" Style="{StaticResource VtFieldBox}" Text="1200" />
+                                    </StackPanel>
+                                    <StackPanel Margin="0,0,0,8">
+                                        <TextBlock Text="VT → Next Overlap (ms)" FontSize="10" Foreground="#BAE6FD" Margin="0,0,0,2" />
+                                        <TextBox x:Name="SegVtToNextBox" Style="{StaticResource VtFieldBox}" Text="1200" />
+                                    </StackPanel>
+                                    <StackPanel Margin="0,0,8,0">
+                                        <TextBlock Text="VT Fade-In (ms)" FontSize="10" Foreground="#CBD5E1" Margin="0,0,0,2" />
+                                        <TextBox x:Name="SegVtFadeInBox" Style="{StaticResource VtFieldBox}" Text="100" />
+                                    </StackPanel>
+                                    <StackPanel Margin="0,0,8,0">
+                                        <TextBlock Text="VT Fade-Out (ms)" FontSize="10" Foreground="#CBD5E1" Margin="0,0,0,2" />
+                                        <TextBox x:Name="SegVtFadeOutBox" Style="{StaticResource VtFieldBox}" Text="300" />
+                                    </StackPanel>
+                                    <StackPanel Margin="0,0,8,0">
+                                        <TextBlock Text="Prev Fade-Out (ms)" FontSize="10" Foreground="#CBD5E1" Margin="0,0,0,2" />
+                                        <TextBox x:Name="SegPrevFadeOutBox" Style="{StaticResource VtFieldBox}" Text="1000" />
+                                    </StackPanel>
+                                    <StackPanel Margin="0">
+                                        <TextBlock Text="Next Fade-In (ms)" FontSize="10" Foreground="#CBD5E1" Margin="0,0,0,2" />
+                                        <TextBox x:Name="SegNextFadeInBox" Style="{StaticResource VtFieldBox}" Text="200" />
+                                    </StackPanel>
+                                </UniformGrid>
+                                <StackPanel Orientation="Horizontal">
+                                    <Button Content="🎧 Preview VT Trim" Background="#1D4ED8" BorderBrush="#60A5FA" Foreground="White" Style="{StaticResource VtToolButton}" Click="SegPreviewBtn_Click" />
+                                    <Button Content="✔ Apply Transition" Background="#16A34A" BorderBrush="#4ADE80" Foreground="White" Style="{StaticResource VtToolButton}" Click="SegApplyBtn_Click" />
+                                    <Button Content="↺ Revert Changes" Style="{StaticResource VtToolButton}" Click="SegRevertBtn_Click" />
+                                </StackPanel>
+                            </StackPanel>
+                        </ScrollViewer>
+
+                        <!-- Panel 4: Distribution Control Slide-Up -->
+                        <ScrollViewer x:Name="SlideUpDistributionHost" Grid.Row="1" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="12">
+                            <StackPanel>
+                                <TextBlock x:Name="DistStatusSummaryText" Text="Default Station Distribution: Local station ready on save."
+                                           FontWeight="SemiBold" FontSize="11.5" Foreground="#4ADE80" Margin="0,0,0,8" TextWrapping="Wrap" />
+                                <CheckBox x:Name="DistOverrideCheck" Content="Override default station distribution (authorized staff only; audited)"
+                                          Foreground="#FDE68A" FontSize="11" Margin="0,0,0,8" Checked="DistOverrideCheck_Changed" Unchecked="DistOverrideCheck_Changed" />
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="1*" />
+                                        <ColumnDefinition Width="1.4*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Margin="0,0,8,0">
+                                        <TextBlock Text="Destination Station" FontSize="10" Foreground="#CBD5E1" Margin="0,0,0,2" />
+                                        <TextBox x:Name="DistStationBox" Style="{StaticResource VtFieldBox}" IsEnabled="False" Text="Krystal 99.5 FM" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock Text="Override Reason (Audit Log)" FontSize="10" Foreground="#CBD5E1" Margin="0,0,0,2" />
+                                        <TextBox x:Name="DistReasonBox" Style="{StaticResource VtFieldBox}" IsEnabled="False" Text="" />
+                                    </StackPanel>
+                                </Grid>
+                                <StackPanel Orientation="Horizontal">
+                                    <Button Content="✔ Confirm Distribution Setting" Background="#1E88E5" BorderBrush="#60A5FA" Foreground="White" Style="{StaticResource VtToolButton}" Click="DistApplyBtn_Click" />
+                                    <TextBlock Text="Note: Multi-station remote replication requires an external distribution server; local station delivery is verified immediately."
+                                               FontSize="10" Foreground="#94A3B8" VerticalAlignment="Center" Margin="6,0,0,0" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <!-- 3. SLIDE-UP PANEL LAUNCHER STRIP (Cartwall | Playlist | SEG | Distribution) -->
+            <Border Grid.Row="3" Background="#0F1725" BorderBrush="#1E293B" BorderThickness="0,1,0,1" Padding="10,5">
+                <DockPanel>
+                    <TextBlock x:Name="VersionHistorySummaryText" DockPanel.Dock="Right" Text="No saved versions yet"
+                               FontSize="10" Foreground="#64748B" VerticalAlignment="Center" />
+                    <StackPanel Orientation="Horizontal">
+                        <Button x:Name="PanelCartwallBtn" Content="▦ Cartwall" Style="{StaticResource VtToolButton}" Click="ToggleCartwallPanelBtn_Click"
+                                ToolTip="Open slide-up Cartwall (Hotkeys) without leaving Voice Tracker" />
+                        <Button x:Name="PanelPlaylistBtn" Content="☰ Playlist" Style="{StaticResource VtToolButton}" Click="TogglePlaylistPanelBtn_Click"
+                                ToolTip="Open slide-up Playlist view showing Pre-Cut, VT, and Post-Cut" />
+                        <Button x:Name="PanelSegBtn" Content="⤳ SEG" Style="{StaticResource VtToolButton}" IsEnabled="False" Click="ToggleSegPanelBtn_Click"
+                                ToolTip="Open Segue Transition Editor for this Voice Track" />
+                        <Button x:Name="PanelDistBtn" Content="📡 Distribution" Style="{StaticResource VtToolButton}" Margin="0" Click="ToggleDistPanelBtn_Click"
+                                ToolTip="View or override Voice Track station distribution" />
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <!-- 4. BOTTOM ACTION FOOTER: Previous VT | Next VT | SAVE VT -->
+            <Border Grid.Row="4" Background="#0D1420" Padding="10,7">
+                <DockPanel>
+                    <Button x:Name="SaveVtBtn" DockPanel.Dock="Right" Content="💾 SAVE VT" IsEnabled="False"
+                            Background="#16A34A" BorderBrush="#4ADE80" Foreground="White"
+                            Style="{StaticResource VtToolButton}" Padding="18,7" Margin="0" FontWeight="Black"
+                            Click="SaveVtBtn_Click" ToolTip="Validate, persist recording &amp; transitions, update Playlist row to Saved (white)" />
+
+                    <StackPanel Orientation="Horizontal">
+                        <Button x:Name="PrevVtBtn" Content="◀ Previous" Style="{StaticResource VtToolButton}" Padding="14,7"
+                                Click="PrevVtBtn_Click" ToolTip="Load previous Voice Track entry in playlist sequence" />
+                        <Button x:Name="NextVtBtn" Content="Next ▶" Style="{StaticResource VtToolButton}" Padding="14,7"
+                                Click="NextVtBtn_Click" ToolTip="Save current Voice Track (if modified) and load next Voice Track entry" />
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+        </Grid>
+    </Border>
+</UserControl>

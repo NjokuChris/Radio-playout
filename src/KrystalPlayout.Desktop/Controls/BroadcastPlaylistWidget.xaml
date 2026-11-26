@@ -110,6 +110,15 @@
                             <DataTrigger Binding="{Binding IsRtmsLocked}" Value="True">
                                 <Setter Property="Background" Value="#1E1833" />
                             </DataTrigger>
+                            <DataTrigger Binding="{Binding IsUnsavedVoiceTrack}" Value="True">
+                                <Setter Property="Background" Value="#2D1536" />
+                                <Setter Property="Foreground" Value="#F5D0FE" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding IsSavedVoiceTrack}" Value="True">
+                                <Setter Property="Background" Value="#F8FAFC" />
+                                <Setter Property="Foreground" Value="#0F172A" />
+                                <Setter Property="FontWeight" Value="SemiBold" />
+                            </DataTrigger>
                             <DataTrigger Binding="{Binding IsMissingOrUnplayable}" Value="True">
                                 <Setter Property="Background" Value="#3D1218" />
                                 <Setter Property="Foreground" Value="#FCA5A5" />

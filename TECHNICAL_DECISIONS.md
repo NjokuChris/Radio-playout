@@ -201,4 +201,23 @@ Studio producers need a full-featured Audio Editor inside Krystal Playout suppor
 3. **Honest Multi-Station Distribution Scope**:
    - Multi-Station Media Assets store station associations and shared identity in SQLite with honest status `Multi-Station Local (Leader/Follower Distribution Service Pending)` until a networked leader/follower replication daemon is deployed.
 
+---
+
+## ADR-012: Professional Voice Tracker Widget, Isolated PFL Cueing, Auto-EOM Capture & Versioned Persistence
+
+### Context
+Presenters and producers need a dedicated Voice Tracker workspace to record, preview, trim/segue, and distribute voice tracks between scheduled preceding and following audio assets — without ever interrupting live On-Air playout, duplicating the audio engine, or modifying original adjacent station files.
+
+### Decision
+1. **Isolated PFL/Cue Playback + `AudioProductionService` Capture**:
+   - All Voice Tracker cueing (Pre-Cut 10s tail, `PLAY PRE-CUT COMPLETELY`, Post-Cut start on Press 3, and Blue Preview of finalized/unsaved WAV takes via `/api/v1/prelisten/start-file`) routes strictly through `NaudioBroadcastEngine`'s isolated PFL/Cue monitor bus so On-Air playback is never interrupted.
+   - Real microphone capture reuses `AudioProductionService` (`WaveInEvent`) with real L/R peak dBFS metering and clipping detection.
+   - Automatic EOM recording start monitors live 50ms `PlaybackTelemetryDto.Prelisten.ElapsedMs` against the preceding asset's EOM marker with a single-fire guard and writes an audit event (`VOICE_TRACK_AUTO_EOM_START`).
+2. **Versioned SQLite Persistence & Non-Destructive Segue Transitions**:
+   - Added `voice_track_sessions`, `voice_track_versions`, and `voice_track_transitions` tables in `PlayoutRepository`.
+   - Each save copies the finalized WAV into managed `VoiceTracks/` storage with an incrementing version number, registers a real `media_files` asset in Category `10` (`Voice Tracks`), preserves prior versions, and updates the live queued `QueueItemDto` via `PlayoutOrchestrator.UpdateQueueItemVoiceTrackMediaAsync` (`HasSavedVoiceTrack = true`, turning the Playlist row white while keeping `Status = Queued`).
+3. **Honest Station Distribution Reporting**:
+   - Local station saves report `VoiceTrackDistributionStatus.Distributed`. Authorized manual overrides to external stations require confirmation, log an audit entry (`VOICE_TRACK_DISTRIBUTION_OVERRIDE`), and honestly report `VoiceTrackDistributionStatus.RequiresAttention` because remote multi-station network replication is not yet configured.
+
+
 

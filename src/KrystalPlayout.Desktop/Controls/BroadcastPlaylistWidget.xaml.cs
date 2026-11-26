@@ -31,6 +31,8 @@ public sealed class PlaylistGridRow
     public bool IsRtmsLocked { get; init; }
     public bool IsMissingOrUnplayable { get; init; }
     public bool IsVoiceTrack { get; init; }
+    public bool IsSavedVoiceTrack { get; init; }
+    public bool IsUnsavedVoiceTrack { get; init; }
     public QueueItemDto? SourceQueueItem { get; init; }
     public PlaybackLogDto? SourceLogItem { get; init; }
 }
@@ -47,6 +49,8 @@ public partial class BroadcastPlaylistWidget : UserControl
     private string _activeTabId = "__LIVE__";
     private int _selectedHour = DateTime.Now.Hour;
     private UserRole _currentRole = UserRole.Administrator;
+
+    public event Action<QueueItemDto>? EditVoiceTrackRequested;
 
     public BroadcastPlaylistWidget()
     {
@@ -306,6 +310,8 @@ public partial class BroadcastPlaylistWidget : UserControl
                     IsRtmsLocked = q.IsRtmsLocked,
                     IsMissingOrUnplayable = unplayable,
                     IsVoiceTrack = q.IsVoiceTrack,
+                    IsSavedVoiceTrack = q.IsVoiceTrack && q.HasSavedVoiceTrack,
+                    IsUnsavedVoiceTrack = q.IsVoiceTrack && !q.HasSavedVoiceTrack,
                     SourceQueueItem = q
                 });
             }
@@ -928,12 +934,8 @@ public partial class BroadcastPlaylistWidget : UserControl
     // ================= PHASE 6: CONTEXTUAL EDITORS =================
     private void EditVtBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (PlaylistGrid.SelectedItem is not PlaylistGridRow row || !row.IsVoiceTrack) return;
-        MessageBox.Show(
-            $"Voice Track: {row.Title}\nLinks: {row.IndicatorDisplay}\n\nNote: Live microphone voice-track recording & multi-track waveform editor is scoped as a dedicated future module. You can currently insert, position, link, and audition voice-track audio files.",
-            "Voice Track Details",
-            MessageBoxButton.OK,
-            MessageBoxImage.Information);
+        if (PlaylistGrid.SelectedItem is not PlaylistGridRow row || !row.IsVoiceTrack || row.SourceQueueItem == null) return;
+        EditVoiceTrackRequested?.Invoke(row.SourceQueueItem);
     }
 
     private async void SegueEditorBtn_Click(object sender, RoutedEventArgs e)

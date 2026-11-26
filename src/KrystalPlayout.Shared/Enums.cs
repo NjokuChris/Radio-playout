@@ -23,7 +23,8 @@ public enum MediaCategoryType
     Programmes = 6,
     Interviews = 7,
     SoundEffects = 8,
-    Other = 9
+    Other = 9,
+    VoiceTracks = 10
 }
 
 public enum PlaybackStatus
@@ -138,5 +139,30 @@ public enum UserRole
     PresenterDj = 2,
     TrafficOperator = 3,
     TechnicalOperator = 4
+}
+
+public enum VoiceTrackSessionState
+{
+    Empty = 0,
+    Loaded = 1,
+    Ready = 2,
+    Starting = 3,
+    PlayingPreviousAsset = 4,
+    Recording = 5,
+    PlayingFollowingAsset = 6,
+    Completed = 7,
+    Previewing = 8,
+    Saving = 9,
+    Saved = 10,
+    Failed = 11
+}
+
+public enum VoiceTrackDistributionStatus
+{
+    Pending = 0,
+    Processing = 1,
+    Distributed = 2,
+    Failed = 3,
+    RequiresAttention = 4
 }
 

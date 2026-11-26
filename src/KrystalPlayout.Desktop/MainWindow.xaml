@@ -1230,6 +1230,11 @@
                 <controls:BroadcastAudioEditorWidget x:Name="StudioAudioEditorWidget" Visibility="Collapsed" />
 
                 <!-- ========================================================================= -->
+                <!-- VIEW 10: VOICE TRACKER WIDGET (4-Stage Record, Auto-EOM, SEG, Cartwall)   -->
+                <!-- ========================================================================= -->
+                <controls:BroadcastVoiceTrackerWidget x:Name="StudioVoiceTrackerWidget" Visibility="Collapsed" />
+
+                <!-- ========================================================================= -->
                 <!-- VIEW 1: AUDIO LIBRARY (opens in Right Dock while On-Air Stack stays live) -->
                 <!-- ========================================================================= -->
                 <Grid x:Name="ViewAudioLibrary" Visibility="Collapsed" Margin="0">
@@ -2102,20 +2107,41 @@
                         </StackPanel>
                     </RadioButton>
 
-                    <!-- 9: Audio Editor (Red-toned Audio Production Icon) -->
+                    <!-- 9: Audio Editor (Red glossy icon with white musical note + white speaker) -->
                     <RadioButton x:Name="NavAudioEditorRadio" GroupName="MainNav" Tag="9" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Audio Editor — Record, Import, Normalize, Cue Points, Restrictions &amp; Rotators">
                         <StackPanel>
                             <Border Style="{StaticResource DockIconBadge}">
                                 <Border.Background>
                                     <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                        <GradientStop Color="#FB7185" Offset="0.0" />
-                                        <GradientStop Color="#BE123C" Offset="0.5" />
-                                        <GradientStop Color="#6B0F26" Offset="1.0" />
+                                        <GradientStop Color="#F87171" Offset="0.0" />
+                                        <GradientStop Color="#DC2626" Offset="0.48" />
+                                        <GradientStop Color="#7F1D1D" Offset="1.0" />
                                     </LinearGradientBrush>
                                 </Border.Background>
-                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xEC4F;" FontSize="17" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                <Grid>
+                                    <!-- White musical note (top-left) + white speaker (bottom-right) -->
+                                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xEC4F;" FontSize="13.5" Foreground="#FFFFFF" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="4,4,0,0" />
+                                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE767;" FontSize="13.5" Foreground="#FFFFFF" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,4,3" />
+                                </Grid>
                             </Border>
                             <TextBlock Text="Audio Editor" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                        </StackPanel>
+                    </RadioButton>
+
+                    <!-- 10: VOICE TRACKER (Green glossy icon with white microphone) -->
+                    <RadioButton x:Name="NavVoiceTrackerRadio" GroupName="MainNav" Tag="10" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="VOICE TRACKER — Record, Preview, Segue &amp; Distribute Voice Tracks">
+                        <StackPanel>
+                            <Border Style="{StaticResource DockIconBadge}">
+                                <Border.Background>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                        <GradientStop Color="#4ADE80" Offset="0.0" />
+                                        <GradientStop Color="#16A34A" Offset="0.48" />
+                                        <GradientStop Color="#14532D" Offset="1.0" />
+                                    </LinearGradientBrush>
+                                </Border.Background>
+                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE720;" FontSize="17" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <TextBlock Text="VOICE TRACKER" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
                         </StackPanel>
                     </RadioButton>
 

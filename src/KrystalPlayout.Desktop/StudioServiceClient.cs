@@ -435,6 +435,56 @@ public sealed class StudioServiceClient : IAsyncDisposable
     public async Task SwitchMonitorDeviceAsync(AudioDeviceDto device) =>
         await _http.PostAsJsonAsync("/api/v1/prelisten/device", device);
 
+    public async Task<PrelistenStatusDto?> StartPrelistenFileAsync(string filePath, string? title = null, long durationMs = 0, long? startAtMs = null)
+    {
+        var res = await _http.PostAsJsonAsync("/api/v1/prelisten/start-file", new { FilePath = filePath, Title = title, DurationMs = durationMs, StartAtMs = startAtMs });
+        if (!res.IsSuccessStatusCode) return null;
+        return await res.Content.ReadFromJsonAsync<PrelistenStatusDto>();
+    }
+
+    // --- Voice Tracker Methods ---
+    public async Task<VoiceTrackSessionDto?> GetVoiceTrackSessionAsync(string playlistEntryId)
+    {
+        var res = await _http.GetAsync($"/api/v1/voice-tracker/session/{Uri.EscapeDataString(playlistEntryId)}");
+        if (!res.IsSuccessStatusCode) return null;
+        return await res.Content.ReadFromJsonAsync<VoiceTrackSessionDto>();
+    }
+
+    public async Task<List<VoiceTrackVersionDto>> GetVoiceTrackVersionsAsync(string sessionId) =>
+        await _http.GetFromJsonAsync<List<VoiceTrackVersionDto>>($"/api/v1/voice-tracker/versions/{Uri.EscapeDataString(sessionId)}") ?? new();
+
+    public async Task<SaveVoiceTrackResponseDto?> SaveVoiceTrackAsync(SaveVoiceTrackRequestDto req)
+    {
+        var res = await _http.PostAsJsonAsync("/api/v1/voice-tracker/save", req);
+        if (!res.IsSuccessStatusCode)
+            return new SaveVoiceTrackResponseDto { Ok = false, Message = $"HTTP {(int)res.StatusCode}: {res.ReasonPhrase}" };
+        return await res.Content.ReadFromJsonAsync<SaveVoiceTrackResponseDto>();
+    }
+
+    public async Task<(bool Ok, string Message)> UpdateVoiceTrackDistributionAsync(string sessionId, string destinationStation, bool isOverride, string reason, string operatedBy = "STUDIO_OP", UserRole role = UserRole.Administrator)
+    {
+        var res = await _http.PostAsJsonAsync("/api/v1/voice-tracker/distribution", new
+        {
+            SessionId = sessionId,
+            DestinationStation = destinationStation,
+            IsOverride = isOverride,
+            Reason = reason,
+            OperatedBy = operatedBy,
+            Role = (int)role
+        });
+        var body = await res.Content.ReadFromJsonAsync<QueueActionResult>();
+        return body != null ? (body.Ok, body.Message) : (res.IsSuccessStatusCode, res.ReasonPhrase ?? "Error");
+    }
+
+    public async Task LogVoiceTrackEventAsync(string action, string details, string entityId = "", string operatedBy = "STUDIO_OP")
+    {
+        try
+        {
+            await _http.PostAsJsonAsync("/api/v1/voice-tracker/log-event", new { Action = action, Details = details, EntityId = entityId, OperatedBy = operatedBy });
+        }
+        catch { }
+    }
+
     public async Task<Dictionary<string, string?>> GetSystemSettingsAsync() =>
         await _http.GetFromJsonAsync<Dictionary<string, string?>>("/api/v1/settings") ?? new();
 

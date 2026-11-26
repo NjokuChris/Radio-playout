@@ -611,6 +611,65 @@ public static class PlayoutApiEndpoints
             return Results.Ok(engine.GetPrelistenStatus());
         });
 
+        api.MapPost("/prelisten/start-file", async (PrelistenFileRequest req, IAudioEngine engine) =>
+        {
+            if (string.IsNullOrWhiteSpace(req.FilePath) || !File.Exists(req.FilePath))
+                return Results.BadRequest(new { Message = "Preview file does not exist." });
+            var tempMedia = new MediaItemDto
+            {
+                Id = $"VT-PREVIEW-{Guid.NewGuid():N}",
+                Title = string.IsNullOrWhiteSpace(req.Title) ? Path.GetFileNameWithoutExtension(req.FilePath) : req.Title,
+                Artist = "Voice Tracker Preview",
+                CategoryId = (int)MediaCategoryType.VoiceTracks,
+                CategoryName = "Voice Tracks",
+                FilePath = req.FilePath,
+                DurationMs = req.DurationMs
+            };
+            await engine.StartPrelistenAsync(tempMedia, req.StartAtMs);
+            return Results.Ok(engine.GetPrelistenStatus());
+        });
+
+        // ================= VOICE TRACKER ENDPOINTS =================
+        api.MapGet("/voice-tracker/session/{playlistEntryId}", async (string playlistEntryId, PlayoutRepository repo) =>
+        {
+            var session = await repo.GetVoiceTrackSessionByPlaylistEntryAsync(playlistEntryId);
+            return session == null ? Results.NotFound() : Results.Ok(session);
+        });
+
+        api.MapGet("/voice-tracker/versions/{sessionId}", async (string sessionId, PlayoutRepository repo) =>
+        {
+            return Results.Ok(await repo.GetVoiceTrackVersionsAsync(sessionId));
+        });
+
+        api.MapPost("/voice-tracker/save", async (SaveVoiceTrackRequestDto req, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
+        {
+            var result = await repo.SaveVoiceTrackSessionAsync(req);
+            if (result.Ok && result.SavedMedia != null && result.Session != null)
+            {
+                await orchestrator.UpdateQueueItemVoiceTrackMediaAsync(req.PlaylistEntryId, result.SavedMedia, result.Session);
+            }
+            return Results.Ok(result);
+        });
+
+        api.MapPost("/voice-tracker/distribution", async (VoiceTrackDistributionRequest req, PlayoutRepository repo) =>
+        {
+            var role = req.Role.HasValue ? (UserRole)req.Role.Value : UserRole.Administrator;
+            var (ok, msg) = await repo.UpdateVoiceTrackDistributionAsync(
+                req.SessionId,
+                req.DestinationStation,
+                req.IsOverride,
+                req.Reason ?? string.Empty,
+                req.OperatedBy ?? "STUDIO_OP",
+                role);
+            return Results.Ok(new { Ok = ok, Message = msg });
+        });
+
+        api.MapPost("/voice-tracker/log-event", async (VoiceTrackLogEventRequest req, PlayoutRepository repo) =>
+        {
+            await repo.RecordActivityLogAsync(req.OperatedBy ?? "STUDIO_OP", "PresenterDj", req.Action, req.Details, "VoiceTracker", req.EntityId ?? "");
+            return Results.Ok(new { Ok = true });
+        });
+
         api.MapPost("/admin/shutdown", async (IAudioEngine engine, PlayoutOrchestrator orchestrator, PlayoutRepository repo, IHostApplicationLifetime lifetime) =>
         {
             await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", "SERVICE_EXIT", "Exit", "Service");
@@ -697,4 +756,7 @@ public sealed record SwapCartwallButtonsRequest(int BankNumber, int SlotA, int S
 public sealed record StartRecordRequest(int DeviceIndex = 0, bool ArmedOnly = false, double ArmedThresholdDb = -30.0, bool ChaseEnabled = false);
 public sealed record NormalizeAudioRequest(string SourceFilePath, double TargetPeakDb = -1.0);
 public sealed record AutoCueRequest(string FilePath, double ThresholdDb = -45.0);
+public sealed record PrelistenFileRequest(string FilePath, string? Title = null, long DurationMs = 0, long? StartAtMs = null);
+public sealed record VoiceTrackDistributionRequest(string SessionId, string DestinationStation, bool IsOverride, string? Reason = "", string? OperatedBy = "STUDIO_OP", int? Role = null);
+public sealed record VoiceTrackLogEventRequest(string Action, string Details, string? EntityId = "", string? OperatedBy = "STUDIO_OP");
 

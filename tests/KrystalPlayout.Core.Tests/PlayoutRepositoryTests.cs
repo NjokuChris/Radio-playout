@@ -356,6 +356,66 @@ public sealed class PlayoutRepositoryTests : IDisposable
         Assert.Equal("RM-B", second!.Id);
     }
 
+    [Fact]
+    public async Task VoiceTrackerSession_PersistsVersionsTransitionsAndDistributionOverrideHonestly()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string wavV1 = Path.Combine(_tempDir, "vt_take1.wav");
+        string wavV2 = Path.Combine(_tempDir, "vt_take2.wav");
+        await File.WriteAllBytesAsync(wavV1, new byte[2048]);
+        await File.WriteAllBytesAsync(wavV2, new byte[4096]);
+
+        // 1. Rejects empty/missing file
+        var badSave = await _repo.SaveVoiceTrackSessionAsync(new SaveVoiceTrackRequestDto
+        {
+            PlaylistEntryId = "Q-VT-100",
+            StagingFilePath = Path.Combine(_tempDir, "nonexistent.wav"),
+            DurationMs = 5000
+        });
+        Assert.False(badSave.Ok);
+
+        // 2. Save version 1 (local station -> Distributed)
+        var saveV1 = await _repo.SaveVoiceTrackSessionAsync(new SaveVoiceTrackRequestDto
+        {
+            PlaylistEntryId = "Q-VT-100",
+            StationName = "Krystal 99.5 FM",
+            Title = "Afternoon Drive Link 1",
+            StagingFilePath = wavV1,
+            DurationMs = 12400,
+            PreviousMediaId = "PREV-1",
+            FollowingMediaId = "NEXT-1",
+            DestinationStation = "Krystal 99.5 FM",
+            Transition = new VoiceTrackTransitionDto { PrevToVtOverlapMs = 1500, VtToNextOverlapMs = 900, VtFadeInMs = 150, VtFadeOutMs = 350 }
+        });
+        Assert.True(saveV1.Ok);
+        Assert.Equal("Successfully saved VT entry.", saveV1.Message);
+        Assert.NotNull(saveV1.Session);
+        Assert.Equal(1, saveV1.Session!.ActiveVersionNumber);
+        Assert.Equal(VoiceTrackDistributionStatus.Distributed, saveV1.Session.DistributionStatus);
+        Assert.Equal(1500, saveV1.Session.Transition.PrevToVtOverlapMs);
+        Assert.Single(saveV1.Session.Versions);
+
+        // 3. Versioned re-recording (v2 with remote distribution override -> RequiresAttention, preserves v1)
+        var saveV2 = await _repo.SaveVoiceTrackSessionAsync(new SaveVoiceTrackRequestDto
+        {
+            PlaylistEntryId = "Q-VT-100",
+            StationName = "Krystal 99.5 FM",
+            Title = "Afternoon Drive Link 1 (Updated)",
+            StagingFilePath = wavV2,
+            DurationMs = 14800,
+            DestinationStation = "Krystal 101.7 FM Network",
+            IsDistributionOverridden = true,
+            DistributionOverrideReason = "Network syndication test",
+            Transition = new VoiceTrackTransitionDto { PrevToVtOverlapMs = 1800, VtToNextOverlapMs = 1100 }
+        });
+        Assert.True(saveV2.Ok);
+        Assert.Equal(2, saveV2.Session!.ActiveVersionNumber);
+        Assert.Equal(VoiceTrackDistributionStatus.RequiresAttention, saveV2.Session.DistributionStatus);
+        Assert.Equal(2, saveV2.Session.Versions.Count);
+        Assert.Single(saveV2.Session.Versions, v => v.IsActive && v.VersionNumber == 2);
+        Assert.Single(saveV2.Session.Versions, v => !v.IsActive && v.VersionNumber == 1);
+    }
+
     public void Dispose()
     {
         _repo.Dispose();

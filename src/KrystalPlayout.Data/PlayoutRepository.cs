@@ -351,6 +351,56 @@ public sealed class PlayoutRepository : IDisposable
                     recovery_action_taken TEXT NOT NULL DEFAULT '',
                     notes TEXT NOT NULL DEFAULT ''
                 );
+
+                CREATE TABLE IF NOT EXISTS voice_track_sessions (
+                    id TEXT PRIMARY KEY,
+                    playlist_entry_id TEXT NOT NULL UNIQUE,
+                    playlist_name TEXT NOT NULL DEFAULT 'Today (On-Air)',
+                    station_name TEXT NOT NULL DEFAULT 'Krystal 99.5 FM',
+                    title TEXT NOT NULL DEFAULT 'Voice Track',
+                    previous_media_id TEXT NULL,
+                    following_media_id TEXT NULL,
+                    active_media_id TEXT NULL,
+                    active_file_path TEXT NULL,
+                    duration_ms INTEGER NOT NULL DEFAULT 0,
+                    active_version_number INTEGER NOT NULL DEFAULT 0,
+                    state INTEGER NOT NULL DEFAULT 1,
+                    destination_station TEXT NOT NULL DEFAULT 'Krystal 99.5 FM',
+                    is_distribution_overridden INTEGER NOT NULL DEFAULT 0,
+                    distribution_override_reason TEXT NOT NULL DEFAULT '',
+                    distribution_status INTEGER NOT NULL DEFAULT 0,
+                    distribution_message TEXT NOT NULL DEFAULT 'Pending',
+                    recorded_by TEXT NOT NULL DEFAULT 'STUDIO_OP',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS voice_track_versions (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL REFERENCES voice_track_sessions(id) ON DELETE CASCADE,
+                    version_number INTEGER NOT NULL,
+                    media_id TEXT NOT NULL,
+                    file_path TEXT NOT NULL,
+                    duration_ms INTEGER NOT NULL DEFAULT 0,
+                    recorded_by TEXT NOT NULL DEFAULT 'STUDIO_OP',
+                    recorded_at_utc TEXT NOT NULL,
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    notes TEXT NOT NULL DEFAULT ''
+                );
+
+                CREATE TABLE IF NOT EXISTS voice_track_transitions (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL UNIQUE REFERENCES voice_track_sessions(id) ON DELETE CASCADE,
+                    vt_start_offset_ms INTEGER NOT NULL DEFAULT 0,
+                    vt_end_offset_ms INTEGER NOT NULL DEFAULT 0,
+                    prev_to_vt_overlap_ms INTEGER NOT NULL DEFAULT 1200,
+                    vt_to_next_overlap_ms INTEGER NOT NULL DEFAULT 1200,
+                    vt_fade_in_ms INTEGER NOT NULL DEFAULT 100,
+                    vt_fade_out_ms INTEGER NOT NULL DEFAULT 300,
+                    prev_fade_out_ms INTEGER NOT NULL DEFAULT 1000,
+                    next_fade_in_ms INTEGER NOT NULL DEFAULT 200,
+                    updated_at TEXT NOT NULL
+                );
             ";
             await cmd.ExecuteNonQueryAsync(cancellationToken);
 
@@ -2743,6 +2793,405 @@ public sealed class PlayoutRepository : IDisposable
         }
 
         return await GetMediaExtendedByIdAsync(chosen.MemberMediaId, ct);
+    }
+
+    // ================= VOICE TRACKER PERSISTENCE =================
+
+    public async Task<VoiceTrackSessionDto?> GetVoiceTrackSessionByPlaylistEntryAsync(string playlistEntryId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(playlistEntryId)) return null;
+        await using var conn = OpenConnection();
+        VoiceTrackSessionDto? session = null;
+
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = @"
+                SELECT id, playlist_entry_id, playlist_name, station_name, title,
+                       previous_media_id, following_media_id, active_media_id, active_file_path,
+                       duration_ms, active_version_number, state, destination_station,
+                       is_distribution_overridden, distribution_override_reason,
+                       distribution_status, distribution_message, recorded_by, created_at, updated_at
+                FROM voice_track_sessions
+                WHERE playlist_entry_id = $peid
+                LIMIT 1;
+            ";
+            cmd.Parameters.AddWithValue("$peid", playlistEntryId);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            if (await r.ReadAsync(ct))
+            {
+                session = new VoiceTrackSessionDto
+                {
+                    Id = r.GetString(0),
+                    PlaylistEntryId = r.GetString(1),
+                    PlaylistName = r.GetString(2),
+                    StationName = r.GetString(3),
+                    Title = r.GetString(4),
+                    PreviousMediaId = r.IsDBNull(5) ? null : r.GetString(5),
+                    FollowingMediaId = r.IsDBNull(6) ? null : r.GetString(6),
+                    ActiveMediaId = r.IsDBNull(7) ? null : r.GetString(7),
+                    ActiveFilePath = r.IsDBNull(8) ? null : r.GetString(8),
+                    DurationMs = r.GetInt64(9),
+                    ActiveVersionNumber = r.GetInt32(10),
+                    State = (VoiceTrackSessionState)r.GetInt32(11),
+                    DestinationStation = r.GetString(12),
+                    IsDistributionOverridden = r.GetInt32(13) == 1,
+                    DistributionOverrideReason = r.GetString(14),
+                    DistributionStatus = (VoiceTrackDistributionStatus)r.GetInt32(15),
+                    DistributionMessage = r.GetString(16),
+                    RecordedBy = r.GetString(17),
+                    CreatedAtUtc = DateTime.TryParse(r.GetString(18), out var cdt) ? cdt : DateTime.UtcNow,
+                    UpdatedAtUtc = DateTime.TryParse(r.GetString(19), out var udt) ? udt : DateTime.UtcNow
+                };
+            }
+        }
+
+        if (session == null) return null;
+
+        var transition = new VoiceTrackTransitionDto { SessionId = session.Id };
+        await using (var tcmd = conn.CreateCommand())
+        {
+            tcmd.CommandText = @"
+                SELECT id, vt_start_offset_ms, vt_end_offset_ms, prev_to_vt_overlap_ms, vt_to_next_overlap_ms,
+                       vt_fade_in_ms, vt_fade_out_ms, prev_fade_out_ms, next_fade_in_ms, updated_at
+                FROM voice_track_transitions
+                WHERE session_id = $sid
+                LIMIT 1;
+            ";
+            tcmd.Parameters.AddWithValue("$sid", session.Id);
+            await using var tr = await tcmd.ExecuteReaderAsync(ct);
+            if (await tr.ReadAsync(ct))
+            {
+                transition = new VoiceTrackTransitionDto
+                {
+                    Id = tr.GetString(0),
+                    SessionId = session.Id,
+                    VtStartOffsetMs = tr.GetInt64(1),
+                    VtEndOffsetMs = tr.GetInt64(2),
+                    PrevToVtOverlapMs = tr.GetInt64(3),
+                    VtToNextOverlapMs = tr.GetInt64(4),
+                    VtFadeInMs = tr.GetInt32(5),
+                    VtFadeOutMs = tr.GetInt32(6),
+                    PrevFadeOutMs = tr.GetInt32(7),
+                    NextFadeInMs = tr.GetInt32(8),
+                    UpdatedAtUtc = DateTime.TryParse(tr.GetString(9), out var td) ? td : DateTime.UtcNow
+                };
+            }
+        }
+
+        var versions = await GetVoiceTrackVersionsAsync(session.Id, ct);
+        return session with { Transition = transition, Versions = versions };
+    }
+
+    public async Task<List<VoiceTrackVersionDto>> GetVoiceTrackVersionsAsync(string sessionId, CancellationToken ct = default)
+    {
+        await using var conn = OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            SELECT id, session_id, version_number, media_id, file_path, duration_ms, recorded_by, recorded_at_utc, is_active, notes
+            FROM voice_track_versions
+            WHERE session_id = $sid
+            ORDER BY version_number DESC;
+        ";
+        cmd.Parameters.AddWithValue("$sid", sessionId);
+        var list = new List<VoiceTrackVersionDto>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            list.Add(new VoiceTrackVersionDto
+            {
+                Id = r.GetString(0),
+                SessionId = r.GetString(1),
+                VersionNumber = r.GetInt32(2),
+                MediaId = r.GetString(3),
+                FilePath = r.GetString(4),
+                DurationMs = r.GetInt64(5),
+                RecordedBy = r.GetString(6),
+                RecordedAtUtc = DateTime.TryParse(r.GetString(7), out var rd) ? rd : DateTime.UtcNow,
+                IsActive = r.GetInt32(8) == 1,
+                Notes = r.GetString(9)
+            });
+        }
+        return list;
+    }
+
+    public async Task<SaveVoiceTrackResponseDto> SaveVoiceTrackSessionAsync(SaveVoiceTrackRequestDto req, CancellationToken ct = default)
+    {
+        if (req.Role is not (UserRole.Administrator or UserRole.StationManager or UserRole.PresenterDj or UserRole.TrafficOperator or UserRole.TechnicalOperator))
+        {
+            return new SaveVoiceTrackResponseDto { Ok = false, Message = "Permission denied: your role cannot save voice tracks." };
+        }
+
+        if (string.IsNullOrWhiteSpace(req.PlaylistEntryId))
+            return new SaveVoiceTrackResponseDto { Ok = false, Message = "No playlist voice-track entry selected." };
+
+        if (string.IsNullOrWhiteSpace(req.StagingFilePath) || !File.Exists(req.StagingFilePath))
+            return new SaveVoiceTrackResponseDto { Ok = false, Message = "Recorded voice-track audio file does not exist or has not been finalized." };
+
+        var fileInfo = new FileInfo(req.StagingFilePath);
+        if (fileInfo.Length <= 44 || req.DurationMs <= 0)
+            return new SaveVoiceTrackResponseDto { Ok = false, Message = "Recorded voice-track audio is empty (0 ms). Record valid audio before saving." };
+
+        var existing = await GetVoiceTrackSessionByPlaylistEntryAsync(req.PlaylistEntryId, ct);
+        string sessionId = existing?.Id ?? Guid.NewGuid().ToString("N");
+        int nextVersion = (existing?.ActiveVersionNumber ?? 0) + 1;
+
+        string vtRoot = Path.Combine(
+            Path.GetDirectoryName(DatabaseFilePath) ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "KrystalTechnologies", "KrystalPlayout"),
+            "VoiceTracks");
+        Directory.CreateDirectory(vtRoot);
+
+        string safeEntry = new string(req.PlaylistEntryId.Where(char.IsLetterOrDigit).Take(12).ToArray());
+        if (string.IsNullOrWhiteSpace(safeEntry)) safeEntry = "VT";
+        string ext = Path.GetExtension(req.StagingFilePath);
+        if (string.IsNullOrWhiteSpace(ext)) ext = ".wav";
+        string destPath = Path.Combine(vtRoot, $"VT_{safeEntry}_v{nextVersion}_{DateTime.UtcNow:yyyyMMdd_HHmmss}{ext}");
+
+        if (!string.Equals(Path.GetFullPath(req.StagingFilePath), Path.GetFullPath(destPath), StringComparison.OrdinalIgnoreCase))
+        {
+            File.Copy(req.StagingFilePath, destPath, overwrite: true);
+        }
+
+        var destInfo = new FileInfo(destPath);
+        string mediaId = Guid.NewGuid().ToString("N");
+        string mediaNumber = $"VT-{DateTime.UtcNow:HHmmss}{nextVersion}";
+        string title = string.IsNullOrWhiteSpace(req.Title) ? $"Voice Track v{nextVersion}" : req.Title.Trim();
+        string stationName = string.IsNullOrWhiteSpace(req.StationName) ? "Krystal 99.5 FM" : req.StationName.Trim();
+        string destStation = string.IsNullOrWhiteSpace(req.DestinationStation) ? stationName : req.DestinationStation.Trim();
+
+        bool isLocalOnly = !req.IsDistributionOverridden || string.Equals(destStation, stationName, StringComparison.OrdinalIgnoreCase);
+        var distStatus = isLocalOnly ? VoiceTrackDistributionStatus.Distributed : VoiceTrackDistributionStatus.RequiresAttention;
+        string distMsg = isLocalOnly
+            ? $"Distributed to local station '{stationName}' (ready for playout)"
+            : $"Local copy saved; remote replication to '{destStation}' requires network distribution server";
+
+        var savedMedia = new MediaItemDto
+        {
+            Id = mediaId,
+            MediaNumber = mediaNumber,
+            Title = title,
+            Artist = string.IsNullOrWhiteSpace(req.OperatedBy) ? "Presenter" : req.OperatedBy,
+            CategoryId = (int)MediaCategoryType.VoiceTracks,
+            CategoryName = "Voice Tracks",
+            CategoryCode = "VT",
+            CategoryColorHex = "#EC4899",
+            Description = $"Voice Track v{nextVersion} for playlist entry {req.PlaylistEntryId}",
+            FilePath = destPath,
+            OriginalFilename = Path.GetFileName(destPath),
+            FileSizeBytes = destInfo.Length,
+            Format = ext.TrimStart('.').ToUpperInvariant(),
+            DurationMs = req.DurationMs,
+            CueInMs = Math.Clamp(req.Transition?.VtStartOffsetMs ?? 0, 0, req.DurationMs),
+            CueOutMs = (req.Transition?.VtEndOffsetMs ?? 0) > 0 ? Math.Min(req.DurationMs, req.Transition!.VtEndOffsetMs) : req.DurationMs,
+            EomMs = Math.Max(0, req.DurationMs - (req.Transition?.VtFadeOutMs ?? 300)),
+            FadeInMs = req.Transition?.VtFadeInMs ?? 100,
+            FadeOutMs = req.Transition?.VtFadeOutMs ?? 300,
+            DistributionStatus = distMsg
+        };
+
+        await UpsertMediaItemAsync(savedMedia, ct);
+
+        string nowIso = DateTime.UtcNow.ToString("O");
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            await using var conn = OpenConnection();
+            await using var tx = conn.BeginTransaction();
+
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.Transaction = tx;
+                cmd.CommandText = @"
+                    INSERT INTO voice_track_sessions (
+                        id, playlist_entry_id, playlist_name, station_name, title,
+                        previous_media_id, following_media_id, active_media_id, active_file_path,
+                        duration_ms, active_version_number, state, destination_station,
+                        is_distribution_overridden, distribution_override_reason,
+                        distribution_status, distribution_message, recorded_by, created_at, updated_at
+                    ) VALUES (
+                        $id, $peid, $pname, $sname, $title,
+                        $prev, $next, $amid, $apath,
+                        $dur, $ver, $state, $dest,
+                        $ovr, $reason, $dstat, $dmsg, $by, $now, $now
+                    )
+                    ON CONFLICT(playlist_entry_id) DO UPDATE SET
+                        playlist_name = excluded.playlist_name,
+                        station_name = excluded.station_name,
+                        title = excluded.title,
+                        previous_media_id = excluded.previous_media_id,
+                        following_media_id = excluded.following_media_id,
+                        active_media_id = excluded.active_media_id,
+                        active_file_path = excluded.active_file_path,
+                        duration_ms = excluded.duration_ms,
+                        active_version_number = excluded.active_version_number,
+                        state = excluded.state,
+                        destination_station = excluded.destination_station,
+                        is_distribution_overridden = excluded.is_distribution_overridden,
+                        distribution_override_reason = excluded.distribution_override_reason,
+                        distribution_status = excluded.distribution_status,
+                        distribution_message = excluded.distribution_message,
+                        recorded_by = excluded.recorded_by,
+                        updated_at = excluded.updated_at;
+                ";
+                cmd.Parameters.AddWithValue("$id", sessionId);
+                cmd.Parameters.AddWithValue("$peid", req.PlaylistEntryId);
+                cmd.Parameters.AddWithValue("$pname", req.PlaylistName);
+                cmd.Parameters.AddWithValue("$sname", stationName);
+                cmd.Parameters.AddWithValue("$title", title);
+                cmd.Parameters.AddWithValue("$prev", (object?)req.PreviousMediaId ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$next", (object?)req.FollowingMediaId ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$amid", mediaId);
+                cmd.Parameters.AddWithValue("$apath", destPath);
+                cmd.Parameters.AddWithValue("$dur", req.DurationMs);
+                cmd.Parameters.AddWithValue("$ver", nextVersion);
+                cmd.Parameters.AddWithValue("$state", (int)VoiceTrackSessionState.Saved);
+                cmd.Parameters.AddWithValue("$dest", destStation);
+                cmd.Parameters.AddWithValue("$ovr", req.IsDistributionOverridden ? 1 : 0);
+                cmd.Parameters.AddWithValue("$reason", req.DistributionOverrideReason ?? string.Empty);
+                cmd.Parameters.AddWithValue("$dstat", (int)distStatus);
+                cmd.Parameters.AddWithValue("$dmsg", distMsg);
+                cmd.Parameters.AddWithValue("$by", req.OperatedBy);
+                cmd.Parameters.AddWithValue("$now", nowIso);
+                await cmd.ExecuteNonQueryAsync(ct);
+            }
+
+            await using (var deact = conn.CreateCommand())
+            {
+                deact.Transaction = tx;
+                deact.CommandText = "UPDATE voice_track_versions SET is_active = 0 WHERE session_id = $sid;";
+                deact.Parameters.AddWithValue("$sid", sessionId);
+                await deact.ExecuteNonQueryAsync(ct);
+            }
+
+            await using (var vcmd = conn.CreateCommand())
+            {
+                vcmd.Transaction = tx;
+                vcmd.CommandText = @"
+                    INSERT INTO voice_track_versions (id, session_id, version_number, media_id, file_path, duration_ms, recorded_by, recorded_at_utc, is_active, notes)
+                    VALUES ($id, $sid, $ver, $mid, $path, $dur, $by, $now, 1, $notes);
+                ";
+                vcmd.Parameters.AddWithValue("$id", Guid.NewGuid().ToString("N"));
+                vcmd.Parameters.AddWithValue("$sid", sessionId);
+                vcmd.Parameters.AddWithValue("$ver", nextVersion);
+                vcmd.Parameters.AddWithValue("$mid", mediaId);
+                vcmd.Parameters.AddWithValue("$path", destPath);
+                vcmd.Parameters.AddWithValue("$dur", req.DurationMs);
+                vcmd.Parameters.AddWithValue("$by", req.OperatedBy);
+                vcmd.Parameters.AddWithValue("$now", nowIso);
+                vcmd.Parameters.AddWithValue("$notes", req.Notes ?? string.Empty);
+                await vcmd.ExecuteNonQueryAsync(ct);
+            }
+
+            var tr = req.Transition ?? new VoiceTrackTransitionDto { SessionId = sessionId, VtEndOffsetMs = req.DurationMs };
+            await using (var tcmd = conn.CreateCommand())
+            {
+                tcmd.Transaction = tx;
+                tcmd.CommandText = @"
+                    INSERT INTO voice_track_transitions (
+                        id, session_id, vt_start_offset_ms, vt_end_offset_ms,
+                        prev_to_vt_overlap_ms, vt_to_next_overlap_ms,
+                        vt_fade_in_ms, vt_fade_out_ms, prev_fade_out_ms, next_fade_in_ms, updated_at
+                    ) VALUES (
+                        $id, $sid, $vs, $ve, $p2v, $v2n, $vfi, $vfo, $pfo, $nfi, $now
+                    )
+                    ON CONFLICT(session_id) DO UPDATE SET
+                        vt_start_offset_ms = excluded.vt_start_offset_ms,
+                        vt_end_offset_ms = excluded.vt_end_offset_ms,
+                        prev_to_vt_overlap_ms = excluded.prev_to_vt_overlap_ms,
+                        vt_to_next_overlap_ms = excluded.vt_to_next_overlap_ms,
+                        vt_fade_in_ms = excluded.vt_fade_in_ms,
+                        vt_fade_out_ms = excluded.vt_fade_out_ms,
+                        prev_fade_out_ms = excluded.prev_fade_out_ms,
+                        next_fade_in_ms = excluded.next_fade_in_ms,
+                        updated_at = excluded.updated_at;
+                ";
+                tcmd.Parameters.AddWithValue("$id", string.IsNullOrWhiteSpace(tr.Id) ? Guid.NewGuid().ToString("N") : tr.Id);
+                tcmd.Parameters.AddWithValue("$sid", sessionId);
+                tcmd.Parameters.AddWithValue("$vs", tr.VtStartOffsetMs);
+                tcmd.Parameters.AddWithValue("$ve", tr.VtEndOffsetMs > 0 ? tr.VtEndOffsetMs : req.DurationMs);
+                tcmd.Parameters.AddWithValue("$p2v", tr.PrevToVtOverlapMs);
+                tcmd.Parameters.AddWithValue("$v2n", tr.VtToNextOverlapMs);
+                tcmd.Parameters.AddWithValue("$vfi", tr.VtFadeInMs);
+                tcmd.Parameters.AddWithValue("$vfo", tr.VtFadeOutMs);
+                tcmd.Parameters.AddWithValue("$pfo", tr.PrevFadeOutMs);
+                tcmd.Parameters.AddWithValue("$nfi", tr.NextFadeInMs);
+                tcmd.Parameters.AddWithValue("$now", nowIso);
+                await tcmd.ExecuteNonQueryAsync(ct);
+            }
+
+            await tx.CommitAsync(ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+
+        await RecordActivityLogAsync(req.OperatedBy, req.Role.ToString(), "VOICE_TRACK_SAVE", $"Saved Voice Track '{title}' v{nextVersion} ({req.DurationMs} ms) for entry {req.PlaylistEntryId} — {distMsg}", "VoiceTracker", sessionId, ct);
+        if (req.IsDistributionOverridden)
+        {
+            await RecordActivityLogAsync(req.OperatedBy, req.Role.ToString(), "VOICE_TRACK_DISTRIBUTION_OVERRIDE", $"Distribution overridden to '{destStation}' (Reason: {req.DistributionOverrideReason})", "VoiceTracker", sessionId, ct);
+        }
+
+        var reloaded = await GetVoiceTrackSessionByPlaylistEntryAsync(req.PlaylistEntryId, ct);
+        return new SaveVoiceTrackResponseDto
+        {
+            Ok = true,
+            Message = "Successfully saved VT entry.",
+            Session = reloaded,
+            SavedMedia = savedMedia
+        };
+    }
+
+    public async Task<(bool Ok, string Message)> UpdateVoiceTrackDistributionAsync(
+        string sessionId,
+        string destinationStation,
+        bool isOverride,
+        string reason,
+        string operatedBy = "STUDIO_OP",
+        UserRole role = UserRole.Administrator,
+        CancellationToken ct = default)
+    {
+        if (role is not (UserRole.Administrator or UserRole.StationManager or UserRole.TrafficOperator or UserRole.TechnicalOperator))
+            return (false, "Permission denied: only authorized staff can override voice-track distribution.");
+
+        string dest = string.IsNullOrWhiteSpace(destinationStation) ? "Krystal 99.5 FM" : destinationStation.Trim();
+        var distStatus = isOverride ? VoiceTrackDistributionStatus.RequiresAttention : VoiceTrackDistributionStatus.Distributed;
+        string distMsg = isOverride
+            ? $"Distribution override set to '{dest}' (remote multi-station replication server not configured; local copy ready)"
+            : $"Distributed to default local station '{dest}'";
+
+        await _writeLock.WaitAsync(ct);
+        int rows;
+        try
+        {
+            await using var conn = OpenConnection();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = @"
+                UPDATE voice_track_sessions
+                SET destination_station = $dest,
+                    is_distribution_overridden = $ovr,
+                    distribution_override_reason = $reason,
+                    distribution_status = $stat,
+                    distribution_message = $msg,
+                    updated_at = $now
+                WHERE id = $sid;
+            ";
+            cmd.Parameters.AddWithValue("$dest", dest);
+            cmd.Parameters.AddWithValue("$ovr", isOverride ? 1 : 0);
+            cmd.Parameters.AddWithValue("$reason", reason ?? string.Empty);
+            cmd.Parameters.AddWithValue("$stat", (int)distStatus);
+            cmd.Parameters.AddWithValue("$msg", distMsg);
+            cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+            cmd.Parameters.AddWithValue("$sid", sessionId);
+            rows = await cmd.ExecuteNonQueryAsync(ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+
+        if (rows == 0) return (false, "Voice-track session not found.");
+        await RecordActivityLogAsync(operatedBy, role.ToString(), "VOICE_TRACK_DISTRIBUTION_UPDATE", $"Updated distribution for session {sessionId} to '{dest}' (Override={isOverride}; Reason='{reason}')", "VoiceTracker", sessionId, ct);
+        return (true, distMsg);
     }
 }
 

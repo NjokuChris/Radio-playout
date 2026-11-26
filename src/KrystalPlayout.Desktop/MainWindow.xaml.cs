@@ -156,6 +156,22 @@ public partial class MainWindow : Window
             await StudioAudioEditorWidget.LoadExistingAssetAsync(asset.Id);
         };
 
+        StudioVoiceTrackerWidget.AttachServiceClient(_client, StationIdentityText.Text);
+        StudioVoiceTrackerWidget.OnLiveQueueUpdated(_liveQueueCache);
+        StudioVoiceTrackerWidget.VoiceTrackSaved += session =>
+        {
+            _ = AdvancedPlaylistWidget.RefreshAsync();
+            _ = AdvancedLibraryWidget.RefreshAsync();
+            _ = RefreshStudioQuickSearchAsync();
+            FooterStatusText.Text = $"✔ Successfully saved VT entry '{session.Title}' (v{session.ActiveVersionNumber}).";
+        };
+        StudioVoiceTrackerWidget.StatusMessageChanged += msg => FooterStatusText.Text = msg;
+        AdvancedPlaylistWidget.EditVoiceTrackRequested += async vtItem =>
+        {
+            NavVoiceTrackerRadio.IsChecked = true;
+            await StudioVoiceTrackerWidget.LoadVoiceTrackEntryAsync(vtItem.Id, _liveQueueCache);
+        };
+
         // Support automated multi-resolution screenshot capture
         string[] args = Environment.GetCommandLineArgs();
         int idx = Array.FindIndex(args, a => string.Equals(a, "--capture-screenshots", StringComparison.OrdinalIgnoreCase));
@@ -164,6 +180,7 @@ public partial class MainWindow : Window
         int libWidgetIdx = Array.FindIndex(args, a => string.Equals(a, "--capture-library-widget", StringComparison.OrdinalIgnoreCase));
         int cwWidgetIdx = Array.FindIndex(args, a => string.Equals(a, "--capture-cartwall-widget", StringComparison.OrdinalIgnoreCase));
         int aeWidgetIdx = Array.FindIndex(args, a => string.Equals(a, "--capture-audio-editor", StringComparison.OrdinalIgnoreCase));
+        int vtWidgetIdx = Array.FindIndex(args, a => string.Equals(a, "--capture-voice-tracker", StringComparison.OrdinalIgnoreCase));
         if (idx >= 0 && idx + 1 < args.Length)
         {
             string outDir = args[idx + 1];
@@ -216,6 +233,28 @@ public partial class MainWindow : Window
             if (media.Count > 0) await StudioAudioEditorWidget.LoadExistingAssetAsync(media[0].Id);
             else await StudioAudioEditorWidget.StartNewAssetAsync(MediaAssetType.StandardAudio);
             await CaptureTargetResolutionScreenshotsAsync(args[aeWidgetIdx + 1], drivePlayback: false);
+            Application.Current.Shutdown();
+        }
+        else if (vtWidgetIdx >= 0 && vtWidgetIdx + 1 < args.Length)
+        {
+            NavVoiceTrackerRadio.IsChecked = true;
+            ViewRightStudioDock.Visibility = Visibility.Collapsed;
+            StudioVoiceTrackerWidget.Visibility = Visibility.Visible;
+            var q = await _client.GetQueueAsync();
+            var vt = q.FirstOrDefault(x => x.IsVoiceTrack);
+            if (vt == null && q.Count >= 2)
+            {
+                // Insert a temporary VT slot between track 1 and track 2 so the production view is populated
+                var media = await _client.GetMediaAsync();
+                if (media.Count > 0)
+                {
+                    await _client.InsertMediaAtPositionAsync(media[0].Id, 1, PlaybackSourceType.LiveAssistManual, isVoiceTrack: true, linkedPrevMediaId: q[0].MediaId, linkedNextMediaId: q[1].MediaId, addedBy: "VT_CAPTURE");
+                    q = await _client.GetQueueAsync();
+                    vt = q.FirstOrDefault(x => x.IsVoiceTrack);
+                }
+            }
+            if (vt != null) await StudioVoiceTrackerWidget.LoadVoiceTrackEntryAsync(vt.Id, q);
+            await CaptureTargetResolutionScreenshotsAsync(args[vtWidgetIdx + 1], drivePlayback: false);
             Application.Current.Shutdown();
         }
     }
@@ -1014,7 +1053,11 @@ public partial class MainWindow : Window
 
     private void OnQueueReceived(List<QueueItemDto> queue)
     {
-        Dispatcher.InvokeAsync(() => UpdateQueueGrid(queue));
+        Dispatcher.InvokeAsync(() =>
+        {
+            UpdateQueueGrid(queue);
+            StudioVoiceTrackerWidget?.OnLiveQueueUpdated(queue);
+        });
     }
 
     private void OnPlaybackLogged(PlaybackLogDto log)
@@ -1154,6 +1197,7 @@ public partial class MainWindow : Window
         {
             UpdatePrelistenUi(t.Prelisten);
         }
+        StudioVoiceTrackerWidget?.OnLiveTelemetryUpdated(t);
 
         if (t.ActiveAlerts.Count > 0)
         {
@@ -1187,6 +1231,8 @@ public partial class MainWindow : Window
         ViewSettings.Visibility = viewIdx == 7 ? Visibility.Visible : Visibility.Collapsed;
         if (StudioAudioEditorWidget != null)
             StudioAudioEditorWidget.Visibility = viewIdx == 9 ? Visibility.Visible : Visibility.Collapsed;
+        if (StudioVoiceTrackerWidget != null)
+            StudioVoiceTrackerWidget.Visibility = viewIdx == 10 ? Visibility.Visible : Visibility.Collapsed;
 
         if (viewIdx == 9 && _client != null)
         {

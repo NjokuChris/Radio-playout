@@ -177,6 +177,9 @@ public sealed record QueueItemDto
     public bool IsMissing { get; init; }
     public bool IsCurrentPlaying { get; init; }
     public bool IsVoiceTrack { get; init; }
+    public bool HasSavedVoiceTrack { get; init; }
+    public string? VoiceTrackSessionId { get; init; }
+    public string? VoiceTrackDistributionStatus { get; init; }
     public string? LinkedPrevMediaId { get; init; }
     public string? LinkedNextMediaId { get; init; }
     public bool HasAcceptedSegueEdit { get; init; }
@@ -479,5 +482,89 @@ public sealed record ActivityLogDto
     public string Title { get; init; } = string.Empty;
     public string Username { get; init; } = "SYSTEM";
     public string EntityType { get; init; } = string.Empty;
+}
+
+public sealed record VoiceTrackTransitionDto
+{
+    public string Id { get; init; } = Guid.NewGuid().ToString("N");
+    public string SessionId { get; init; } = string.Empty;
+    public long VtStartOffsetMs { get; init; }
+    public long VtEndOffsetMs { get; init; }
+    public long PrevToVtOverlapMs { get; init; } = 1200;
+    public long VtToNextOverlapMs { get; init; } = 1200;
+    public int VtFadeInMs { get; init; } = 100;
+    public int VtFadeOutMs { get; init; } = 300;
+    public int PrevFadeOutMs { get; init; } = 1000;
+    public int NextFadeInMs { get; init; } = 200;
+    public DateTime UpdatedAtUtc { get; init; } = DateTime.UtcNow;
+}
+
+public sealed record VoiceTrackVersionDto
+{
+    public string Id { get; init; } = Guid.NewGuid().ToString("N");
+    public string SessionId { get; init; } = string.Empty;
+    public int VersionNumber { get; init; } = 1;
+    public string MediaId { get; init; } = string.Empty;
+    public string FilePath { get; init; } = string.Empty;
+    public long DurationMs { get; init; }
+    public string RecordedBy { get; init; } = "STUDIO_OP";
+    public DateTime RecordedAtUtc { get; init; } = DateTime.UtcNow;
+    public bool IsActive { get; init; } = true;
+    public string Notes { get; init; } = string.Empty;
+    public string FormattedDuration => TimeSpan.FromMilliseconds(Math.Max(0, DurationMs)).ToString(@"mm\:ss\.f");
+    public string LocalRecordedTime => RecordedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+}
+
+public sealed record VoiceTrackSessionDto
+{
+    public string Id { get; init; } = Guid.NewGuid().ToString("N");
+    public string PlaylistEntryId { get; init; } = string.Empty;
+    public string PlaylistName { get; init; } = "Today (On-Air)";
+    public string StationName { get; init; } = "Krystal 99.5 FM";
+    public string Title { get; init; } = "Voice Track";
+    public string? PreviousMediaId { get; init; }
+    public string? FollowingMediaId { get; init; }
+    public string? ActiveMediaId { get; init; }
+    public string? ActiveFilePath { get; init; }
+    public long DurationMs { get; init; }
+    public int ActiveVersionNumber { get; init; }
+    public VoiceTrackSessionState State { get; init; } = VoiceTrackSessionState.Empty;
+    public string DestinationStation { get; init; } = "Krystal 99.5 FM";
+    public bool IsDistributionOverridden { get; init; }
+    public string DistributionOverrideReason { get; init; } = string.Empty;
+    public VoiceTrackDistributionStatus DistributionStatus { get; init; } = VoiceTrackDistributionStatus.Pending;
+    public string DistributionMessage { get; init; } = "Not yet saved";
+    public string RecordedBy { get; init; } = "STUDIO_OP";
+    public DateTime CreatedAtUtc { get; init; } = DateTime.UtcNow;
+    public DateTime UpdatedAtUtc { get; init; } = DateTime.UtcNow;
+    public VoiceTrackTransitionDto Transition { get; init; } = new();
+    public List<VoiceTrackVersionDto> Versions { get; init; } = new();
+}
+
+public sealed record SaveVoiceTrackRequestDto
+{
+    public string PlaylistEntryId { get; init; } = string.Empty;
+    public string PlaylistName { get; init; } = "Today (On-Air)";
+    public string StationName { get; init; } = "Krystal 99.5 FM";
+    public string Title { get; init; } = "Voice Track";
+    public string StagingFilePath { get; init; } = string.Empty;
+    public long DurationMs { get; init; }
+    public string? PreviousMediaId { get; init; }
+    public string? FollowingMediaId { get; init; }
+    public string DestinationStation { get; init; } = "Krystal 99.5 FM";
+    public bool IsDistributionOverridden { get; init; }
+    public string DistributionOverrideReason { get; init; } = string.Empty;
+    public VoiceTrackTransitionDto? Transition { get; init; }
+    public string OperatedBy { get; init; } = "STUDIO_OP";
+    public UserRole Role { get; init; } = UserRole.Administrator;
+    public string Notes { get; init; } = string.Empty;
+}
+
+public sealed record SaveVoiceTrackResponseDto
+{
+    public bool Ok { get; init; }
+    public string Message { get; init; } = string.Empty;
+    public VoiceTrackSessionDto? Session { get; init; }
+    public MediaItemDto? SavedMedia { get; init; }
 }
 

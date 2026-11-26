@@ -328,6 +328,69 @@ public sealed class PlayoutAndRtmsIntegrationTests : IDisposable
         Assert.True(cue.EomMs > cue.CueInMs);
     }
 
+    [Fact]
+    public async Task VoiceTrackerSave_UpdatesQueuedVoiceTrackToSavedWithoutInterruptingOnAir()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string wavOnAir = Path.Combine(_tempDir, "vt_onair.wav");
+        string wavNext = Path.Combine(_tempDir, "vt_next.wav");
+        string wavVtPlaceholder = Path.Combine(_tempDir, "vt_placeholder.wav");
+        string wavVtTake = Path.Combine(_tempDir, "vt_recorded_take.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavOnAir, 5000, 440.0);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavNext, 3000, 523.25);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavVtPlaceholder, 1000, 330.0);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavVtTake, 2500, 392.0);
+
+        var mOnAir = new MediaItemDto { Id = "VT-M1", MediaNumber = "MUS-501", Title = "On-Air Song", FilePath = wavOnAir, DurationMs = 5000 };
+        var mNext = new MediaItemDto { Id = "VT-M2", MediaNumber = "MUS-502", Title = "Following Song", FilePath = wavNext, DurationMs = 3000 };
+        var mPlaceholder = new MediaItemDto { Id = "VT-PH", MediaNumber = "VT-000", Title = "Unrecorded VT", FilePath = wavVtPlaceholder, DurationMs = 1000 };
+        await _repo.UpsertMediaItemAsync(mOnAir);
+        await _repo.UpsertMediaItemAsync(mNext);
+        await _repo.UpsertMediaItemAsync(mPlaceholder);
+
+        await using var engine = new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0, DefaultCrossfadeMs = 0 };
+        await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+        using var orchestrator = new PlayoutOrchestrator(engine, _repo, new BroadcastScheduleEvaluator(_repo));
+        await orchestrator.InitializeAsync();
+
+        await orchestrator.EnqueueMediaAsync(mOnAir);
+        await orchestrator.EnsureAutomatedPlaybackRunningAsync();
+        Assert.Equal("VT-M1", engine.CurrentItem?.MediaId);
+
+        await orchestrator.EnqueueMediaAsync(mNext);
+        await orchestrator.InsertMediaAtPositionAsync(mPlaceholder, 0, PlaybackSourceType.LiveAssistManual, isVoiceTrack: true, linkedPrevMediaId: "VT-M1", linkedNextMediaId: "VT-M2");
+
+        var queueBefore = await orchestrator.GetQueueSnapshotAsync();
+        var vtEntry = queueBefore.First(q => q.IsVoiceTrack);
+        Assert.False(vtEntry.HasSavedVoiceTrack);
+
+        var saveRes = await _repo.SaveVoiceTrackSessionAsync(new SaveVoiceTrackRequestDto
+        {
+            PlaylistEntryId = vtEntry.Id,
+            Title = "Live Morning VT",
+            StagingFilePath = wavVtTake,
+            DurationMs = 2500,
+            PreviousMediaId = "VT-M1",
+            FollowingMediaId = "VT-M2"
+        });
+        Assert.True(saveRes.Ok);
+
+        var (updOk, _) = await orchestrator.UpdateQueueItemVoiceTrackMediaAsync(vtEntry.Id, saveRes.SavedMedia!, saveRes.Session!);
+        Assert.True(updOk);
+
+        // On-Air playback was NEVER interrupted!
+        Assert.Equal("VT-M1", engine.CurrentItem?.MediaId);
+        Assert.Equal(PlaybackStatus.Playing, engine.Status);
+
+        // Queue VT entry now marked HasSavedVoiceTrack = true and remains Queued (NOT played!)
+        var queueAfter = await orchestrator.GetQueueSnapshotAsync();
+        var updatedVt = queueAfter.First(q => q.Id == vtEntry.Id);
+        Assert.True(updatedVt.HasSavedVoiceTrack);
+        Assert.Equal(PlaybackRecordStatus.Queued, updatedVt.Status);
+        Assert.Equal(2500, updatedVt.DurationMs);
+        Assert.Equal("Live Morning VT", updatedVt.Title);
+    }
+
     public void Dispose()
     {
         _repo.Dispose();

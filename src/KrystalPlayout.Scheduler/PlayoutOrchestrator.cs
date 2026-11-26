@@ -607,6 +607,57 @@ public sealed class PlayoutOrchestrator : IDisposable
         }
     }
 
+    public async Task<(bool Ok, string Message)> UpdateQueueItemVoiceTrackMediaAsync(
+        string queueItemId,
+        MediaItemDto savedMedia,
+        VoiceTrackSessionDto session,
+        CancellationToken ct = default)
+    {
+        bool updated = false;
+        await _queueLock.WaitAsync(ct);
+        try
+        {
+            int idx = _queue.FindIndex(q => q.Id == queueItemId);
+            if (idx >= 0)
+            {
+                var existing = _queue[idx];
+                _queue[idx] = existing with
+                {
+                    MediaId = savedMedia.Id,
+                    MediaNumber = savedMedia.MediaNumber,
+                    Title = savedMedia.Title,
+                    Artist = savedMedia.Artist,
+                    CategoryName = "Voice Tracks",
+                    FilePath = savedMedia.FilePath,
+                    DurationMs = savedMedia.DurationMs,
+                    CustomStartMs = savedMedia.CueInMs,
+                    CustomEndMs = savedMedia.CueOutMs,
+                    CrossfadeMs = (int)Math.Clamp(session.Transition?.VtToNextOverlapMs ?? 1200, 0, 10000),
+                    IsVoiceTrack = true,
+                    HasSavedVoiceTrack = true,
+                    VoiceTrackSessionId = session.Id,
+                    VoiceTrackDistributionStatus = session.DistributionStatus.ToString(),
+                    IsMissing = false
+                };
+                await _repository.SaveQueueAsync(_queue, ct);
+                updated = true;
+            }
+        }
+        finally
+        {
+            _queueLock.Release();
+        }
+
+        if (updated)
+        {
+            QueueUpdated?.Invoke(this, _queue.ToList());
+            BroadcastTelemetry();
+            return (true, "Playlist voice-track entry updated.");
+        }
+
+        return (false, "Voice-track entry is no longer in the live queue (saved to Library and Voice Tracker history).");
+    }
+
     public async Task EnsureAutomatedPlaybackRunningAsync(CancellationToken ct = default)
     {
         if (OperatingMode != OperatingMode.Automated) return;
