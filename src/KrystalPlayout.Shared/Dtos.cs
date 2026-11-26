@@ -16,6 +16,13 @@ public sealed record MediaItemDto
     public string Keywords { get; init; } = string.Empty;
     public int? Year { get; init; }
     public DateTime? StopDateUtc { get; init; }
+    public DateTime? StartDateUtc { get; init; }
+    public long EomMs { get; init; }
+    public MediaAssetType AssetType { get; init; } = MediaAssetType.StandardAudio;
+    public string HourlyRestrictionsJson { get; init; } = string.Empty;
+    public string StationAssociationsJson { get; init; } = string.Empty;
+    public string DistributionStatus { get; init; } = "Local Station Ready";
+    public string CustomFieldsJson { get; init; } = string.Empty;
     public int FadeInMs { get; init; }
     public int FadeOutMs { get; init; } = 1500;
     public string FilePath { get; init; } = string.Empty;
@@ -82,6 +89,64 @@ public sealed record MediaWaveformDto
     public int FadeOutMs { get; init; }
     public double[] Peaks { get; init; } = Array.Empty<double>();
     public string? ErrorMessage { get; init; }
+}
+
+public sealed record RotatorMemberDto
+{
+    public string Id { get; init; } = Guid.NewGuid().ToString("N");
+    public string RotatorMediaId { get; init; } = string.Empty;
+    public string MemberMediaId { get; init; } = string.Empty;
+    public string MemberTitle { get; init; } = string.Empty;
+    public string MemberArtist { get; init; } = string.Empty;
+    public string MemberMediaNumber { get; init; } = string.Empty;
+    public long MemberDurationMs { get; init; }
+    public bool MemberIsMissing { get; init; }
+    public int SortOrder { get; init; }
+    public bool IsEnabled { get; init; } = true;
+    public DateTime? LastPlayedUtc { get; init; }
+    public string FormattedDuration => TimeSpan.FromMilliseconds(Math.Max(0, MemberDurationMs)).ToString(@"mm\:ss");
+}
+
+public sealed record AudioInputDeviceDto
+{
+    public int DeviceIndex { get; init; }
+    public string Name { get; init; } = string.Empty;
+    public int Channels { get; init; } = 2;
+}
+
+public sealed record RecorderStatusDto
+{
+    public bool IsArmed { get; init; }
+    public bool IsRecording { get; init; }
+    public bool ChaseEnabled { get; init; }
+    public double ArmedThresholdDb { get; init; } = -30.0;
+    public long RecordedDurationMs { get; init; }
+    public double LeftPeakDb { get; init; } = -96.0;
+    public double RightPeakDb { get; init; } = -96.0;
+    public bool IsClipping { get; init; }
+    public string StagingFilePath { get; init; } = string.Empty;
+    public string InputDeviceName { get; init; } = string.Empty;
+    public string? ErrorMessage { get; init; }
+}
+
+public sealed record NormalizeAudioResultDto
+{
+    public bool Ok { get; init; }
+    public string Message { get; init; } = string.Empty;
+    public string ProcessedFilePath { get; init; } = string.Empty;
+    public double OriginalPeakDb { get; init; } = -96.0;
+    public double NormalizedPeakDb { get; init; } = -96.0;
+    public double AppliedGainDb { get; init; }
+    public long DurationMs { get; init; }
+}
+
+public sealed record AutoCueResultDto
+{
+    public bool Ok { get; init; }
+    public string Message { get; init; } = string.Empty;
+    public long CueInMs { get; init; }
+    public long EomMs { get; init; }
+    public long DurationMs { get; init; }
 }
 
 public sealed record QueueItemDto

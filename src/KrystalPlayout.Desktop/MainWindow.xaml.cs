@@ -136,14 +136,34 @@ public partial class MainWindow : Window
         StudioCartwallWidget.WorkflowRequested += ExecuteCartwallWorkflowAsync;
         await StudioCartwallWidget.RefreshAsync();
 
-        // Support automated multi-resolution screenshot capture when launched with --capture-screenshots <outputDir>
-        // (drives demo playback), --capture-layout <outputDir>, --capture-playlist-widget, --capture-library-widget, or --capture-cartwall-widget.
+        StudioAudioEditorWidget.AttachServiceClient(_client, StationIdentityText.Text);
+        await StudioAudioEditorWidget.RefreshEnvironmentAsync();
+        StudioAudioEditorWidget.AssetSaved += saved =>
+        {
+            _ = AdvancedLibraryWidget.RefreshAsync();
+            _ = RefreshStudioQuickSearchAsync();
+            FooterStatusText.Text = $"✔ Saved '{saved.Title}' ({saved.MediaNumber}) to Media Library.";
+        };
+        StudioAudioEditorWidget.WaveformEditorRequested += asset => AdvancedLibraryWidget.OpenWaveformEditorForAsset(asset);
+        AdvancedLibraryWidget.OpenNewInAudioEditorRequested += async assetType =>
+        {
+            NavAudioEditorRadio.IsChecked = true;
+            await StudioAudioEditorWidget.StartNewAssetAsync(assetType);
+        };
+        AdvancedLibraryWidget.OpenFullEditInAudioEditorRequested += async asset =>
+        {
+            NavAudioEditorRadio.IsChecked = true;
+            await StudioAudioEditorWidget.LoadExistingAssetAsync(asset.Id);
+        };
+
+        // Support automated multi-resolution screenshot capture
         string[] args = Environment.GetCommandLineArgs();
         int idx = Array.FindIndex(args, a => string.Equals(a, "--capture-screenshots", StringComparison.OrdinalIgnoreCase));
         int layoutIdx = Array.FindIndex(args, a => string.Equals(a, "--capture-layout", StringComparison.OrdinalIgnoreCase));
         int plWidgetIdx = Array.FindIndex(args, a => string.Equals(a, "--capture-playlist-widget", StringComparison.OrdinalIgnoreCase));
         int libWidgetIdx = Array.FindIndex(args, a => string.Equals(a, "--capture-library-widget", StringComparison.OrdinalIgnoreCase));
         int cwWidgetIdx = Array.FindIndex(args, a => string.Equals(a, "--capture-cartwall-widget", StringComparison.OrdinalIgnoreCase));
+        int aeWidgetIdx = Array.FindIndex(args, a => string.Equals(a, "--capture-audio-editor", StringComparison.OrdinalIgnoreCase));
         if (idx >= 0 && idx + 1 < args.Length)
         {
             string outDir = args[idx + 1];
@@ -186,6 +206,16 @@ public partial class MainWindow : Window
             RightTabSearchBtn.Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184));
             await StudioCartwallWidget.RefreshAsync();
             await CaptureTargetResolutionScreenshotsAsync(args[cwWidgetIdx + 1], drivePlayback: false);
+            Application.Current.Shutdown();
+        }
+        else if (aeWidgetIdx >= 0 && aeWidgetIdx + 1 < args.Length)
+        {
+            ViewRightStudioDock.Visibility = Visibility.Collapsed;
+            StudioAudioEditorWidget.Visibility = Visibility.Visible;
+            var media = await _client.GetMediaAsync();
+            if (media.Count > 0) await StudioAudioEditorWidget.LoadExistingAssetAsync(media[0].Id);
+            else await StudioAudioEditorWidget.StartNewAssetAsync(MediaAssetType.StandardAudio);
+            await CaptureTargetResolutionScreenshotsAsync(args[aeWidgetIdx + 1], drivePlayback: false);
             Application.Current.Shutdown();
         }
     }
@@ -1021,6 +1051,7 @@ public partial class MainWindow : Window
         _liveInputActive = t.IsLiveInputActive;
         AdvancedPlaylistWidget?.OnLiveTelemetryUpdated(t);
         StudioCartwallWidget?.OnLiveTelemetryUpdated(t);
+        StudioAudioEditorWidget?.OnLiveTelemetryUpdated(t);
 
         // 1. REAL ON-AIR STATE INDICATOR (Strictly reflects actual audio transmission, never merely app-open state!)
         bool isActivelyOnAir = t.Status is PlaybackStatus.Playing or PlaybackStatus.Crossfading || t.IsLiveInputActive;
@@ -1154,6 +1185,13 @@ public partial class MainWindow : Window
         ViewPlaybackLogs.Visibility = viewIdx == 5 ? Visibility.Visible : Visibility.Collapsed;
         ViewAudioDiagnostics.Visibility = viewIdx == 6 ? Visibility.Visible : Visibility.Collapsed;
         ViewSettings.Visibility = viewIdx == 7 ? Visibility.Visible : Visibility.Collapsed;
+        if (StudioAudioEditorWidget != null)
+            StudioAudioEditorWidget.Visibility = viewIdx == 9 ? Visibility.Visible : Visibility.Collapsed;
+
+        if (viewIdx == 9 && _client != null)
+        {
+            _ = StudioAudioEditorWidget?.RefreshEnvironmentAsync();
+        }
 
         if (viewIdx == 0)
         {

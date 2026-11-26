@@ -68,3 +68,5 @@ C:\projects\radio_playout\artifacts\StudioApp14\KrystalPlayout.Desktop.deps.json
 C:\projects\radio_playout\artifacts\StudioApp14\KrystalPlayout.Desktop.runtimeconfig.json
 C:\projects\radio_playout\artifacts\StudioApp14\KrystalPlayout.Desktop.dll
 C:\projects\radio_playout\artifacts\StudioApp14\KrystalPlayout.Desktop.pdb
+C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Release\net8.0-windows\Controls\BroadcastAudioEditorWidget.baml
+C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Release\net8.0-windows\Controls\BroadcastAudioEditorWidget.g.cs

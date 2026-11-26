@@ -308,6 +308,26 @@ public sealed class PlayoutAndRtmsIntegrationTests : IDisposable
         Assert.False(lockedCopyOk);
     }
 
+    [Fact]
+    public void AudioProductionService_NormalizesRealAudioAndDetectsCueInAndEom()
+    {
+        string wavPath = Path.Combine(_tempDir, "prod_test.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavPath, 2000, 440.0, amplitude: 0.25f);
+
+        using var prod = new AudioProductionService(Path.Combine(_tempDir, "Staging"));
+
+        var norm = prod.NormalizeAudioFile(wavPath, targetPeakDb: -1.0);
+        Assert.True(norm.Ok);
+        Assert.True(File.Exists(norm.ProcessedFilePath));
+        Assert.True(norm.AppliedGainDb > 5.0); // 0.25 amplitude (~-12 dBFS) boosted toward -1 dBFS
+        Assert.NotEqual(wavPath, norm.ProcessedFilePath); // Original file preserved!
+
+        var cue = prod.DetectCueInAndEom(norm.ProcessedFilePath, thresholdDb: -45.0);
+        Assert.True(cue.Ok);
+        Assert.True(cue.CueInMs >= 0);
+        Assert.True(cue.EomMs > cue.CueInMs);
+    }
+
     public void Dispose()
     {
         _repo.Dispose();

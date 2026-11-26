@@ -108,6 +108,13 @@ public enum CartwallActionType
     ExecuteWorkflow = 2
 }
 
+public enum MediaAssetType
+{
+    StandardAudio = 0,
+    MultiStation = 1,
+    Rotator = 2
+}
+
 public enum ScheduleFrequencyType
 {
     OneTime = 0,

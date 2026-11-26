@@ -41,6 +41,7 @@ public static class Program
         string? customDbPath = builder.Configuration["KrystalPlayout:DatabasePath"];
         builder.Services.AddSingleton(_ => new PlayoutRepository(customDbPath));
         builder.Services.AddSingleton<IAudioEngine, NaudioBroadcastEngine>();
+        builder.Services.AddSingleton<IAudioProductionService, AudioProductionService>();
         builder.Services.AddSingleton<BroadcastScheduleEvaluator>();
         builder.Services.AddSingleton<PlayoutOrchestrator>();
         builder.Services.AddHttpClient<RtmsIntegrationAdapter>(client =>

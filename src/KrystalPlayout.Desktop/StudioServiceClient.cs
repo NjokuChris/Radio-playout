@@ -212,6 +212,61 @@ public sealed class StudioServiceClient : IAsyncDisposable
         return (res.IsSuccessStatusCode && (body?.Ok ?? true), body?.Message ?? res.ReasonPhrase ?? "Done");
     }
 
+    public async Task<MediaItemDto?> GetMediaExtendedByIdAsync(string mediaId) =>
+        await _http.GetFromJsonAsync<MediaItemDto>($"/api/v1/media/{Uri.EscapeDataString(mediaId)}/extended");
+
+    public async Task<List<AudioInputDeviceDto>> GetAudioInputDevicesAsync() =>
+        await _http.GetFromJsonAsync<List<AudioInputDeviceDto>>("/api/v1/audio-editor/inputs") ?? new();
+
+    public async Task<RecorderStatusDto> GetRecorderStatusAsync() =>
+        await _http.GetFromJsonAsync<RecorderStatusDto>("/api/v1/audio-editor/record/status") ?? new RecorderStatusDto();
+
+    public async Task<RecorderStatusDto> StartRecordingAsync(int deviceIndex, bool armedOnly, double armedThresholdDb = -30.0, bool chaseEnabled = false)
+    {
+        var res = await _http.PostAsJsonAsync("/api/v1/audio-editor/record/start", new { DeviceIndex = deviceIndex, ArmedOnly = armedOnly, ArmedThresholdDb = armedThresholdDb, ChaseEnabled = chaseEnabled });
+        return await res.Content.ReadFromJsonAsync<RecorderStatusDto>() ?? new RecorderStatusDto { ErrorMessage = "Failed to start capture." };
+    }
+
+    public async Task<RecorderStatusDto> StopRecordingAsync()
+    {
+        var res = await _http.PostAsync("/api/v1/audio-editor/record/stop", null);
+        return await res.Content.ReadFromJsonAsync<RecorderStatusDto>() ?? new RecorderStatusDto();
+    }
+
+    public async Task<RecorderStatusDto> SetRecorderChaseAsync(bool enabled)
+    {
+        var res = await _http.PostAsync($"/api/v1/audio-editor/record/chase?enabled={enabled.ToString().ToLowerInvariant()}", null);
+        return await res.Content.ReadFromJsonAsync<RecorderStatusDto>() ?? new RecorderStatusDto();
+    }
+
+    public async Task<NormalizeAudioResultDto> NormalizeAudioAsync(string sourceFilePath, double targetPeakDb = -1.0)
+    {
+        var res = await _http.PostAsJsonAsync("/api/v1/audio-editor/normalize", new { SourceFilePath = sourceFilePath, TargetPeakDb = targetPeakDb });
+        return await res.Content.ReadFromJsonAsync<NormalizeAudioResultDto>() ?? new NormalizeAudioResultDto { Ok = false, Message = "Normalization request failed." };
+    }
+
+    public async Task<AutoCueResultDto> DetectAutoCueAsync(string filePath, double thresholdDb = -45.0)
+    {
+        var res = await _http.PostAsJsonAsync("/api/v1/audio-editor/auto-cue", new { FilePath = filePath, ThresholdDb = thresholdDb });
+        return await res.Content.ReadFromJsonAsync<AutoCueResultDto>() ?? new AutoCueResultDto { Ok = false, Message = "Auto-cue analysis failed." };
+    }
+
+    public async Task<List<RotatorMemberDto>> GetRotatorMembersAsync(string rotatorId) =>
+        await _http.GetFromJsonAsync<List<RotatorMemberDto>>($"/api/v1/audio-editor/rotators/{Uri.EscapeDataString(rotatorId)}/members") ?? new();
+
+    public async Task<List<RotatorMemberDto>> SaveRotatorMembersAsync(string rotatorId, List<RotatorMemberDto> members)
+    {
+        var res = await _http.PutAsJsonAsync($"/api/v1/audio-editor/rotators/{Uri.EscapeDataString(rotatorId)}/members", members);
+        res.EnsureSuccessStatusCode();
+        return await res.Content.ReadFromJsonAsync<List<RotatorMemberDto>>() ?? new();
+    }
+
+    public async Task<MediaItemDto?> ResolveNextRotatorMemberAsync(string rotatorId)
+    {
+        var res = await _http.PostAsync($"/api/v1/audio-editor/rotators/{Uri.EscapeDataString(rotatorId)}/resolve", null);
+        return res.IsSuccessStatusCode ? await res.Content.ReadFromJsonAsync<MediaItemDto>() : null;
+    }
+
     public async Task<List<PlaylistDto>> GetPlaylistsAsync() =>
         await _http.GetFromJsonAsync<List<PlaylistDto>>("/api/v1/playlists") ?? new();
 

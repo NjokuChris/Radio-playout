@@ -77,6 +77,18 @@ public partial class BroadcastLibraryWidget : UserControl
     /// </summary>
     public event Action? LibraryMutated;
 
+    /// <summary>
+    /// Fires when the operator clicks NEW or FULL EDIT to open the full Audio Editor Widget.
+    /// </summary>
+    public event Func<MediaAssetType, Task>? OpenNewInAudioEditorRequested;
+    public event Func<MediaItemDto, Task>? OpenFullEditInAudioEditorRequested;
+
+    public void OpenWaveformEditorForAsset(MediaItemDto asset)
+    {
+        SetSelectedAsset(asset);
+        QuickEditBtn_Click(this, new RoutedEventArgs());
+    }
+
     public MediaItemDto? SelectedAsset => _selectedAsset;
 
     public BroadcastLibraryWidget()
@@ -313,7 +325,15 @@ public partial class BroadcastLibraryWidget : UserControl
     }
 
     // ================= BOTTOM ACTION 1: NEW =================
-    private async void NewAssetBtn_Click(object sender, RoutedEventArgs e) => await OpenAudioAssetEditorAsync(null);
+    private async void NewAssetBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (OpenNewInAudioEditorRequested != null)
+        {
+            await OpenNewInAudioEditorRequested.Invoke(MediaAssetType.StandardAudio);
+            return;
+        }
+        await OpenAudioAssetEditorAsync(null);
+    }
 
     // ================= BOTTOM ACTION 2: INFO (SLIDE-UP PANEL) =================
     private void InfoAssetBtn_Click(object sender, RoutedEventArgs e)
@@ -355,6 +375,11 @@ public partial class BroadcastLibraryWidget : UserControl
     private async void FullEditBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_selectedAsset == null) return;
+        if (OpenFullEditInAudioEditorRequested != null)
+        {
+            await OpenFullEditInAudioEditorRequested.Invoke(_selectedAsset);
+            return;
+        }
         await OpenAudioAssetEditorAsync(_selectedAsset);
     }
 

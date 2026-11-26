@@ -303,6 +303,59 @@ public sealed class PlayoutRepositoryTests : IDisposable
         Assert.NotNull(await _repo.GetMediaByIdAsync("MED-JNG-1"));
     }
 
+    [Fact]
+    public async Task AudioEditorRotatorAndExtendedMetadata_PersistAndResolveFairlySkippingMissing()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string wavA = Path.Combine(_tempDir, "rotA.wav");
+        string wavB = Path.Combine(_tempDir, "rotB.wav");
+        await File.WriteAllBytesAsync(wavA, new byte[] { 1, 2, 3, 4 });
+        await File.WriteAllBytesAsync(wavB, new byte[] { 1, 2, 3, 4 });
+
+        var mA = new MediaItemDto { Id = "RM-A", MediaNumber = "SWP-101", Title = "Sweeper A", FilePath = wavA, DurationMs = 3000 };
+        var mB = new MediaItemDto { Id = "RM-B", MediaNumber = "SWP-102", Title = "Sweeper B", FilePath = wavB, DurationMs = 3500 };
+        var mMissing = new MediaItemDto { Id = "RM-MISS", MediaNumber = "SWP-103", Title = "Missing Sweeper", FilePath = Path.Combine(_tempDir, "missing.wav"), DurationMs = 2000, IsMissing = true };
+        var rotator = new MediaItemDto
+        {
+            Id = "ROT-1", MediaNumber = "ROT-9001", Title = "Top of Hour Sweeper Rotator",
+            AssetType = MediaAssetType.Rotator, FilePath = "rotator://ROT-1", Format = "ROTATOR",
+            IntroMs = 1500, EomMs = 2800, HourlyRestrictionsJson = "Mon-Fri 06:00-18:00",
+            StationAssociationsJson = "KRYSTAL 99.5 FM", DistributionStatus = "Local Station Ready"
+        };
+
+        await _repo.UpsertMediaItemAsync(mA);
+        await _repo.UpsertMediaItemAsync(mB);
+        await _repo.UpsertMediaItemAsync(mMissing);
+        await _repo.UpsertMediaItemAsync(rotator);
+        await _repo.UpdateAudioEditorExtendedMetadataAsync(rotator);
+
+        // Duplicate Media Asset ID validation
+        Assert.False(await _repo.IsMediaNumberAvailableAsync("ROT-9001"));
+        Assert.True(await _repo.IsMediaNumberAvailableAsync("ROT-9001", excludeMediaId: "ROT-1"));
+        Assert.True(await _repo.IsMediaNumberAvailableAsync("ROT-9999"));
+
+        // Extended metadata persisted
+        var reloaded = await _repo.GetMediaExtendedByIdAsync("ROT-1");
+        Assert.Equal(MediaAssetType.Rotator, reloaded!.AssetType);
+        Assert.Equal(1500, reloaded.IntroMs);
+        Assert.Equal(2800, reloaded.EomMs);
+        Assert.Equal("Mon-Fri 06:00-18:00", reloaded.HourlyRestrictionsJson);
+
+        // Save 3 rotator members (including 1 missing)
+        await _repo.SaveRotatorMembersAsync("ROT-1", new[]
+        {
+            new RotatorMemberDto { MemberMediaId = "RM-MISS", SortOrder = 0, IsEnabled = true },
+            new RotatorMemberDto { MemberMediaId = "RM-A", SortOrder = 1, IsEnabled = true },
+            new RotatorMemberDto { MemberMediaId = "RM-B", SortOrder = 2, IsEnabled = true }
+        });
+
+        // Resolve twice -> skips missing, returns RM-A then RM-B (fair rotation!)
+        var first = await _repo.ResolveNextRotatorMemberAsync("ROT-1");
+        var second = await _repo.ResolveNextRotatorMemberAsync("ROT-1");
+        Assert.Equal("RM-A", first!.Id);
+        Assert.Equal("RM-B", second!.Id);
+    }
+
     public void Dispose()
     {
         _repo.Dispose();

@@ -1225,6 +1225,11 @@
                     </Border>
 
                 <!-- ========================================================================= -->
+                <!-- VIEW 9: AUDIO EDITOR WIDGET (Record, Import, Normalize, Cue, Rotators)    -->
+                <!-- ========================================================================= -->
+                <controls:BroadcastAudioEditorWidget x:Name="StudioAudioEditorWidget" Visibility="Collapsed" />
+
+                <!-- ========================================================================= -->
                 <!-- VIEW 1: AUDIO LIBRARY (opens in Right Dock while On-Air Stack stays live) -->
                 <!-- ========================================================================= -->
                 <Grid x:Name="ViewAudioLibrary" Visibility="Collapsed" Margin="0">
@@ -2094,6 +2099,23 @@
                                 <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE80A;" FontSize="17" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Border>
                             <TextBlock Text="Cartwall" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                        </StackPanel>
+                    </RadioButton>
+
+                    <!-- 9: Audio Editor (Red-toned Audio Production Icon) -->
+                    <RadioButton x:Name="NavAudioEditorRadio" GroupName="MainNav" Tag="9" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Audio Editor — Record, Import, Normalize, Cue Points, Restrictions &amp; Rotators">
+                        <StackPanel>
+                            <Border Style="{StaticResource DockIconBadge}">
+                                <Border.Background>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                        <GradientStop Color="#FB7185" Offset="0.0" />
+                                        <GradientStop Color="#BE123C" Offset="0.5" />
+                                        <GradientStop Color="#6B0F26" Offset="1.0" />
+                                    </LinearGradientBrush>
+                                </Border.Background>
+                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xEC4F;" FontSize="17" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <TextBlock Text="Audio Editor" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
                         </StackPanel>
                     </RadioButton>
 

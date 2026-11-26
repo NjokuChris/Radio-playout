@@ -230,6 +230,15 @@ public sealed class PlayoutRepository : IDisposable
                     last_verified_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS rotator_members (
+                    id TEXT PRIMARY KEY,
+                    rotator_media_id TEXT NOT NULL REFERENCES media_files(id) ON DELETE CASCADE,
+                    member_media_id TEXT NOT NULL REFERENCES media_files(id) ON DELETE CASCADE,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    is_enabled INTEGER NOT NULL DEFAULT 1,
+                    last_played_utc TEXT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS cartwall_pages (
                     id TEXT PRIMARY KEY,
                     bank_number INTEGER NOT NULL UNIQUE,
@@ -363,7 +372,14 @@ public sealed class PlayoutRepository : IDisposable
                 "ALTER TABLE cart_wall_items ADD COLUMN action_type INTEGER NOT NULL DEFAULT 0;",
                 "ALTER TABLE cart_wall_items ADD COLUMN action_target TEXT NOT NULL DEFAULT '';",
                 "ALTER TABLE cart_wall_items ADD COLUMN output_route TEXT NOT NULL DEFAULT 'Main Program';",
-                "ALTER TABLE cart_wall_items ADD COLUMN fade_out_ms INTEGER NOT NULL DEFAULT 250;"
+                "ALTER TABLE cart_wall_items ADD COLUMN fade_out_ms INTEGER NOT NULL DEFAULT 250;",
+                "ALTER TABLE media_files ADD COLUMN asset_type INTEGER NOT NULL DEFAULT 0;",
+                "ALTER TABLE media_files ADD COLUMN start_date_utc TEXT NULL;",
+                "ALTER TABLE media_files ADD COLUMN eom_ms INTEGER NOT NULL DEFAULT 0;",
+                "ALTER TABLE media_files ADD COLUMN hourly_restrictions_json TEXT NOT NULL DEFAULT '';",
+                "ALTER TABLE media_files ADD COLUMN station_associations_json TEXT NOT NULL DEFAULT '';",
+                "ALTER TABLE media_files ADD COLUMN distribution_status TEXT NOT NULL DEFAULT 'Local Station Ready';",
+                "ALTER TABLE media_files ADD COLUMN custom_fields_json TEXT NOT NULL DEFAULT '';"
             };
             foreach (string alterSql in additiveMediaCols)
             {
@@ -2534,6 +2550,199 @@ public sealed class PlayoutRepository : IDisposable
             ct);
 
         return (true, $"Saved non-destructive trim & fade settings for '{existing.Title}' (original audio file preserved).");
+    }
+
+    // ================= AUDIO EDITOR: ASSET ID VALIDATION, EXTENDED METADATA & ROTATORS =================
+
+    public async Task<bool> IsMediaNumberAvailableAsync(string mediaNumber, string? excludeMediaId = null, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(mediaNumber)) return false;
+        await using var conn = OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = string.IsNullOrWhiteSpace(excludeMediaId)
+            ? "SELECT COUNT(*) FROM media_files WHERE UPPER(media_number) = UPPER($num);"
+            : "SELECT COUNT(*) FROM media_files WHERE UPPER(media_number) = UPPER($num) AND id <> $excl;";
+        cmd.Parameters.AddWithValue("$num", mediaNumber.Trim());
+        if (!string.IsNullOrWhiteSpace(excludeMediaId)) cmd.Parameters.AddWithValue("$excl", excludeMediaId);
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct)) == 0;
+    }
+
+    public async Task UpdateAudioEditorExtendedMetadataAsync(MediaItemDto item, CancellationToken ct = default)
+    {
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            await using var conn = OpenConnection();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = @"
+                UPDATE media_files
+                SET asset_type = $atype,
+                    start_date_utc = $startUtc,
+                    eom_ms = $eom,
+                    hourly_restrictions_json = $hourly,
+                    station_associations_json = $stations,
+                    distribution_status = $dist,
+                    custom_fields_json = $custom,
+                    intro_ms = $intro,
+                    outro_ms = $outro,
+                    updated_at = $now
+                WHERE id = $id;
+            ";
+            cmd.Parameters.AddWithValue("$atype", (int)item.AssetType);
+            cmd.Parameters.AddWithValue("$startUtc", item.StartDateUtc.HasValue ? item.StartDateUtc.Value.ToString("O") : DBNull.Value);
+            cmd.Parameters.AddWithValue("$eom", Math.Max(0, item.EomMs));
+            cmd.Parameters.AddWithValue("$hourly", item.HourlyRestrictionsJson ?? string.Empty);
+            cmd.Parameters.AddWithValue("$stations", item.StationAssociationsJson ?? string.Empty);
+            cmd.Parameters.AddWithValue("$dist", string.IsNullOrWhiteSpace(item.DistributionStatus) ? "Local Station Ready" : item.DistributionStatus);
+            cmd.Parameters.AddWithValue("$custom", item.CustomFieldsJson ?? string.Empty);
+            cmd.Parameters.AddWithValue("$intro", Math.Max(0, item.IntroMs));
+            cmd.Parameters.AddWithValue("$outro", Math.Max(0, item.OutroMs));
+            cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+            cmd.Parameters.AddWithValue("$id", item.Id);
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
+    public async Task<MediaItemDto?> GetMediaExtendedByIdAsync(string mediaId, CancellationToken ct = default)
+    {
+        var baseItem = await GetMediaByIdAsync(mediaId, ct);
+        if (baseItem == null) return null;
+
+        await using var conn = OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT asset_type, start_date_utc, eom_ms, hourly_restrictions_json, station_associations_json, distribution_status, custom_fields_json FROM media_files WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", mediaId);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct)) return baseItem;
+
+        DateTime? startUtc = !r.IsDBNull(1) && DateTime.TryParse(r.GetString(1), out var s) ? s : null;
+        return baseItem with
+        {
+            AssetType = (MediaAssetType)(r.IsDBNull(0) ? 0 : r.GetInt32(0)),
+            StartDateUtc = startUtc,
+            EomMs = r.IsDBNull(2) ? 0 : r.GetInt64(2),
+            HourlyRestrictionsJson = r.IsDBNull(3) ? "" : r.GetString(3),
+            StationAssociationsJson = r.IsDBNull(4) ? "" : r.GetString(4),
+            DistributionStatus = r.IsDBNull(5) ? "Local Station Ready" : r.GetString(5),
+            CustomFieldsJson = r.IsDBNull(6) ? "" : r.GetString(6)
+        };
+    }
+
+    public async Task<List<RotatorMemberDto>> GetRotatorMembersAsync(string rotatorMediaId, CancellationToken ct = default)
+    {
+        await using var conn = OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            SELECT rm.id, rm.rotator_media_id, rm.member_media_id, rm.sort_order, rm.is_enabled, rm.last_played_utc,
+                   m.title, m.artist, m.media_number, m.duration_ms, m.file_path, m.is_missing
+            FROM rotator_members rm
+            JOIN media_files m ON m.id = rm.member_media_id
+            WHERE rm.rotator_media_id = $rid
+            ORDER BY rm.sort_order ASC;
+        ";
+        cmd.Parameters.AddWithValue("$rid", rotatorMediaId);
+        var list = new List<RotatorMemberDto>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            string path = r.GetString(10);
+            bool missing = r.GetInt32(11) == 1 || string.IsNullOrWhiteSpace(path) || !File.Exists(path);
+            DateTime? lp = !r.IsDBNull(5) && DateTime.TryParse(r.GetString(5), out var dt) ? dt : null;
+            list.Add(new RotatorMemberDto
+            {
+                Id = r.GetString(0),
+                RotatorMediaId = r.GetString(1),
+                MemberMediaId = r.GetString(2),
+                SortOrder = r.GetInt32(3),
+                IsEnabled = r.GetInt32(4) == 1,
+                LastPlayedUtc = lp,
+                MemberTitle = r.GetString(6),
+                MemberArtist = r.GetString(7),
+                MemberMediaNumber = r.GetString(8),
+                MemberDurationMs = r.GetInt64(9),
+                MemberIsMissing = missing
+            });
+        }
+        return list;
+    }
+
+    public async Task SaveRotatorMembersAsync(string rotatorMediaId, IReadOnlyList<RotatorMemberDto> members, string operatedBy = "STUDIO_OP", CancellationToken ct = default)
+    {
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            await using var conn = OpenConnection();
+            await using var tx = conn.BeginTransaction();
+            await using (var del = conn.CreateCommand())
+            {
+                del.Transaction = tx;
+                del.CommandText = "DELETE FROM rotator_members WHERE rotator_media_id = $rid;";
+                del.Parameters.AddWithValue("$rid", rotatorMediaId);
+                await del.ExecuteNonQueryAsync(ct);
+            }
+            for (int i = 0; i < members.Count; i++)
+            {
+                var m = members[i];
+                if (m.MemberMediaId == rotatorMediaId) continue; // Prevent self-reference
+                await using var ins = conn.CreateCommand();
+                ins.Transaction = tx;
+                ins.CommandText = @"
+                    INSERT INTO rotator_members (id, rotator_media_id, member_media_id, sort_order, is_enabled, last_played_utc)
+                    VALUES ($id, $rid, $mid, $ord, $en, $lp);
+                ";
+                ins.Parameters.AddWithValue("$id", string.IsNullOrWhiteSpace(m.Id) ? Guid.NewGuid().ToString("N") : m.Id);
+                ins.Parameters.AddWithValue("$rid", rotatorMediaId);
+                ins.Parameters.AddWithValue("$mid", m.MemberMediaId);
+                ins.Parameters.AddWithValue("$ord", i);
+                ins.Parameters.AddWithValue("$en", m.IsEnabled ? 1 : 0);
+                ins.Parameters.AddWithValue("$lp", m.LastPlayedUtc.HasValue ? m.LastPlayedUtc.Value.ToString("O") : DBNull.Value);
+                await ins.ExecuteNonQueryAsync(ct);
+            }
+            await tx.CommitAsync(ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+        await RecordActivityLogAsync(operatedBy, "Operator", "ROTATOR_UPDATE", $"Saved {members.Count} rotation member(s) for Rotator {rotatorMediaId}", "AudioEditor", rotatorMediaId, ct);
+    }
+
+    /// <summary>
+    /// Resolves a logical Rotator ID to its next eligible playable Library asset (skipping disabled/missing members),
+    /// persisting rotation state so consecutive plays rotate fairly and playback logs record the actual asset played.
+    /// </summary>
+    public async Task<MediaItemDto?> ResolveNextRotatorMemberAsync(string rotatorMediaId, CancellationToken ct = default)
+    {
+        var members = await GetRotatorMembersAsync(rotatorMediaId, ct);
+        var eligible = members
+            .Where(m => m.IsEnabled && !m.MemberIsMissing)
+            .OrderBy(m => m.LastPlayedUtc ?? DateTime.MinValue)
+            .ThenBy(m => m.SortOrder)
+            .ToList();
+
+        if (eligible.Count == 0) return null;
+        var chosen = eligible[0];
+
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            await using var conn = OpenConnection();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE rotator_members SET last_played_utc = $now WHERE id = $id;";
+            cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+            cmd.Parameters.AddWithValue("$id", chosen.Id);
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+
+        return await GetMediaExtendedByIdAsync(chosen.MemberMediaId, ct);
     }
 }
 

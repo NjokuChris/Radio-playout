@@ -185,4 +185,20 @@ Live studio operators need the Left On-Air / Stack section to present one contin
    - Click-to-Move reorders eligible upcoming Stack events via `MoveQueueItemsAsync` while protecting `IsRtmsLocked` commercials and active playback.
    - Global `Preview` (green) auditions events on the isolated PFL/Cue bus (with `Last 10s` seek and `Lock` panel toggle); Global `Delete` (red) removes scheduled Stack instances into `deleted_playlist_items` (recoverable via Playlist Undelete) without ever deleting Library media or historical playback logs.
 
+---
+
+## ADR-011: Professional Audio Editor Widget, Isolated Audio Production Service & Rotator Resolution
+
+### Context
+Studio producers need a full-featured Audio Editor inside Krystal Playout supporting real recording (`Record Now`, threshold-triggered `Armed Record`, `Chase On/Off`), real L/R peak dBFS metering, cue point management (`Cue In`, `Intro`, `EOM` with 0.01s precision), two-pass audio normalization, validity/hourly restrictions, and three distinct asset types (`Audio`, `Multi-Station Media Asset`, and `Rotator`) — without duplicating the Media Library database or interrupting on-air playout.
+
+### Decision
+1. **Isolated `IAudioProductionService` / `AudioProductionService`**:
+   - Keeps recording (`WaveInEvent`), staging WAV file writing (`FileShare.Read` for safe Chase On inspection), two-pass peak normalization, and sample-level Cue In/EOM detection completely separate from the on-air `NaudioBroadcastEngine` playback pipeline.
+   - All recordings and normalized outputs write to safe staging files (`C:\ProgramData\KrystalTechnologies\KrystalPlayout\Staging`) so original Library files are never overwritten until explicitly committed.
+2. **Additive Schema & Logical Rotators (`rotator_members`)**:
+   - Extended `media_files` additively (`asset_type`, `start_date_utc`, `eom_ms`, `hourly_restrictions_json`, `station_associations_json`, `distribution_status`, `custom_fields_json`) and added `rotator_members` so logical Rotators resolve fairly to actual playable Library assets while skipping disabled/missing members and logging the actual asset played.
+3. **Honest Multi-Station Distribution Scope**:
+   - Multi-Station Media Assets store station associations and shared identity in SQLite with honest status `Multi-Station Local (Leader/Follower Distribution Service Pending)` until a networked leader/follower replication daemon is deployed.
+
 

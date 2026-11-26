@@ -250,28 +250,121 @@ public static class PlayoutApiEndpoints
                 : Results.BadRequest(new { Ok = false, Message = msg });
         });
 
+        api.MapGet("/media/{mediaId}/extended", async (string mediaId, PlayoutRepository repo) =>
+        {
+            var item = await repo.GetMediaExtendedByIdAsync(mediaId);
+            return item != null ? Results.Ok(item) : Results.NotFound();
+        });
+
+        api.MapGet("/media/validate-id", async (string mediaNumber, string? excludeId, PlayoutRepository repo) =>
+            Results.Ok(new { Available = await repo.IsMediaNumberAvailableAsync(mediaNumber, excludeId) }));
+
         api.MapPost("/media", async (MediaItemDto item, IAudioEngine engine, PlayoutRepository repo) =>
         {
-            if (string.IsNullOrWhiteSpace(item.FilePath) || !File.Exists(item.FilePath))
+            bool isRotator = item.AssetType == MediaAssetType.Rotator;
+            if (!isRotator && (string.IsNullOrWhiteSpace(item.FilePath) || !File.Exists(item.FilePath)))
                 return Results.BadRequest(new { Ok = false, Message = "Cannot register asset: audio file does not exist or is inaccessible." });
 
-            var inspection = engine.InspectMediaFile(item.FilePath);
-            if (!inspection.IsValid && item.DurationMs <= 0)
-                return Results.BadRequest(new { Ok = false, Message = inspection.ErrorMessage ?? "Unsupported or unreadable audio file." });
-
             bool isNew = string.IsNullOrWhiteSpace(item.Id) || (await repo.GetMediaByIdAsync(item.Id)) == null;
-            var enriched = item with
+            string effectiveId = string.IsNullOrWhiteSpace(item.Id) ? Guid.NewGuid().ToString("N") : item.Id;
+
+            if (!string.IsNullOrWhiteSpace(item.MediaNumber))
             {
-                Id = string.IsNullOrWhiteSpace(item.Id) ? Guid.NewGuid().ToString("N") : item.Id,
-                DurationMs = inspection.IsValid ? inspection.DurationMs : item.DurationMs,
-                Format = inspection.IsValid ? inspection.Format : item.Format,
-                FileSizeBytes = inspection.FileSizeBytes,
-                IsMissing = !inspection.IsValid && !File.Exists(item.FilePath)
-            };
+                bool idAvailable = await repo.IsMediaNumberAvailableAsync(item.MediaNumber, isNew ? null : effectiveId);
+                if (!idAvailable)
+                    return Results.Conflict(new { Ok = false, Message = $"Media Asset ID '{item.MediaNumber}' is already assigned to another asset." });
+            }
+
+            MediaItemDto enriched;
+            if (isRotator)
+            {
+                enriched = item with
+                {
+                    Id = effectiveId,
+                    Format = "ROTATOR",
+                    FilePath = string.IsNullOrWhiteSpace(item.FilePath) ? $"rotator://{effectiveId}" : item.FilePath,
+                    IsMissing = false
+                };
+            }
+            else
+            {
+                var inspection = engine.InspectMediaFile(item.FilePath);
+                if (!inspection.IsValid && item.DurationMs <= 0)
+                    return Results.BadRequest(new { Ok = false, Message = inspection.ErrorMessage ?? "Unsupported or unreadable audio file." });
+
+                enriched = item with
+                {
+                    Id = effectiveId,
+                    DurationMs = inspection.IsValid ? inspection.DurationMs : item.DurationMs,
+                    Format = inspection.IsValid ? inspection.Format : item.Format,
+                    FileSizeBytes = inspection.FileSizeBytes,
+                    IsMissing = !inspection.IsValid && !File.Exists(item.FilePath)
+                };
+            }
+
             await repo.UpsertMediaItemAsync(enriched);
+            await repo.UpdateAudioEditorExtendedMetadataAsync(enriched);
             await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", isNew ? "MEDIA_CREATE" : "MEDIA_EDIT",
-                $"{(isNew ? "Created" : "Updated")} media asset '{enriched.Title}' ({enriched.MediaNumber})", "MediaLibrary", enriched.Id);
-            return Results.Ok(enriched);
+                $"{(isNew ? "Created" : "Updated")} {enriched.AssetType} asset '{enriched.Title}' ({enriched.MediaNumber})", "AudioEditor", enriched.Id);
+            return Results.Ok(await repo.GetMediaExtendedByIdAsync(enriched.Id) ?? enriched);
+        });
+
+        // Audio Editor: Recording, Metering, Normalization, Auto-Cue & Rotators
+        api.MapGet("/audio-editor/inputs", (IAudioProductionService prod) =>
+            Results.Ok(prod.GetInputDevices()));
+
+        api.MapGet("/audio-editor/record/status", (IAudioProductionService prod) =>
+            Results.Ok(prod.GetStatus()));
+
+        api.MapPost("/audio-editor/record/start", async (StartRecordRequest req, IAudioProductionService prod, PlayoutRepository repo) =>
+        {
+            var st = prod.StartCapture(req.DeviceIndex, req.ArmedOnly, req.ArmedThresholdDb, req.ChaseEnabled);
+            await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", req.ArmedOnly ? "AUDIO_RECORD_ARM" : "AUDIO_RECORD_START",
+                $"{(req.ArmedOnly ? "Armed recording" : "Started recording")} on input '{st.InputDeviceName}' (Threshold={req.ArmedThresholdDb:F0} dBFS, Chase={req.ChaseEnabled})", "AudioEditor");
+            return Results.Ok(st);
+        });
+
+        api.MapPost("/audio-editor/record/stop", async (IAudioProductionService prod, PlayoutRepository repo) =>
+        {
+            var st = prod.StopCapture();
+            await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", "AUDIO_RECORD_STOP",
+                $"Stopped recording ({st.RecordedDurationMs}ms) -> {st.StagingFilePath}", "AudioEditor");
+            return Results.Ok(st);
+        });
+
+        api.MapPost("/audio-editor/record/chase", (bool enabled, IAudioProductionService prod) =>
+            Results.Ok(prod.SetChaseMode(enabled)));
+
+        api.MapPost("/audio-editor/normalize", async (NormalizeAudioRequest req, IAudioProductionService prod, PlayoutRepository repo) =>
+        {
+            var res = prod.NormalizeAudioFile(req.SourceFilePath, req.TargetPeakDb);
+            if (res.Ok)
+            {
+                await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", "AUDIO_NORMALIZE",
+                    $"Normalized '{Path.GetFileName(req.SourceFilePath)}' to {req.TargetPeakDb:F1} dBFS (Peak {res.OriginalPeakDb:F1} -> {res.NormalizedPeakDb:F1} dBFS)", "AudioEditor");
+            }
+            return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
+        });
+
+        api.MapPost("/audio-editor/auto-cue", (AutoCueRequest req, IAudioProductionService prod) =>
+        {
+            var res = prod.DetectCueInAndEom(req.FilePath, req.ThresholdDb);
+            return res.Ok ? Results.Ok(res) : Results.BadRequest(res);
+        });
+
+        api.MapGet("/audio-editor/rotators/{rotatorId}/members", async (string rotatorId, PlayoutRepository repo) =>
+            Results.Ok(await repo.GetRotatorMembersAsync(rotatorId)));
+
+        api.MapPut("/audio-editor/rotators/{rotatorId}/members", async (string rotatorId, List<RotatorMemberDto> members, PlayoutRepository repo) =>
+        {
+            await repo.SaveRotatorMembersAsync(rotatorId, members);
+            return Results.Ok(await repo.GetRotatorMembersAsync(rotatorId));
+        });
+
+        api.MapPost("/audio-editor/rotators/{rotatorId}/resolve", async (string rotatorId, PlayoutRepository repo) =>
+        {
+            var resolved = await repo.ResolveNextRotatorMemberAsync(rotatorId);
+            return resolved != null ? Results.Ok(resolved) : Results.NotFound(new { Ok = false, Message = "No eligible playable members in this Rotator." });
         });
 
         api.MapDelete("/media/{mediaId}", async (string mediaId, bool? deletePhysicalFile, string? operatedBy, int? role, PlayoutRepository repo) =>
@@ -601,4 +694,7 @@ public sealed record QuickEditMediaRequest(long CueInMs, long CueOutMs, int Fade
 public sealed record CreateCartwallPageRequest(string Name, string? Description = "", string? OperatedBy = "STUDIO_OP", int? Role = null);
 public sealed record RenameCartwallPageRequest(string NewName, string? OperatedBy = "STUDIO_OP", int? Role = null);
 public sealed record SwapCartwallButtonsRequest(int BankNumber, int SlotA, int SlotB, string? OperatedBy = "STUDIO_OP");
+public sealed record StartRecordRequest(int DeviceIndex = 0, bool ArmedOnly = false, double ArmedThresholdDb = -30.0, bool ChaseEnabled = false);
+public sealed record NormalizeAudioRequest(string SourceFilePath, double TargetPeakDb = -1.0);
+public sealed record AutoCueRequest(string FilePath, double ThresholdDb = -45.0);
 

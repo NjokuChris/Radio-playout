@@ -10,11 +10,11 @@ none
 false
 TRACE;RELEASE;NET;NET8_0;NETCOREAPP
 C:\projects\radio_playout\src\KrystalPlayout.Desktop\App.xaml
-41251208358
+5-53955986
 
-7-57174274
+81052685240
 2241372924049
-Controls\BroadcastCartwallWidget.xaml;Controls\BroadcastLibraryWidget.xaml;Controls\BroadcastPlaylistWidget.xaml;MainWindow.xaml;
+Controls\BroadcastAudioEditorWidget.xaml;Controls\BroadcastCartwallWidget.xaml;Controls\BroadcastLibraryWidget.xaml;Controls\BroadcastPlaylistWidget.xaml;MainWindow.xaml;
 
 False
 
