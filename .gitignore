@@ -1,0 +1,20 @@
+# Build & Release Outputs
+bin/
+obj/
+artifacts/
+dist/
+*.zip
+
+# IDE & Editor files
+.vs/
+.vscode/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Local SQLite runtime files
+*.db
+*.db-shm
+*.db-wal
+*.log
