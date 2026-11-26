@@ -100,7 +100,7 @@ public partial class MainWindow : Window
             bool use24h = TimeAnnouncer24HrCheck?.IsChecked != false;
             string clockFmt = use24h ? "HH:mm:ss" : "hh:mm:ss tt";
             WallClockText.Text = now.ToString("HH:mm:ss");
-            WallDateText.Text = now.ToString("ddd, yyyy-MM-dd");
+            WallDateText.Text = now.ToString("ddd, dd MMM yyyy").ToUpperInvariant();
             if (StackHeaderClockText != null) StackHeaderClockText.Text = now.ToString(clockFmt);
             if (StackDateDayText != null)
             {
