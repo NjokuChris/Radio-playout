@@ -4262,61 +4262,102 @@ public partial class MainWindow : Window
     private async void RefreshAllData_Click(object sender, RoutedEventArgs e) =>
         await RefreshAllTabsAsync();
 
-    private void Window_Closing(object sender, System.ComponentModel.CancelEventArgs e)
+    private bool _isClosingConfirmed;
+
+    private async void Window_Closing(object sender, System.ComponentModel.CancelEventArgs e)
     {
+        if (_isClosingConfirmed)
+        {
+            _clockTimer.Stop();
+            return;
+        }
+
         // Avoid interactive dialog during automated screenshot capture runs
         string[] args = Environment.GetCommandLineArgs();
-        if (args.Any(a => string.Equals(a, "--capture-screenshots", StringComparison.OrdinalIgnoreCase) ||
-                          string.Equals(a, "--capture-layout", StringComparison.OrdinalIgnoreCase)))
+        if (args.Any(a => a.StartsWith("--capture-", StringComparison.OrdinalIgnoreCase)))
+        {
+            _isClosingConfirmed = true;
+            _clockTimer.Stop();
             return;
+        }
 
         // Respect saved CloseAction / AskOnClose setting
         string closeAction = (SettingCloseActionCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "Ask";
         bool askOnClose = SettingAskOnCloseCheck?.IsChecked != false && string.Equals(closeAction, "Ask", StringComparison.OrdinalIgnoreCase);
+
+        bool stopServiceAndAudio;
         if (!askOnClose)
         {
-            if (string.Equals(closeAction, "StopAllAndExit", StringComparison.OrdinalIgnoreCase))
+            stopServiceAndAudio = string.Equals(closeAction, "StopAllAndExit", StringComparison.OrdinalIgnoreCase);
+        }
+        else
+        {
+            var choice = MessageBox.Show(
+                "Do you want to STOP audio playback and shut down the Krystal Playout Background Service as well?\n\n" +
+                "• Click YES to stop all audio playback and exit completely.\n" +
+                "• Click NO to keep 24/7 On-Air Broadcast Playback running in the background while the Studio window is closed.\n" +
+                "• Click CANCEL to stay in Krystal Playout Studio.",
+                "Exit Krystal Playout Studio",
+                MessageBoxButton.YesNoCancel,
+                MessageBoxImage.Question,
+                MessageBoxResult.Yes);
+
+            if (choice == MessageBoxResult.Cancel)
             {
-                try { _client.ShutdownServiceAsync().Wait(1500); } catch { }
+                e.Cancel = true;
+                return;
             }
-            return;
+
+            stopServiceAndAudio = choice == MessageBoxResult.Yes;
         }
 
-        var choice = MessageBox.Show(
-            "Do you want to STOP audio playback and shut down the Krystal Playout Background Service as well?\n\n" +
-            "• Click YES to stop all audio playback and exit completely.\n" +
-            "• Click NO to keep 24/7 On-Air Broadcast Playback running in the background while the Studio window is closed.\n" +
-            "• Click CANCEL to stay in Krystal Playout Studio.",
-            "Exit Krystal Playout Studio",
-            MessageBoxButton.YesNoCancel,
-            MessageBoxImage.Question,
-            MessageBoxResult.Yes);
+        // Cancel synchronous close so we can run async shutdown off the UI thread without deadlocking WPF's SynchronizationContext
+        e.Cancel = true;
+        _isClosingConfirmed = true;
+        _clockTimer.Stop();
+        Hide();
 
-        if (choice == MessageBoxResult.Cancel)
+        // Detach SignalR callbacks so no UI invokes fire during teardown
+        _client.TelemetryReceived -= OnTelemetryReceived;
+        _client.QueueReceived -= OnQueueReceived;
+        _client.PlaybackLogged -= OnPlaybackLogged;
+        _client.ConnectionStateChanged -= OnConnectionStateChanged;
+
+        await Task.Run(async () =>
         {
-            e.Cancel = true;
-            return;
-        }
-
-        if (choice == MessageBoxResult.Yes)
-        {
-            try
+            if (stopServiceAndAudio)
             {
-                _client.StopAsync(0).GetAwaiter().GetResult();
-                _client.StopAllCartsAsync().GetAwaiter().GetResult();
-                _client.StopPrelistenAsync().GetAwaiter().GetResult();
-                _client.ShutdownServiceAsync().GetAwaiter().GetResult();
-            }
-            catch { }
-
-            try
-            {
-                foreach (var p in Process.GetProcessesByName("KrystalPlayout.Service"))
+                try
                 {
-                    try { p.Kill(); } catch { }
+                    await Task.WhenAny(
+                        Task.Run(async () =>
+                        {
+                            try { await _client.StopAsync(0).ConfigureAwait(false); } catch { }
+                            try { await _client.StopAllCartsAsync().ConfigureAwait(false); } catch { }
+                            try { await _client.StopPrelistenAsync().ConfigureAwait(false); } catch { }
+                            try { await _client.ShutdownServiceAsync().ConfigureAwait(false); } catch { }
+                        }),
+                        Task.Delay(2500)).ConfigureAwait(false);
                 }
+                catch { }
+
+                try
+                {
+                    foreach (var p in Process.GetProcessesByName("KrystalPlayout.Service"))
+                    {
+                        try { p.Kill(); } catch { }
+                    }
+                }
+                catch { }
+            }
+
+            try
+            {
+                await Task.WhenAny(_client.DisposeAsync().AsTask(), Task.Delay(800)).ConfigureAwait(false);
             }
             catch { }
-        }
+        });
+
+        Application.Current.Shutdown();
     }
 }
