@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using System.Windows.Threading;
@@ -25,7 +26,8 @@ public sealed class LibraryTileVm
             string who = !string.IsNullOrWhiteSpace(Media.Artist) ? Media.Artist : Media.ClientName;
             if (!string.IsNullOrWhiteSpace(Media.ProductName))
                 who = string.IsNullOrWhiteSpace(who) ? Media.ProductName : $"{who} • {Media.ProductName}";
-            return string.IsNullOrWhiteSpace(who) ? Media.CategoryName : $"{who} • {Media.CategoryName}";
+            string baseSub = string.IsNullOrWhiteSpace(who) ? Media.CategoryName : $"{who} • {Media.CategoryName}";
+            return $"{baseSub}  •  Plays: {Media.PlayCount}  •  Last: {Media.LastPlayedDisplay}";
         }
     }
 
@@ -60,6 +62,8 @@ public partial class BroadcastLibraryWidget : UserControl
     private const int PageSize = 24;
     private UserRole _currentRole = UserRole.Administrator;
     private string _currentUsername = "STUDIO_OP";
+    private Point _dragStartPoint;
+    private MediaItemDto? _dragCandidateAsset;
 
     /// <summary>
     /// Fires whenever the operator selects or deselects a media asset so Playlist, Stack, Player, and Cartwall
@@ -87,6 +91,54 @@ public partial class BroadcastLibraryWidget : UserControl
     {
         SetSelectedAsset(asset);
         QuickEditBtn_Click(this, new RoutedEventArgs());
+    }
+
+    public void FocusSearchBox()
+    {
+        SearchInputBox.Focus();
+        SearchInputBox.SelectAll();
+    }
+
+    private void AssetTilesListBox_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        _dragStartPoint = e.GetPosition(null);
+        var dep = e.OriginalSource as DependencyObject;
+        while (dep != null && dep is not ListBoxItem)
+            dep = VisualTreeHelper.GetParent(dep);
+        _dragCandidateAsset = (dep as ListBoxItem)?.DataContext is LibraryTileVm vm ? vm.Media : null;
+    }
+
+    private void AssetTilesListBox_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (e.LeftButton != MouseButtonState.Pressed || _dragCandidateAsset == null) return;
+        var pos = e.GetPosition(null);
+        if (Math.Abs(pos.X - _dragStartPoint.X) > 6 || Math.Abs(pos.Y - _dragStartPoint.Y) > 6)
+        {
+            var asset = _dragCandidateAsset;
+            _dragCandidateAsset = null;
+            DragDrop.DoDragDrop(AssetTilesListBox, new DataObject(typeof(MediaItemDto), asset), DragDropEffects.Copy);
+        }
+    }
+
+    private void AssetTilesListBox_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (_selectedAsset == null) return;
+        InsertPlaylistEndBtn_Click(sender, e);
+    }
+
+    private async void LibCtxPlayNow_Click(object sender, RoutedEventArgs e)
+    {
+        if (_client == null || _selectedAsset == null) return;
+        if (_selectedAsset.IsMissing)
+        {
+            SearchFeedbackText.Text = $"⚠ Cannot play '{_selectedAsset.Title}': media file is missing.";
+            SearchFeedbackText.Visibility = Visibility.Visible;
+            return;
+        }
+        await _client.InsertMediaAtPositionAsync(_selectedAsset.Id, 0, PlaybackSourceType.LiveAssistManual, addedBy: "LIB_PLAY_NOW");
+        var q = await _client.GetQueueAsync();
+        var item = q.FirstOrDefault(x => x.MediaId == _selectedAsset.Id);
+        if (item != null) await _client.PlayQueueItemNowAsync(item.Id);
     }
 
     public MediaItemDto? SelectedAsset => _selectedAsset;

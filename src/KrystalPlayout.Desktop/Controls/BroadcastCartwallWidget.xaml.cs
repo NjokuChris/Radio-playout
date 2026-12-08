@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -8,11 +9,25 @@ using KrystalPlayout.Shared;
 
 namespace KrystalPlayout.Desktop.Controls;
 
-public sealed class CartwallButtonVm
+public sealed class CartwallButtonVm : INotifyPropertyChanged
 {
-    public CartWallItemDto Item { get; init; } = new();
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    private CartWallItemDto _item = new();
+    public CartWallItemDto Item
+    {
+        get => _item;
+        init => _item = value;
+    }
+
     public bool IsSwapSource { get; init; }
     public bool IsDeleteMode { get; init; }
+
+    public void UpdateLiveItem(CartWallItemDto updated)
+    {
+        _item = updated;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
+    }
 
     public string Label1 => string.IsNullOrWhiteSpace(Item.Label) ? (string.IsNullOrWhiteSpace(Item.MediaTitle) ? $"Slot {Item.SlotIndex + 1}" : Item.MediaTitle) : Item.Label;
     public string Label2 => Item.DisplayLabel2;
@@ -98,6 +113,8 @@ public partial class BroadcastCartwallWidget : UserControl
     private StudioServiceClient? _client;
     private List<CartwallPageDto> _pages = new();
     private List<CartWallItemDto> _buttons = new();
+    private List<CartwallButtonVm> _buttonVms = new();
+    private readonly HashSet<string> _inFlightCartIds = new(StringComparer.Ordinal);
     private IReadOnlyList<ActiveCartPlaybackDto> _liveActiveCarts = Array.Empty<ActiveCartPlaybackDto>();
     private int _activePageIndex;
     private bool _isEditMode;
@@ -160,7 +177,26 @@ public partial class BroadcastCartwallWidget : UserControl
 
         if (hadAny || hasAny)
         {
+            UpdateLiveButtonStates();
+        }
+    }
+
+    private void UpdateLiveButtonStates()
+    {
+        if (_buttonVms.Count != _buttons.Count)
+        {
             RenderButtons();
+            return;
+        }
+
+        var activeMap = _liveActiveCarts.ToDictionary(a => a.CartId, a => a);
+        foreach (var vm in _buttonVms)
+        {
+            var b = vm.Item;
+            var merged = activeMap.TryGetValue(b.Id, out var act)
+                ? b with { IsPlaying = true, IsFading = act.IsFading, RemainingMs = act.RemainingMs, DurationMs = act.TotalDurationMs > 0 ? act.TotalDurationMs : b.DurationMs }
+                : b with { IsPlaying = false, IsFading = false, RemainingMs = 0 };
+            vm.UpdateLiveItem(merged);
         }
     }
 
@@ -215,7 +251,8 @@ public partial class BroadcastCartwallWidget : UserControl
             };
         }).ToList();
 
-        CartButtonsItemsControl.ItemsSource = vms;
+        _buttonVms = vms;
+        CartButtonsItemsControl.ItemsSource = _buttonVms;
         EmptyPageOverlay.Visibility = vms.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (_buttonsGrid != null)
             _buttonsGrid.Columns = vms.Count == 1 ? 1 : Math.Clamp(_gridColumns, 2, 5);
@@ -583,15 +620,23 @@ public partial class BroadcastCartwallWidget : UserControl
             return;
         }
 
-        if (item.IsPlaying)
+        if (!_inFlightCartIds.Add(item.Id)) return;
+        try
         {
-            await _client.StopCartAsync(item.Id, item.FadeOutMs);
-            CartwallStatusText.Text = $"Fading out '{vm.Label1}' ({item.FadeOutMs} ms)...";
+            if (item.IsPlaying)
+            {
+                await _client.StopCartAsync(item.Id, item.FadeOutMs);
+                CartwallStatusText.Text = $"Fading out '{vm.Label1}' ({item.FadeOutMs} ms)...";
+            }
+            else
+            {
+                await _client.TriggerCartAsync(item.Id, item.BankNumber);
+                CartwallStatusText.Text = $"Triggered '{vm.Label1}' on {item.OutputRoute}.";
+            }
         }
-        else
+        finally
         {
-            await _client.TriggerCartAsync(item.Id, item.BankNumber);
-            CartwallStatusText.Text = $"Triggered '{vm.Label1}' on {item.OutputRoute}.";
+            _inFlightCartIds.Remove(item.Id);
         }
     }
 

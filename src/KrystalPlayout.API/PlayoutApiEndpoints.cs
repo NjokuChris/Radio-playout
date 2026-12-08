@@ -110,6 +110,7 @@ public static class PlayoutApiEndpoints
             await engine.StopAsync(fadeOutMs ?? 0, PlaybackRecordStatus.Interrupted);
             await engine.StopAllCartsAsync(fadeOutMs ?? 0);
             await engine.StopPrelistenAsync();
+            orchestrator.PublishTelemetryNow();
             await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", "PLAYOUT_STOP", "Stop", "Transport");
             return Results.Ok(orchestrator.GetCurrentTelemetry());
         });
@@ -302,11 +303,12 @@ public static class PlayoutApiEndpoints
                 };
             }
 
-            await repo.UpsertMediaItemAsync(enriched);
+            string savedId = await repo.UpsertMediaItemAsync(enriched);
+            enriched = enriched with { Id = savedId };
             await repo.UpdateAudioEditorExtendedMetadataAsync(enriched);
             await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", isNew ? "MEDIA_CREATE" : "MEDIA_EDIT",
-                $"{(isNew ? "Created" : "Updated")} {enriched.AssetType} asset '{enriched.Title}' ({enriched.MediaNumber})", "AudioEditor", enriched.Id);
-            return Results.Ok(await repo.GetMediaExtendedByIdAsync(enriched.Id) ?? enriched);
+                $"{(isNew ? "Created" : "Updated")} {enriched.AssetType} asset '{enriched.Title}' ({enriched.MediaNumber})", "AudioEditor", savedId);
+            return Results.Ok(await repo.GetMediaExtendedByIdAsync(savedId) ?? enriched);
         });
 
         // Audio Editor: Recording, Metering, Normalization, Auto-Cue & Rotators
@@ -470,27 +472,30 @@ public static class PlayoutApiEndpoints
             return Results.Ok(cart);
         });
 
-        api.MapPost("/carts/{cartId}/stop", async (string cartId, int? fadeOutMs, IAudioEngine engine, PlayoutRepository repo) =>
+        api.MapPost("/carts/{cartId}/stop", async (string cartId, int? fadeOutMs, IAudioEngine engine, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
         {
             await engine.StopCartAsync(cartId, fadeOutMs ?? 250);
+            orchestrator.PublishTelemetryNow();
             await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", "CARTWALL_STOP", $"Fade/Stop Cartwall button {cartId} ({fadeOutMs ?? 250}ms)", "Cartwall", cartId);
             return Results.Ok(new { Ok = true, ActiveCarts = engine.GetActiveCartPlaybacks() });
         });
 
-        api.MapPost("/carts/{cartId}/trigger", async (string cartId, int? bank, PlayoutRepository repo, IAudioEngine engine) =>
+        api.MapPost("/carts/{cartId}/trigger", async (string cartId, int? bank, PlayoutRepository repo, IAudioEngine engine, PlayoutOrchestrator orchestrator) =>
         {
             var carts = await repo.GetCartWallItemsAsync(bank ?? 1);
             var cart = carts.FirstOrDefault(c => c.Id == cartId);
             if (cart == null) return Results.NotFound();
             bool playing = await engine.TriggerCartAsync(cart);
+            orchestrator.PublishTelemetryNow();
             await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", playing ? "CART_PLAY" : "CART_STOP",
                 playing ? $"Cart [{cart.ShortcutKey}] Started: {cart.Label}" : $"Cart [{cart.ShortcutKey}] Stopped: {cart.Label}", "Cart", cartId);
             return Results.Ok(new { CartId = cartId, IsPlaying = playing });
         });
 
-        api.MapPost("/carts/stop-all", async (IAudioEngine engine, PlayoutRepository repo) =>
+        api.MapPost("/carts/stop-all", async (IAudioEngine engine, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
         {
             await engine.StopAllCartsAsync();
+            orchestrator.PublishTelemetryNow();
             await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", "CART_STOP_ALL", "Stop All Carts", "Cart");
             return Results.Ok();
         });
@@ -748,6 +753,86 @@ public static class PlayoutApiEndpoints
             return Results.Ok(summary);
         });
 
+        // ================= RTMS AUTHENTICATION & AD SCHEDULING MANAGEMENT =================
+        api.MapPost("/rtms/login", async (RtmsLoginRequest req, RtmsIntegrationAdapter rtms, PlayoutOrchestrator orchestrator, BroadcastScheduleEvaluator evaluator) =>
+        {
+            bool authOk = await rtms.AuthenticateWithRtmsAsync(req.BaseUrl, req.Email, req.Password);
+            if (!authOk)
+                return Results.Ok(new { Ok = false, Message = rtms.LastStatusMessage });
+
+            var sync = await rtms.SynchronizeAsync();
+            await evaluator.MaterializeDailyScheduleEventsAsync(DateTime.Now);
+            orchestrator.RtmsSyncStatus = sync.StatusMessage;
+            orchestrator.PendingRtmsSyncCount = sync.PendingOutboundCount;
+            orchestrator.NotifyDomainChanged("schedules", null, sync.StatusMessage);
+            return Results.Ok(new { Ok = true, Message = sync.StatusMessage, Summary = sync });
+        });
+
+        api.MapPost("/schedules/create-validated", async (ScheduleDto schedule, PlayoutRepository repo, BroadcastScheduleEvaluator evaluator, PlayoutOrchestrator orchestrator) =>
+        {
+            string? conflict = await evaluator.CheckPriorityOneConflictAsync(schedule);
+            if (!string.IsNullOrWhiteSpace(conflict))
+                return Results.Ok(new { Ok = false, Message = conflict });
+
+            await repo.UpsertScheduleAsync(schedule);
+            await evaluator.MaterializeDailyScheduleEventsAsync(DateTime.Now);
+            await repo.RecordActivityLogAsync("STUDIO_OP", "TrafficOperator", "SCHEDULE_SAVE", $"Saved ad campaign '{schedule.Name}' ({string.Join(",", schedule.HourPoints)}, P{schedule.Priority})", "Schedule", schedule.Id);
+            orchestrator.NotifyDomainChanged("schedules", schedule.Id, $"Saved campaign '{schedule.Name}'");
+            return Results.Ok(new { Ok = true, Message = $"Saved campaign '{schedule.Name}' and materialized today's ad slots." });
+        });
+
+        api.MapDelete("/schedules/{id}", async (string id, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
+        {
+            await repo.DeleteScheduleAsync(id);
+            orchestrator.NotifyDomainChanged("schedules", id, "Deleted schedule");
+            return Results.Ok(new { Ok = true, Message = "Schedule deleted." });
+        });
+
+        api.MapPost("/schedules/materialize", async (BroadcastScheduleEvaluator evaluator, PlayoutOrchestrator orchestrator) =>
+        {
+            var events = await evaluator.MaterializeDailyScheduleEventsAsync(DateTime.Now);
+            orchestrator.NotifyDomainChanged("schedules", null, $"Materialized {events.Count} event(s) for today.");
+            return Results.Ok(events);
+        });
+
+        api.MapPost("/schedules/fire-event/{eventId}", async (string eventId, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
+        {
+            var events = await repo.GetScheduleEventsForDateAsync(DateTime.Now.ToString("yyyy-MM-dd"));
+            var ev = events.FirstOrDefault(e => e.Id == eventId);
+            if (ev == null || string.IsNullOrWhiteSpace(ev.MediaId))
+                return Results.Ok(new { Ok = false, Message = "Scheduled event or audio spot not found." });
+
+            var media = await repo.GetMediaByIdAsync(ev.MediaId);
+            if (media == null || media.IsMissing || !File.Exists(media.FilePath))
+                return Results.Ok(new { Ok = false, Message = "Commercial audio file is missing on disk." });
+
+            var sch = (await repo.GetSchedulesAsync()).FirstOrDefault(s => s.Id == ev.ScheduleId);
+            var qItem = new QueueItemDto
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                MediaId = media.Id,
+                MediaNumber = media.MediaNumber,
+                Title = media.Title,
+                Artist = sch?.ClientName ?? media.Artist,
+                CategoryName = "Advertisements",
+                FilePath = media.FilePath,
+                DurationMs = media.DurationMs,
+                CrossfadeMs = 0,
+                Source = PlaybackSourceType.CommercialBreak,
+                ScheduleEventId = ev.Id,
+                ScheduleId = ev.ScheduleId,
+                RtmsScheduleId = sch?.RtmsScheduleId,
+                ClientName = sch?.ClientName ?? string.Empty,
+                ContractNumber = sch?.ContractNumber ?? string.Empty,
+                ScheduledTime = ev.ScheduledTime,
+                Status = PlaybackRecordStatus.Queued,
+                AddedBy = "MANUAL_AD_FIRE"
+            };
+            await orchestrator.EnqueueItemInternalAsync(qItem, insertNext: true);
+            await repo.UpdateScheduleEventStatusAsync(ev.Id, PlaybackRecordStatus.Queued, null, "Queued manually from RTMS Ads console");
+            return Results.Ok(new { Ok = true, Message = $"Queued commercial '{media.Title}' ({ev.ScheduledTime}) as Next-to-Play (RTMS-locked)." });
+        });
+
         // ================= TIER 2: FORMAT CLOCKS & MUSIC SCHEDULER =================
         api.MapGet("/clocks", async (PlayoutRepository repo) =>
             Results.Ok(await repo.GetFormatClocksAsync()));
@@ -917,4 +1002,5 @@ public sealed record AutoCueRequest(string FilePath, double ThresholdDb = -45.0)
 public sealed record PrelistenFileRequest(string FilePath, string? Title = null, long DurationMs = 0, long? StartAtMs = null);
 public sealed record VoiceTrackDistributionRequest(string SessionId, string DestinationStation, bool IsOverride, string? Reason = "", string? OperatedBy = "STUDIO_OP", int? Role = null);
 public sealed record VoiceTrackLogEventRequest(string Action, string Details, string? EntityId = "", string? OperatedBy = "STUDIO_OP");
+public sealed record RtmsLoginRequest(string BaseUrl, string Email, string Password);
 

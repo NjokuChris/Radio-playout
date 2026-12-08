@@ -197,10 +197,29 @@ public sealed class BroadcastScheduleEvaluator
                 IsExpiredBeyondGrace: false));
         }
 
+        // Krystal RTMS Priority Order: Priority 1 = Pod Leader (Break Opener), 2..10 = Enqueued behind leader
         return actions
-            .OrderByDescending(a => a.Event.Priority)
+            .OrderBy(a => a.Event.Priority)
             .ThenBy(a => a.Event.ScheduledTime, StringComparer.Ordinal)
             .ToList();
+    }
+
+    public async Task<string?> CheckPriorityOneConflictAsync(ScheduleDto candidate, CancellationToken ct = default)
+    {
+        if (candidate.Priority != 1 || candidate.HourPoints.Count == 0) return null;
+        var existing = await _repository.GetSchedulesAsync(ct);
+        foreach (var sch in existing)
+        {
+            if (sch.Id == candidate.Id || !string.Equals(sch.Status, "active", StringComparison.OrdinalIgnoreCase) || sch.Priority != 1)
+                continue;
+            bool dateOverlap = string.CompareOrdinal(candidate.StartDate, sch.EndDate) <= 0 &&
+                               string.CompareOrdinal(candidate.EndDate, sch.StartDate) >= 0;
+            if (!dateOverlap) continue;
+            var conflictTime = candidate.HourPoints.FirstOrDefault(hp => sch.HourPoints.Contains(hp, StringComparer.OrdinalIgnoreCase));
+            if (conflictTime != null)
+                return $"Priority 1 Conflict: '{sch.Name}' already holds Priority 1 (Pod Leader) at {conflictTime}. Assign Priority 2–10 to enqueue behind the leader.";
+        }
+        return null;
     }
 
     private static string NormalizeTimeHhMm(string input)

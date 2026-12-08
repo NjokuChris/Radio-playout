@@ -108,6 +108,7 @@ public sealed class KrystalPlayoutBackgroundWorker : BackgroundService
     private long _lastTelemetryPushTick;
     private PlaybackStatus _lastPushedStatus = PlaybackStatus.Stopped;
     private string _lastPushedEventId = string.Empty;
+    private int _lastPushedCartCount;
     private int _telemetryPumpActive;
 
     public KrystalPlayoutBackgroundWorker(
@@ -130,7 +131,8 @@ public sealed class KrystalPlayoutBackgroundWorker : BackgroundService
         {
             Interlocked.Exchange(ref _pendingTelemetry, telemetry);
             bool isUrgent = telemetry.Status != _lastPushedStatus ||
-                            !string.Equals(telemetry.ActivePlaybackEventId, _lastPushedEventId, StringComparison.Ordinal);
+                            !string.Equals(telemetry.ActivePlaybackEventId, _lastPushedEventId, StringComparison.Ordinal) ||
+                            (telemetry.ActiveCarts?.Count ?? 0) != _lastPushedCartCount;
             long now = Environment.TickCount64;
             if (!isUrgent && now - Interlocked.Read(ref _lastTelemetryPushTick) < 75)
                 return;
@@ -178,6 +180,7 @@ public sealed class KrystalPlayoutBackgroundWorker : BackgroundService
             {
                 _lastPushedStatus = t.Status;
                 _lastPushedEventId = t.ActivePlaybackEventId;
+                _lastPushedCartCount = t.ActiveCarts?.Count ?? 0;
                 Interlocked.Exchange(ref _lastTelemetryPushTick, Environment.TickCount64);
                 await _hubContext.Clients.All.SendAsync("TelemetryUpdated", t);
             }

@@ -40,10 +40,13 @@ public sealed record MediaItemDto
     public bool IsDuplicate { get; init; }
     public int? RtmsMediaId { get; init; }
     public string ClientName { get; init; } = string.Empty;
+    public int PlayCount { get; init; }
+    public DateTime? LastPlayedUtc { get; init; }
     public DateTime CreatedAtUtc { get; init; } = DateTime.UtcNow;
     public DateTime UpdatedAtUtc { get; init; } = DateTime.UtcNow;
 
     public string FormattedDuration => TimeSpan.FromMilliseconds(Math.Max(0, DurationMs)).ToString(@"mm\:ss");
+    public string LastPlayedDisplay => LastPlayedUtc.HasValue ? LastPlayedUtc.Value.ToLocalTime().ToString("dd MMM HH:mm") : "Never";
     public string FormattedFileSize => FileSizeBytes >= 1048576
         ? $"{FileSizeBytes / 1048576.0:F2} MB"
         : $"{Math.Max(1, FileSizeBytes / 1024)} KB";
@@ -177,6 +180,9 @@ public sealed record QueueItemDto
     public PlaybackRecordStatus Status { get; init; } = PlaybackRecordStatus.Queued;
     public string AddedBy { get; init; } = "SYSTEM";
     public string EstimatedAirTime { get; init; } = string.Empty;
+    public int PlayCount { get; init; }
+    public DateTime? LastPlayedUtc { get; init; }
+    public string LastPlayedDisplay => LastPlayedUtc.HasValue ? LastPlayedUtc.Value.ToLocalTime().ToString("dd MMM HH:mm") : "Never";
     public bool IsMissing { get; init; }
     public bool IsCurrentPlaying { get; init; }
     public bool IsVoiceTrack { get; init; }
@@ -284,6 +290,8 @@ public sealed record PlaybackTelemetryDto
 public sealed record ActiveCartPlaybackDto
 {
     public string CartId { get; init; } = string.Empty;
+    public string Label { get; init; } = string.Empty;
+    public string ShortcutKey { get; init; } = string.Empty;
     public long ElapsedMs { get; init; }
     public long RemainingMs { get; init; }
     public long TotalDurationMs { get; init; }

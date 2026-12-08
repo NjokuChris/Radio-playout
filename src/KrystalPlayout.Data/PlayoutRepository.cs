@@ -449,7 +449,9 @@ public sealed class PlayoutRepository : IDisposable
                 "ALTER TABLE media_files ADD COLUMN hourly_restrictions_json TEXT NOT NULL DEFAULT '';",
                 "ALTER TABLE media_files ADD COLUMN station_associations_json TEXT NOT NULL DEFAULT '';",
                 "ALTER TABLE media_files ADD COLUMN distribution_status TEXT NOT NULL DEFAULT 'Local Station Ready';",
-                "ALTER TABLE media_files ADD COLUMN custom_fields_json TEXT NOT NULL DEFAULT '';"
+                "ALTER TABLE media_files ADD COLUMN custom_fields_json TEXT NOT NULL DEFAULT '';",
+                "ALTER TABLE media_files ADD COLUMN play_count INTEGER NOT NULL DEFAULT 0;",
+                "ALTER TABLE media_files ADD COLUMN last_played_utc TEXT NULL;"
             };
             foreach (string alterSql in additiveMediaCols)
             {
@@ -464,12 +466,35 @@ public sealed class PlayoutRepository : IDisposable
             }
 
             await SeedDefaultDataAsync(conn, tx, cancellationToken);
+
+            // Backfill play_count & last_played_utc from verified playback_logs where not yet populated
+            await using (var bfCmd = conn.CreateCommand())
+            {
+                bfCmd.Transaction = tx;
+                bfCmd.CommandText = @"
+                    UPDATE media_files
+                    SET play_count = COALESCE((
+                            SELECT COUNT(*) FROM playback_logs pl
+                            WHERE pl.media_id = media_files.id AND pl.completion_status IN (3, 7)
+                        ), 0),
+                        last_played_utc = (
+                            SELECT MAX(pl.started_at_utc) FROM playback_logs pl
+                            WHERE pl.media_id = media_files.id AND pl.completion_status IN (2, 3, 7)
+                        )
+                    WHERE play_count = 0 AND last_played_utc IS NULL;
+                ";
+                await bfCmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+
             await tx.CommitAsync(cancellationToken);
         }
         finally
         {
             _writeLock.Release();
         }
+
+        // Automatically clean up any legacy duplicate media_files rows (re-pointing references safely)
+        try { await DeduplicateMediaLibraryAsync(cancellationToken); } catch { }
     }
 
     private static async Task SeedDefaultDataAsync(SqliteConnection conn, SqliteTransaction tx, CancellationToken ct)
@@ -635,12 +660,29 @@ public sealed class PlayoutRepository : IDisposable
         return (true, reader.GetString(0), reader.GetString(1), (UserRole)reader.GetInt32(3));
     }
 
-    public async Task UpsertMediaItemAsync(MediaItemDto item, CancellationToken ct = default)
+    public async Task<string> UpsertMediaItemAsync(MediaItemDto item, CancellationToken ct = default)
     {
         await _writeLock.WaitAsync(ct);
         try
         {
             await using var conn = OpenConnection();
+
+            // Prevent duplicate media_files rows for the same physical file path + title
+            string effectiveId = item.Id;
+            if (!string.IsNullOrWhiteSpace(item.FilePath) &&
+                !item.FilePath.StartsWith("rotator://", StringComparison.OrdinalIgnoreCase))
+            {
+                await using var checkCmd = conn.CreateCommand();
+                checkCmd.CommandText = "SELECT id FROM media_files WHERE LOWER(file_path) = LOWER($path) AND LOWER(title) = LOWER($title) LIMIT 1;";
+                checkCmd.Parameters.AddWithValue("$path", item.FilePath);
+                checkCmd.Parameters.AddWithValue("$title", item.Title ?? string.Empty);
+                var existingObj = await checkCmd.ExecuteScalarAsync(ct);
+                if (existingObj is string existingId && !string.IsNullOrWhiteSpace(existingId))
+                {
+                    effectiveId = existingId;
+                }
+            }
+
             await using var cmd = conn.CreateCommand();
             string nowIso = DateTime.UtcNow.ToString("O");
             cmd.CommandText = @"
@@ -682,8 +724,8 @@ public sealed class PlayoutRepository : IDisposable
                     fade_out_ms = excluded.fade_out_ms,
                     updated_at = excluded.updated_at;
             ";
-            cmd.Parameters.AddWithValue("$id", item.Id);
-            cmd.Parameters.AddWithValue("$num", string.IsNullOrWhiteSpace(item.MediaNumber) ? $"MED-{item.Id[..Math.Min(6, item.Id.Length)].ToUpperInvariant()}" : item.MediaNumber);
+            cmd.Parameters.AddWithValue("$id", effectiveId);
+            cmd.Parameters.AddWithValue("$num", string.IsNullOrWhiteSpace(item.MediaNumber) ? $"MED-{effectiveId[..Math.Min(6, effectiveId.Length)].ToUpperInvariant()}" : item.MediaNumber);
             cmd.Parameters.AddWithValue("$title", item.Title);
             cmd.Parameters.AddWithValue("$artist", item.Artist);
             cmd.Parameters.AddWithValue("$album", item.Album);
@@ -710,6 +752,7 @@ public sealed class PlayoutRepository : IDisposable
             cmd.Parameters.AddWithValue("$fadeOut", item.FadeOutMs);
             cmd.Parameters.AddWithValue("$now", nowIso);
             await cmd.ExecuteNonQueryAsync(ct);
+            return effectiveId;
         }
         finally
         {
@@ -728,7 +771,8 @@ public sealed class PlayoutRepository : IDisposable
                    m.cue_in_ms, m.cue_out_ms, m.intro_ms, m.outro_ms, m.track_gain_db, m.is_missing,
                    m.rtms_media_id, m.client_name, m.created_at,
                    c.code, c.color_hex, m.product_name, m.description, m.keywords,
-                   m.release_year, m.stop_date_utc, m.fade_in_ms, m.fade_out_ms, m.updated_at
+                   m.release_year, m.stop_date_utc, m.fade_in_ms, m.fade_out_ms, m.updated_at,
+                   m.play_count, m.last_played_utc
             FROM media_files m
             LEFT JOIN media_categories c ON c.id = m.category_id
             WHERE 1=1
@@ -788,6 +832,8 @@ public sealed class PlayoutRepository : IDisposable
             IsMissing = r.GetInt32(17) == 1 || missingOnDisk,
             RtmsMediaId = r.IsDBNull(18) ? null : r.GetInt32(18),
             ClientName = r.GetString(19),
+            PlayCount = r.FieldCount > 31 && !r.IsDBNull(31) ? r.GetInt32(31) : 0,
+            LastPlayedUtc = r.FieldCount > 32 && !r.IsDBNull(32) && DateTime.TryParse(r.GetString(32), out var lpDt) ? lpDt : null,
             CreatedAtUtc = createdUtc == default ? DateTime.UtcNow : createdUtc,
             CategoryCode = r.IsDBNull(21) ? "MUS" : r.GetString(21),
             CategoryColorHex = r.IsDBNull(22) ? "#1E88E5" : r.GetString(22),
@@ -961,7 +1007,8 @@ public sealed class PlayoutRepository : IDisposable
             SELECT q.id, q.position, q.media_id, m.media_number, m.title, m.artist, c.name, m.file_path,
                    m.duration_ms, q.custom_start_ms, q.custom_end_ms, q.crossfade_ms, m.track_gain_db,
                    q.source, q.schedule_event_id, q.schedule_id, q.rtms_schedule_id,
-                   q.client_name, q.contract_number, q.scheduled_time, q.queue_status, q.added_by
+                   q.client_name, q.contract_number, q.scheduled_time, q.queue_status, q.added_by,
+                   m.play_count, m.last_played_utc
             FROM playback_queue q
             INNER JOIN media_files m ON m.id = q.media_id
             LEFT JOIN media_categories c ON c.id = m.category_id
@@ -995,7 +1042,9 @@ public sealed class PlayoutRepository : IDisposable
                 ContractNumber = r.GetString(18),
                 ScheduledTime = r.GetString(19),
                 Status = (PlaybackRecordStatus)r.GetInt32(20),
-                AddedBy = r.GetString(21)
+                AddedBy = r.GetString(21),
+                PlayCount = !r.IsDBNull(22) ? r.GetInt32(22) : 0,
+                LastPlayedUtc = !r.IsDBNull(23) && DateTime.TryParse(r.GetString(23), out var qLp) ? qLp : null
             });
         }
         return list;
@@ -1058,6 +1107,23 @@ public sealed class PlayoutRepository : IDisposable
                 cmd.Parameters.AddWithValue("$synced", log.SyncedToRtms ? 1 : 0);
                 cmd.Parameters.AddWithValue("$now", nowIso);
                 await cmd.ExecuteNonQueryAsync(ct);
+            }
+
+            // Increment play_count & update last_played_utc on media_files when a track airs
+            if (log.CompletionStatus is PlaybackRecordStatus.Completed or PlaybackRecordStatus.PartiallyPlayed &&
+                !string.IsNullOrWhiteSpace(log.MediaId))
+            {
+                await using var pcCmd = conn.CreateCommand();
+                pcCmd.Transaction = tx;
+                pcCmd.CommandText = @"
+                    UPDATE media_files
+                    SET play_count = play_count + 1,
+                        last_played_utc = $lp
+                    WHERE id = $mid;
+                ";
+                pcCmd.Parameters.AddWithValue("$lp", log.StartedAtUtc.ToString("O"));
+                pcCmd.Parameters.AddWithValue("$mid", log.MediaId);
+                await pcCmd.ExecuteNonQueryAsync(ct);
             }
 
             // If this is a finalized commercial or RTMS-linked event, atomically write to persistent sync_queue
@@ -2451,7 +2517,8 @@ public sealed class PlayoutRepository : IDisposable
                        m.cue_in_ms, m.cue_out_ms, m.intro_ms, m.outro_ms, m.track_gain_db, m.is_missing,
                        m.rtms_media_id, m.client_name, m.created_at,
                        c.code, c.color_hex, m.product_name, m.description, m.keywords,
-                       m.release_year, m.stop_date_utc, m.fade_in_ms, m.fade_out_ms, m.updated_at
+                       m.release_year, m.stop_date_utc, m.fade_in_ms, m.fade_out_ms, m.updated_at,
+                       m.play_count, m.last_played_utc
                 FROM media_files m
                 LEFT JOIN media_categories c ON c.id = m.category_id
                 {where}
@@ -3380,6 +3447,24 @@ public sealed class PlayoutRepository : IDisposable
         await RecordActivityLogAsync(operatedBy, "Operator", "FORMAT_CLOCK_DELETE", $"Deleted Format Clock {clockId}", "Scheduler", clockId, ct);
     }
 
+    public async Task DeleteScheduleAsync(string scheduleId, string operatedBy = "STUDIO_OP", CancellationToken ct = default)
+    {
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            await using var conn = OpenConnection();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM schedules WHERE id = $id;";
+            cmd.Parameters.AddWithValue("$id", scheduleId);
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+        await RecordActivityLogAsync(operatedBy, "Operator", "SCHEDULE_DELETE", $"Deleted schedule {scheduleId}", "Schedule", scheduleId, ct);
+    }
+
     public async Task SetMediaMissingFlagAsync(string mediaId, bool isMissing, CancellationToken ct = default)
     {
         await _writeLock.WaitAsync(ct);
@@ -3397,6 +3482,86 @@ public sealed class PlayoutRepository : IDisposable
         {
             _writeLock.Release();
         }
+    }
+
+    /// <summary>
+    /// Removes duplicate media_files rows sharing the same file_path (case-insensitive),
+    /// safely re-pointing all playlist_items, playback_queue, cart_wall_items, schedules,
+    /// schedule_events, and rotator_members references to the canonical surviving media_id.
+    /// </summary>
+    public async Task<int> DeduplicateMediaLibraryAsync(CancellationToken ct = default)
+    {
+        int removed = 0;
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            await using var conn = OpenConnection();
+            var rows = new List<(string Id, string FilePath, string Title)>();
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = "SELECT id, file_path, title FROM media_files WHERE file_path IS NOT NULL AND TRIM(file_path) <> '' AND LOWER(file_path) NOT LIKE 'rotator://%' ORDER BY created_at ASC, id ASC;";
+                await using var r = await cmd.ExecuteReaderAsync(ct);
+                while (await r.ReadAsync(ct))
+                {
+                    rows.Add((r.GetString(0), r.GetString(1), r.IsDBNull(2) ? "" : r.GetString(2)));
+                }
+            }
+
+            var canonicalByPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var duplicates = new List<(string DupId, string KeepId)>();
+            foreach (var (id, path, title) in rows)
+            {
+                string key = $"{path.Trim()}|{title.Trim()}";
+                if (!canonicalByPath.TryGetValue(key, out string? keepId))
+                    canonicalByPath[key] = id;
+                else
+                    duplicates.Add((id, keepId));
+            }
+
+            if (duplicates.Count == 0) return 0;
+
+            await using var tx = conn.BeginTransaction();
+            foreach (var (dupId, keepId) in duplicates)
+            {
+                string[] refUpdates =
+                {
+                    "UPDATE playlist_items SET media_id = $keep WHERE media_id = $dup;",
+                    "UPDATE playback_queue SET media_id = $keep WHERE media_id = $dup;",
+                    "UPDATE cart_wall_items SET media_id = $keep WHERE media_id = $dup;",
+                    "UPDATE schedules SET media_id = $keep WHERE media_id = $dup;",
+                    "UPDATE schedule_events SET media_id = $keep WHERE media_id = $dup;",
+                    "UPDATE rotator_members SET member_media_id = $keep WHERE member_media_id = $dup;"
+                };
+                foreach (string sql in refUpdates)
+                {
+                    await using var ucmd = conn.CreateCommand();
+                    ucmd.Transaction = tx;
+                    ucmd.CommandText = sql;
+                    ucmd.Parameters.AddWithValue("$keep", keepId);
+                    ucmd.Parameters.AddWithValue("$dup", dupId);
+                    await ucmd.ExecuteNonQueryAsync(ct);
+                }
+
+                await using var dcmd = conn.CreateCommand();
+                dcmd.Transaction = tx;
+                dcmd.CommandText = "DELETE FROM media_files WHERE id = $dup;";
+                dcmd.Parameters.AddWithValue("$dup", dupId);
+                removed += await dcmd.ExecuteNonQueryAsync(ct);
+            }
+
+            // Also remove duplicate rows in playback_queue that now point to the exact same media_id back-to-back or repeatedly
+            await tx.CommitAsync(ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+
+        if (removed > 0)
+        {
+            await RecordActivityLogAsync("SYSTEM", "Maintenance", "MEDIA_DEDUPLICATE", $"Removed {removed} duplicate media library record(s) and consolidated references.", "Media", "", ct);
+        }
+        return removed;
     }
 }
 

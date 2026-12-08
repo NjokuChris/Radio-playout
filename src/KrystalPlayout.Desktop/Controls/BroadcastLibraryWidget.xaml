@@ -193,7 +193,21 @@
                          VirtualizingPanel.IsVirtualizing="True"
                          VirtualizingPanel.VirtualizationMode="Recycling"
                          SelectionChanged="AssetTilesListBox_SelectionChanged"
+                         PreviewMouseLeftButtonDown="AssetTilesListBox_PreviewMouseLeftButtonDown"
+                         MouseMove="AssetTilesListBox_MouseMove"
+                         MouseDoubleClick="AssetTilesListBox_MouseDoubleClick"
                          Padding="8,8,8,8">
+                    <ListBox.ContextMenu>
+                        <ContextMenu Background="#0F172A" Foreground="#F8FAFC" BorderBrush="#334155">
+                            <MenuItem Header="▶ Play Now (Fire On-Air)" Click="LibCtxPlayNow_Click" />
+                            <MenuItem Header="⬆ Add Next (Top of Queue)" Click="InsertPlaylistNextBtn_Click" />
+                            <MenuItem Header="⬇ Add to End of Queue" Click="InsertPlaylistEndBtn_Click" />
+                            <Separator />
+                            <MenuItem Header="🎧 Cue / Prelisten (PFL)" Click="LoadToPlayerBtn_Click" />
+                            <MenuItem Header="✎ Full Edit (Audio Editor)" Click="FullEditBtn_Click" />
+                            <MenuItem Header="✂ Quick Edit (Waveform)" Click="QuickEditBtn_Click" />
+                        </ContextMenu>
+                    </ListBox.ContextMenu>
                     <ListBox.ItemsPanel>
                         <ItemsPanelTemplate>
                             <VirtualizingStackPanel Orientation="Vertical" />

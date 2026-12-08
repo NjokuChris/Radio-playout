@@ -87,6 +87,50 @@ public sealed class BroadcastScheduleEvaluatorTests : IDisposable
         Assert.Contains(logs, l => l.ScheduledTime == "14:00" && l.CompletionStatus == PlaybackRecordStatus.Missed);
     }
 
+    [Fact]
+    public async Task RtmsAdScheduling_EnforcesPriorityOneConflictAndOrdersPodLeaderFirst()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string spot1 = Path.Combine(_tempDir, "ad_leader.wav");
+        string spot2 = Path.Combine(_tempDir, "ad_follow.wav");
+        await File.WriteAllBytesAsync(spot1, new byte[128]);
+        await File.WriteAllBytesAsync(spot2, new byte[128]);
+
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "AD-1", MediaNumber = "ADV-1", Title = "Break Opener Spot", CategoryId = 2, FilePath = spot1, DurationMs = 30000 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "AD-2", MediaNumber = "ADV-2", Title = "Second Pod Spot", CategoryId = 2, FilePath = spot2, DurationMs = 30000 });
+
+        var leader = new ScheduleDto
+        {
+            Id = "SCH-P1", Name = "Pod Leader Ad", ScheduleType = "Commercial", MediaId = "AD-1",
+            StartDate = "2026-12-01", EndDate = "2026-12-31", DaysOfWeek = new() { "Tue" }, HourPoints = new() { "10:00" },
+            Priority = 1, Status = "active"
+        };
+        await _repo.UpsertScheduleAsync(leader);
+
+        // Another Priority 1 at 10:00 must trigger RTMS Priority 1 Conflict Checkmate!
+        var conflictCandidate = leader with { Id = "SCH-P1-DUP", Name = "Conflicting Leader" };
+        string? conflict = await _evaluator.CheckPriorityOneConflictAsync(conflictCandidate);
+        Assert.NotNull(conflict);
+        Assert.Contains("Priority 1 Conflict", conflict);
+
+        // Priority 2 at 10:00 is allowed and must sort AFTER Priority 1
+        var follower = new ScheduleDto
+        {
+            Id = "SCH-P2", Name = "Follower Ad", ScheduleType = "Commercial", MediaId = "AD-2",
+            StartDate = "2026-12-01", EndDate = "2026-12-31", DaysOfWeek = new() { "Tue" }, HourPoints = new() { "10:00" },
+            Priority = 2, Status = "active"
+        };
+        Assert.Null(await _evaluator.CheckPriorityOneConflictAsync(follower));
+        await _repo.UpsertScheduleAsync(follower);
+
+        var due = await _evaluator.EvaluateDueEventsAsync(new DateTime(2026, 12, 8, 10, 0, 5), OperatingMode.Automated, isLiveInputActive: false);
+        Assert.Equal(2, due.Count);
+        Assert.Equal(1, due[0].Event.Priority);
+        Assert.Equal("AD-1", due[0].Media!.Id);
+        Assert.Equal(2, due[1].Event.Priority);
+        Assert.Equal("AD-2", due[1].Media!.Id);
+    }
+
     public void Dispose()
     {
         _repo.Dispose();

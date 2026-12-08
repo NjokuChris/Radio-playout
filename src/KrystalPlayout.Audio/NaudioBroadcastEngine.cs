@@ -497,30 +497,34 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
             await Task.Delay(Math.Min(waitMs, 2000), cancellationToken);
         }
 
+        List<ActiveCartChannel> cartsToDispose = new();
+
         lock (_stateLock)
         {
             if (_fadingOutDeck != null)
             {
-                _masterMixer.RemoveMixerInput(_fadingOutDeck.SampleProvider);
+                _fadingOutDeck.ForceStop();
                 fadingToFinalize = _fadingOutDeck;
                 _fadingOutDeck = null;
             }
 
             if (_activeDeck != null)
             {
-                _masterMixer.RemoveMixerInput(_activeDeck.SampleProvider);
+                _activeDeck.ForceStop();
                 deckToFinalize = _activeDeck;
                 _activeDeck = null;
             }
 
-            // Guarantee no stray deck, crossfade tail, or cart sample provider remains in the master mixer
             foreach (var kvp in _activeCarts.ToArray())
             {
                 if (_activeCarts.TryRemove(kvp.Key, out var cart))
                 {
-                    cart.Dispose();
+                    cart.ForceStop();
+                    cartsToDispose.Add(cart);
                 }
             }
+
+            // Clear all inputs from master mixer BEFORE disposing underlying streams so WASAPI silences immediately
             _masterMixer.RemoveAllMixerInputs();
             if (IsLiveInputEnabled && _liveInputSampleProvider != null)
             {
@@ -528,6 +532,11 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
             }
 
             Status = PlaybackStatus.Stopped;
+        }
+
+        foreach (var cart in cartsToDispose)
+        {
+            try { cart.Dispose(); } catch { }
         }
 
         if (fadingToFinalize != null)
@@ -539,6 +548,8 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
         {
             FinalizeDeck(deckToFinalize, reason);
         }
+
+        PositionChanged?.Invoke(this, new AudioPositionChangedEventArgs(string.Empty, 0, 0, 0, -96.0, -96.0));
     }
 
     public Task SeekAsync(long positionMs, CancellationToken cancellationToken = default)
@@ -554,12 +565,21 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
     {
         ArgumentNullException.ThrowIfNull(cart);
 
-        if (_activeCarts.TryGetValue(cart.Id, out var existingCart))
+        ActiveCartChannel? stoppedCart = null;
+        lock (_stateLock)
         {
-            // Second click on any playing cart stops it immediately
-            _masterMixer.RemoveMixerInput(existingCart.SampleProvider);
-            existingCart.Dispose();
-            _activeCarts.TryRemove(cart.Id, out _);
+            if (_activeCarts.TryRemove(cart.Id, out var existingCart))
+            {
+                // Second click on any playing cart stops it immediately
+                existingCart.ForceStop();
+                _masterMixer.RemoveMixerInput(existingCart.SampleProvider);
+                stoppedCart = existingCart;
+            }
+        }
+
+        if (stoppedCart != null)
+        {
+            try { stoppedCart.Dispose(); } catch { }
             return Task.FromResult(false);
         }
 
@@ -570,8 +590,27 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
         {
             var stream = BroadcastAudioDecoder.OpenAudioStream(cart.FilePath);
             var cartChannel = new ActiveCartChannel(cart, stream, MasterSampleRate, MasterChannels);
-            _activeCarts[cart.Id] = cartChannel;
-            _masterMixer.AddMixerInput(cartChannel.SampleProvider);
+            ActiveCartChannel? replacedCart = null;
+
+            lock (_stateLock)
+            {
+                // Guard against concurrent double-click race: never orphan a previous mixer input for the same cart ID
+                if (_activeCarts.TryRemove(cart.Id, out var racedCart))
+                {
+                    racedCart.ForceStop();
+                    _masterMixer.RemoveMixerInput(racedCart.SampleProvider);
+                    replacedCart = racedCart;
+                }
+
+                _activeCarts[cart.Id] = cartChannel;
+                _masterMixer.AddMixerInput(cartChannel.SampleProvider);
+            }
+
+            if (replacedCart != null)
+            {
+                try { replacedCart.Dispose(); } catch { }
+            }
+
             return Task.FromResult(true);
         }
         catch
@@ -582,31 +621,69 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
 
     public Task StopCartAsync(string cartId, int fadeOutMs = 150, CancellationToken cancellationToken = default)
     {
-        if (_activeCarts.TryGetValue(cartId, out var cart))
+        ActiveCartChannel? removedCart = null;
+        lock (_stateLock)
         {
-            if (fadeOutMs > 0 && !cart.IsFading)
+            if (_activeCarts.TryGetValue(cartId, out var cart))
             {
-                cart.StartFadeOut(fadeOutMs);
+                if (fadeOutMs > 0 && !cart.IsFading)
+                {
+                    cart.StartFadeOut(fadeOutMs);
+                }
+                else if (_activeCarts.TryRemove(cartId, out var removed))
+                {
+                    removed.ForceStop();
+                    _masterMixer.RemoveMixerInput(removed.SampleProvider);
+                    removedCart = removed;
+                }
             }
-            else if (_activeCarts.TryRemove(cartId, out var removed))
-            {
-                _masterMixer.RemoveMixerInput(removed.SampleProvider);
-                removed.Dispose();
-            }
+        }
+
+        if (removedCart != null)
+        {
+            try { removedCart.Dispose(); } catch { }
         }
         return Task.CompletedTask;
     }
 
     public Task StopAllCartsAsync(int fadeOutMs = 200, CancellationToken cancellationToken = default)
     {
-        foreach (var kvp in _activeCarts.ToArray())
+        List<ActiveCartChannel> cartsToDispose = new();
+        lock (_stateLock)
         {
-            if (_activeCarts.TryRemove(kvp.Key, out var cart))
+            foreach (var kvp in _activeCarts.ToArray())
             {
-                _masterMixer.RemoveMixerInput(cart.SampleProvider);
-                cart.Dispose();
+                if (_activeCarts.TryRemove(kvp.Key, out var cart))
+                {
+                    cart.ForceStop();
+                    _masterMixer.RemoveMixerInput(cart.SampleProvider);
+                    cartsToDispose.Add(cart);
+                }
             }
+
+            // Re-sync master mixer strictly to active main decks + live input so no orphaned cart stream can survive
+            _masterMixer.RemoveAllMixerInputs();
+            if (_activeDeck != null && !_activeDeck.IsFinished)
+                _masterMixer.AddMixerInput(_activeDeck.SampleProvider);
+            if (_fadingOutDeck != null && !_fadingOutDeck.IsFinished)
+                _masterMixer.AddMixerInput(_fadingOutDeck.SampleProvider);
+            if (IsLiveInputEnabled && _liveInputSampleProvider != null)
+                _masterMixer.AddMixerInput(_liveInputSampleProvider);
         }
+
+        foreach (var cart in cartsToDispose)
+        {
+            try { cart.Dispose(); } catch { }
+        }
+
+        PositionChanged?.Invoke(this, new AudioPositionChangedEventArgs(
+            _activeDeck?.PlaybackEventId ?? string.Empty,
+            _activeDeck?.ElapsedMs ?? 0,
+            _activeDeck?.RemainingMs ?? 0,
+            _activeDeck?.EffectiveDurationMs ?? 0,
+            _activeDeck != null ? _masterBus.LeftPeakDb : -96.0,
+            _activeDeck != null ? _masterBus.RightPeakDb : -96.0));
+
         return Task.CompletedTask;
     }
 
@@ -622,6 +699,8 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
             .Select(c => new ActiveCartPlaybackDto
             {
                 CartId = c.CartId,
+                Label = c.Label,
+                ShortcutKey = c.ShortcutKey,
                 ElapsedMs = c.ElapsedMs,
                 RemainingMs = c.RemainingMs,
                 TotalDurationMs = c.TotalDurationMs,
@@ -1126,6 +1205,7 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
             }
 
             // Cleanup finished carts
+            bool anyCartFinished = false;
             foreach (var kvp in _activeCarts.ToArray())
             {
                 if (kvp.Value.IsFinished)
@@ -1134,8 +1214,23 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
                     {
                         _masterMixer.RemoveMixerInput(cart.SampleProvider);
                         cart.Dispose();
+                        anyCartFinished = true;
                     }
                 }
+            }
+
+            // Even when the main deck is stopped, keep emitting live telemetry while any Cartwall pad,
+            // PFL cue deck, or Live Input is active (or on the tick a cart finishes) so UI countdowns & VU meters stay live.
+            if (positionArgs == null &&
+                (!_activeCarts.IsEmpty || anyCartFinished || _prelistenStatus == PlaybackStatus.Playing || IsLiveInputEnabled))
+            {
+                positionArgs = new AudioPositionChangedEventArgs(
+                    string.Empty,
+                    0,
+                    0,
+                    0,
+                    _masterBus.LeftPeakDb,
+                    _masterBus.RightPeakDb);
             }
 
             if (completedFadingDeck != null)

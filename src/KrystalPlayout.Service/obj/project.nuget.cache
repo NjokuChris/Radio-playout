@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "dgSpecHash": "VynCtaV4doE=",
+  "dgSpecHash": "2N2FwUGeQcc=",
   "success": true,
   "projectFilePath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Service\\KrystalPlayout.Service.csproj",
   "expectedPackageFiles": [
@@ -56,10 +56,7 @@
     "C:\\Users\\CHRIS\\.nuget\\packages\\system.security.principal.windows\\4.7.0\\system.security.principal.windows.4.7.0.nupkg.sha512",
     "C:\\Users\\CHRIS\\.nuget\\packages\\system.serviceprocess.servicecontroller\\8.0.1\\system.serviceprocess.servicecontroller.8.0.1.nupkg.sha512",
     "C:\\Users\\CHRIS\\.nuget\\packages\\system.speech\\8.0.0\\system.speech.8.0.0.nupkg.sha512",
-    "C:\\Users\\CHRIS\\.nuget\\packages\\system.valuetuple\\4.5.0\\system.valuetuple.4.5.0.nupkg.sha512",
-    "C:\\Users\\CHRIS\\.nuget\\packages\\microsoft.netcore.app.runtime.win-x64\\8.0.33\\microsoft.netcore.app.runtime.win-x64.8.0.33.nupkg.sha512",
-    "C:\\Users\\CHRIS\\.nuget\\packages\\microsoft.windowsdesktop.app.runtime.win-x64\\8.0.33\\microsoft.windowsdesktop.app.runtime.win-x64.8.0.33.nupkg.sha512",
-    "C:\\Users\\CHRIS\\.nuget\\packages\\microsoft.aspnetcore.app.runtime.win-x64\\8.0.33\\microsoft.aspnetcore.app.runtime.win-x64.8.0.33.nupkg.sha512"
+    "C:\\Users\\CHRIS\\.nuget\\packages\\system.valuetuple\\4.5.0\\system.valuetuple.4.5.0.nupkg.sha512"
   ],
   "logs": []
 }

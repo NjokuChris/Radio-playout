@@ -67,3 +67,6 @@ c:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.Shared.pdb
 c:\projects\radio_playout\artifacts\StudioApp11\KrystalPlayout.Shared.deps.json
 c:\projects\radio_playout\artifacts\StudioApp11\KrystalPlayout.Shared.dll
 c:\projects\radio_playout\artifacts\StudioApp11\KrystalPlayout.Shared.pdb
+C:\projects\radio_playout\artifacts\StudioApp14\KrystalPlayout.Shared.deps.json
+C:\projects\radio_playout\artifacts\StudioApp14\KrystalPlayout.Shared.dll
+C:\projects\radio_playout\artifacts\StudioApp14\KrystalPlayout.Shared.pdb

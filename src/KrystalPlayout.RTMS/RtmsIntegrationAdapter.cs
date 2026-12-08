@@ -75,6 +75,9 @@ public sealed class RtmsIntegrationAdapter
             if (doc.RootElement.TryGetProperty("token", out var tokenProp) && tokenProp.GetString() is { Length: > 0 } token)
             {
                 SetBearerToken(token);
+                await _repository.SetSettingAsync("RtmsBaseUrl", baseUrl.TrimEnd('/'), "RTMS_AUTH", ct);
+                await _repository.SetSettingAsync("RtmsApiKey", token, "RTMS_AUTH", ct);
+                await _repository.RecordActivityLogAsync("RTMS_AUTH", "Operator", "RTMS_LOGIN", $"Authenticated with Krystal RTMS at {baseUrl}", "RTMS", "", ct);
                 IsOnline = true;
                 LastStatusMessage = "Authenticated with Krystal RTMS";
                 return true;
@@ -94,6 +97,14 @@ public sealed class RtmsIntegrationAdapter
     {
         string baseUrl = (await _repository.GetSettingAsync("RtmsBaseUrl", ct)) ?? "http://127.0.0.1:8000/api";
         baseUrl = baseUrl.TrimEnd('/');
+
+        // Auto-load persisted Sanctum Bearer Token if not yet attached in memory
+        if (string.IsNullOrWhiteSpace(_sanctumBearerToken))
+        {
+            string? savedToken = await _repository.GetSettingAsync("RtmsApiKey", ct);
+            if (!string.IsNullOrWhiteSpace(savedToken))
+                SetBearerToken(savedToken.Trim());
+        }
 
         int schedulesPulled = 0;
         int mediaDownloaded = 0;
@@ -164,6 +175,36 @@ public sealed class RtmsIntegrationAdapter
                             {
                                 string? hs = h.GetString();
                                 if (!string.IsNullOrWhiteSpace(hs)) hours.Add(hs);
+                            }
+                        }
+
+                        // Apply RTMS per-date spot exceptions (deleted/cancelled/moved) for today
+                        string todayStr = DateTime.Now.ToString("yyyy-MM-dd");
+                        if (item.TryGetProperty("exceptions", out var excArr) && excArr.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var ex in excArr.EnumerateArray())
+                            {
+                                string exDate = GetStringOrDefault(ex, "exception_date", "");
+                                if (exDate.Length >= 10) exDate = exDate[..10];
+                                if (!string.Equals(exDate, todayStr, StringComparison.Ordinal)) continue;
+
+                                string exType = GetStringOrDefault(ex, "type", "").ToLowerInvariant();
+                                string origTime = GetStringOrDefault(ex, "original_time", "");
+                                string newTime = GetStringOrDefault(ex, "new_time", "");
+                                if (exType is "deleted" or "cancelled" or "cancel")
+                                {
+                                    if (!string.IsNullOrWhiteSpace(origTime))
+                                        hours.RemoveAll(h => h.StartsWith(origTime[..Math.Min(5, origTime.Length)], StringComparison.OrdinalIgnoreCase));
+                                    else
+                                        hours.Clear();
+                                }
+                                else if (exType is "moved" or "shifted" && !string.IsNullOrWhiteSpace(newTime))
+                                {
+                                    if (!string.IsNullOrWhiteSpace(origTime))
+                                        hours.RemoveAll(h => h.StartsWith(origTime[..Math.Min(5, origTime.Length)], StringComparison.OrdinalIgnoreCase));
+                                    string normNew = newTime[..Math.Min(5, newTime.Length)];
+                                    if (!hours.Contains(normNew)) hours.Add(normNew);
+                                }
                             }
                         }
 
@@ -302,6 +343,7 @@ public sealed class RtmsIntegrationAdapter
                             scheduled_time = scheduledTime,
                             product_name = log.MediaTitle,
                             media_number = log.MediaNumber,
+                            file_name = $"{log.MediaNumber}_{log.MediaTitle}.wav",
                             client_name = string.IsNullOrWhiteSpace(log.ClientName) ? log.MediaArtist : log.ClientName,
                             duration = Math.Max(1, (int)(log.PlayedDurationMs / 1000)),
                             status = log.CompletionStatus == PlaybackRecordStatus.Completed ? "PLAYED" :

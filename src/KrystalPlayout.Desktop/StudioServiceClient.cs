@@ -590,6 +590,37 @@ public sealed class StudioServiceClient : IAsyncDisposable
         return res.IsSuccessStatusCode ? await res.Content.ReadFromJsonAsync<GpioTriggerResponseDto>() : null;
     }
 
+    // --- RTMS Auth & Ad Campaign Scheduling ---
+    public async Task<(bool Ok, string Message)> LoginToRtmsAsync(string baseUrl, string email, string password)
+    {
+        var res = await _http.PostAsJsonAsync("/api/v1/rtms/login", new { BaseUrl = baseUrl, Email = email, Password = password });
+        var body = await res.Content.ReadFromJsonAsync<QueueActionResult>();
+        return body != null ? (body.Ok, body.Message) : (res.IsSuccessStatusCode, res.ReasonPhrase ?? "Done");
+    }
+
+    public async Task<(bool Ok, string Message)> SaveValidatedScheduleAsync(ScheduleDto schedule)
+    {
+        var res = await _http.PostAsJsonAsync("/api/v1/schedules/create-validated", schedule);
+        var body = await res.Content.ReadFromJsonAsync<QueueActionResult>();
+        return body != null ? (body.Ok, body.Message) : (res.IsSuccessStatusCode, res.ReasonPhrase ?? "Done");
+    }
+
+    public async Task DeleteScheduleAsync(string scheduleId) =>
+        await _http.DeleteAsync($"/api/v1/schedules/{Uri.EscapeDataString(scheduleId)}");
+
+    public async Task<List<ScheduleEventDto>> MaterializeTodayScheduleEventsAsync()
+    {
+        var res = await _http.PostAsync("/api/v1/schedules/materialize", null);
+        return res.IsSuccessStatusCode ? (await res.Content.ReadFromJsonAsync<List<ScheduleEventDto>>() ?? new()) : new();
+    }
+
+    public async Task<(bool Ok, string Message)> QueueScheduledAdEventNextAsync(string eventId)
+    {
+        var res = await _http.PostAsync($"/api/v1/schedules/fire-event/{Uri.EscapeDataString(eventId)}", null);
+        var body = await res.Content.ReadFromJsonAsync<QueueActionResult>();
+        return body != null ? (body.Ok, body.Message) : (res.IsSuccessStatusCode, res.ReasonPhrase ?? "Done");
+    }
+
     public async Task ClearAllDemoRecordsAsync() =>
         await _http.PostAsync("/api/v1/admin/clear-demo-records", null);
 

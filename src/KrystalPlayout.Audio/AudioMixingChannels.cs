@@ -102,8 +102,14 @@ internal sealed class ActiveDeckChannel : IDisposable
         return current;
     }
 
+    public void ForceStop()
+    {
+        _envelopeProvider.ForceStop();
+    }
+
     public void Dispose()
     {
+        _envelopeProvider.ForceStop();
         _sourceStream.Dispose();
     }
 }
@@ -118,6 +124,8 @@ internal sealed class ActiveCartChannel : IDisposable
     public bool IsFinished => _envelopeProvider.IsFinished;
     public bool IsFading { get; private set; }
     public string CartId => _cart.Id;
+    public string Label => string.IsNullOrWhiteSpace(_cart.Label) ? _cart.MediaTitle : _cart.Label;
+    public string ShortcutKey => _cart.ShortcutKey;
     public string OutputRoute => string.IsNullOrWhiteSpace(_cart.OutputRoute) ? "Main Program" : _cart.OutputRoute;
     public long TotalDurationMs => (long)_sourceStream.TotalTime.TotalMilliseconds;
     public long ElapsedMs => Math.Clamp((long)_sourceStream.CurrentTime.TotalMilliseconds, 0, Math.Max(0, TotalDurationMs));
@@ -144,8 +152,14 @@ internal sealed class ActiveCartChannel : IDisposable
             loopStream: cart.PlaybackBehavior == CartPlaybackBehavior.LoopUntilStopped ? _sourceStream : null);
     }
 
+    public void ForceStop()
+    {
+        _envelopeProvider.ForceStop();
+    }
+
     public void Dispose()
     {
+        _envelopeProvider.ForceStop();
         _sourceStream.Dispose();
     }
 }
@@ -164,9 +178,19 @@ internal sealed class DeckGainAndEnvelopeSampleProvider : ISampleProvider
     private float _fadeEndMultiplier = 1.0f;
     private bool _isFadingOutToComplete;
 
+    private volatile bool _isFinished;
     public WaveFormat WaveFormat => _source.WaveFormat;
     public bool IsPaused { get; set; }
-    public bool IsFinished { get; private set; }
+    public bool IsFinished
+    {
+        get => _isFinished;
+        private set => _isFinished = value;
+    }
+
+    public void ForceStop()
+    {
+        _isFinished = true;
+    }
 
     public DeckGainAndEnvelopeSampleProvider(
         ISampleProvider source,

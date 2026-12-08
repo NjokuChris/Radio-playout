@@ -101,3 +101,14 @@ C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Debug\net8.0-windows\Ge
 C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Debug\net8.0-windows\KrystalPlayout.Desktop_MarkupCompile.lref
 C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Debug\net8.0-windows\Controls\BroadcastLibraryWidget.baml
 C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Debug\net8.0-windows\Controls\BroadcastLibraryWidget.g.cs
+C:\projects\radio_playout\artifacts\StudioApp14\KrystalPlayout.Desktop.exe
+C:\projects\radio_playout\artifacts\StudioApp14\KrystalPlayout.Desktop.deps.json
+C:\projects\radio_playout\artifacts\StudioApp14\KrystalPlayout.Desktop.runtimeconfig.json
+C:\projects\radio_playout\artifacts\StudioApp14\KrystalPlayout.Desktop.dll
+C:\projects\radio_playout\artifacts\StudioApp14\KrystalPlayout.Desktop.pdb
+C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Debug\net8.0-windows\Controls\BroadcastAudioEditorWidget.baml
+C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Debug\net8.0-windows\Controls\BroadcastCartwallWidget.baml
+C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Debug\net8.0-windows\Controls\BroadcastAudioEditorWidget.g.cs
+C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Debug\net8.0-windows\Controls\BroadcastCartwallWidget.g.cs
+C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Debug\net8.0-windows\Controls\BroadcastVoiceTrackerWidget.g.cs
+C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Debug\net8.0-windows\Controls\BroadcastVoiceTrackerWidget.baml

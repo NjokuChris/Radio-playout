@@ -101,8 +101,26 @@ public sealed class PlayoutOrchestrator : IDisposable
             }
         }
 
-        // Recover persistent queue from SQLite
-        _queue = await _repository.GetQueueAsync(ct);
+        // Recover persistent queue from SQLite and remove any legacy duplicate tracks
+        var recoveredQueue = await _repository.GetQueueAsync(ct);
+        var seenQueuePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        _queue = new List<QueueItemDto>();
+        foreach (var q in recoveredQueue)
+        {
+            if (q.IsVoiceTrack || q.Source == PlaybackSourceType.CommercialBreak || q.IsCopy)
+            {
+                _queue.Add(q);
+                continue;
+            }
+            string key = !string.IsNullOrWhiteSpace(q.FilePath) ? q.FilePath.Trim() : q.MediaId;
+            if (seenQueuePaths.Add(key))
+                _queue.Add(q);
+        }
+        if (_queue.Count != recoveredQueue.Count)
+        {
+            ReindexQueuePositions();
+            await _repository.SaveQueueAsync(_queue, ct);
+        }
 
         // Safe recovery rule: any track that was left in 'Started' state from an unexpected crash or power outage
         // is marked as 'Interrupted' rather than falsely claiming 'Completed' or resuming mid-advertisement.
@@ -157,6 +175,23 @@ public sealed class PlayoutOrchestrator : IDisposable
 
     public async Task EnqueueMediaAsync(MediaItemDto media, PlaybackSourceType source = PlaybackSourceType.AutomatedPlaylist, bool insertNext = false, string addedBy = "OPERATOR", CancellationToken ct = default)
     {
+        if (source != PlaybackSourceType.CommercialBreak)
+        {
+            await _queueLock.WaitAsync(ct);
+            try
+            {
+                bool alreadyQueued = _queue.Any(q =>
+                    !q.IsVoiceTrack &&
+                    (string.Equals(q.MediaId, media.Id, StringComparison.OrdinalIgnoreCase) ||
+                     (!string.IsNullOrWhiteSpace(media.FilePath) && string.Equals(q.FilePath, media.FilePath, StringComparison.OrdinalIgnoreCase))));
+                if (alreadyQueued) return;
+            }
+            finally
+            {
+                _queueLock.Release();
+            }
+        }
+
         var item = new QueueItemDto
         {
             Id = Guid.NewGuid().ToString("N"),
@@ -394,6 +429,8 @@ public sealed class PlayoutOrchestrator : IDisposable
             Source = source,
             Status = PlaybackRecordStatus.Queued,
             AddedBy = addedBy,
+            PlayCount = media.PlayCount,
+            LastPlayedUtc = media.LastPlayedUtc,
             IsMissing = fileMissing,
             UnplayableReason = fileMissing ? "Media file missing on disk" : null,
             IsVoiceTrack = isVoiceTrack,
@@ -404,6 +441,18 @@ public sealed class PlayoutOrchestrator : IDisposable
         await _queueLock.WaitAsync(ct);
         try
         {
+            if (!isVoiceTrack && source != PlaybackSourceType.CommercialBreak)
+            {
+                bool alreadyQueued = _queue.Any(q =>
+                    !q.IsVoiceTrack &&
+                    (string.Equals(q.MediaId, media.Id, StringComparison.OrdinalIgnoreCase) ||
+                     (!string.IsNullOrWhiteSpace(media.FilePath) && string.Equals(q.FilePath, media.FilePath, StringComparison.OrdinalIgnoreCase))));
+                if (alreadyQueued)
+                {
+                    return (false, $"'{media.Title}' is already in the active playlist queue (duplicate prevented).");
+                }
+            }
+
             int insertAt = Math.Clamp(targetZeroBasedIndex, 0, _queue.Count);
             _queue.Insert(insertAt, item);
             ReindexQueuePositions();
@@ -1274,6 +1323,8 @@ public sealed class PlayoutOrchestrator : IDisposable
             ActiveCarts = _audioEngine.GetActiveCartPlaybacks()
         };
     }
+
+    public void PublishTelemetryNow() => BroadcastTelemetry();
 
     private void BroadcastTelemetry()
     {

@@ -113,6 +113,17 @@ public partial class MainWindow : Window
         _clockTimer.Start();
 
         Loaded += MainWindow_Loaded;
+        PreviewKeyDown += MainWindow_PreviewKeyDown;
+    }
+
+    private void MainWindow_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.F && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+        {
+            NavLibraryRadio.IsChecked = true;
+            AdvancedLibraryWidget?.FocusSearchBox();
+            e.Handled = true;
+        }
     }
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
@@ -172,6 +183,14 @@ public partial class MainWindow : Window
         {
             NavVoiceTrackerRadio.IsChecked = true;
             await StudioVoiceTrackerWidget.LoadVoiceTrackEntryAsync(vtItem.Id, _liveQueueCache);
+        };
+        AdvancedPlaylistWidget.ExternalFilesDropped += async paths =>
+        {
+            await ImportPathsAsync(paths, enqueueAfterImport: true);
+        };
+        AdvancedPlaylistWidget.CueMediaRequested += async mediaId =>
+        {
+            await TogglePrelistenMediaAsync(mediaId);
         };
 
         // Support automated multi-resolution screenshot capture
@@ -1095,6 +1114,9 @@ public partial class MainWindow : Window
                     case "voicetracks":
                         await AdvancedPlaylistWidget.RefreshAsync();
                         break;
+                    case "schedules":
+                        await RefreshRtmsAdsViewAsync();
+                        break;
                     case "reconnect":
                         await RefreshAllTabsAsync();
                         await AdvancedPlaylistWidget.RefreshAsync();
@@ -1131,13 +1153,17 @@ public partial class MainWindow : Window
         StudioAudioEditorWidget?.OnLiveTelemetryUpdated(t);
 
         // 1. REAL ON-AIR STATE INDICATOR (Strictly reflects actual audio transmission, never merely app-open state!)
-        bool isActivelyOnAir = t.Status is PlaybackStatus.Playing or PlaybackStatus.Crossfading || t.IsLiveInputActive;
+        bool hasActiveCarts = t.ActiveCarts is { Count: > 0 };
+        bool isMainDeckPlaying = t.Status is PlaybackStatus.Playing or PlaybackStatus.Crossfading;
+        bool isActivelyOnAir = isMainDeckPlaying || t.IsLiveInputActive || hasActiveCarts;
         if (isActivelyOnAir)
         {
             OnAirBadgeBorder.Background = new SolidColorBrush(Color.FromRgb(211, 47, 47));
             OnAirBadgeBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(255, 82, 82));
             OnAirStatusDot.Fill = new SolidColorBrush(Colors.White);
-            OnAirBadgeText.Text = t.IsLiveInputActive ? "ON AIR • LIVE MIC" : "ON AIR";
+            OnAirBadgeText.Text = t.IsLiveInputActive
+                ? "ON AIR • LIVE MIC"
+                : (!isMainDeckPlaying && hasActiveCarts ? "ON AIR • CARTWALL" : "ON AIR");
             OnAirBadgeText.Foreground = new SolidColorBrush(Colors.White);
         }
         else if (t.Status == PlaybackStatus.Paused)
@@ -1175,17 +1201,52 @@ public partial class MainWindow : Window
         LiveInputButton.Content = t.IsLiveInputActive ? "🎙 MIC INPUT: ON AIR" : "🎙 MIC INPUT: OFF";
         LiveInputButton.Background = new SolidColorBrush(t.IsLiveInputActive ? Color.FromRgb(211, 47, 47) : Color.FromRgb(30, 41, 59));
 
-        // 4. Now Playing Deck
-        PlaybackStateText.Text = t.Status.ToString().ToUpperInvariant();
-        NowPlayingTitleText.Text = t.NowPlaying?.Title ?? "Standby — Ready for Playout";
-        NowPlayingArtistText.Text = t.NowPlaying?.Artist ?? StationIdentityText.Text;
-        NowPlayingCategoryText.Text = $"Category: {t.NowPlaying?.CategoryName ?? "--"}";
-        NowPlayingSourceText.Text = $"Source: {t.NowPlaying?.AddedBy ?? "--"}";
+        // 4. Now Playing Deck (also reflects active Cartwall audio when main deck is in Standby)
+        if (t.NowPlaying != null)
+        {
+            PlaybackStateText.Text = t.Status.ToString().ToUpperInvariant();
+            NowPlayingTitleText.Text = t.NowPlaying.Title;
+            NowPlayingArtistText.Text = t.NowPlaying.Artist;
+            NowPlayingCategoryText.Text = $"Category: {t.NowPlaying.CategoryName}";
+            NowPlayingSourceText.Text = $"Source: {t.NowPlaying.AddedBy}";
 
-        NowPlayingProgressBar.Value = Math.Clamp(t.ProgressPercent, 0, 100);
-        ElapsedTimeText.Text = TimeSpan.FromMilliseconds(Math.Max(0, t.ElapsedMs)).ToString(@"mm\:ss\.f");
-        TotalDurationText.Text = TimeSpan.FromMilliseconds(Math.Max(0, t.TotalDurationMs)).ToString(@"mm\:ss");
-        RemainingTimeText.Text = "-" + TimeSpan.FromMilliseconds(Math.Max(0, t.RemainingMs)).ToString(@"mm\:ss\.f");
+            NowPlayingProgressBar.Value = Math.Clamp(t.ProgressPercent, 0, 100);
+            ElapsedTimeText.Text = TimeSpan.FromMilliseconds(Math.Max(0, t.ElapsedMs)).ToString(@"mm\:ss\.f");
+            TotalDurationText.Text = TimeSpan.FromMilliseconds(Math.Max(0, t.TotalDurationMs)).ToString(@"mm\:ss");
+            RemainingTimeText.Text = "-" + TimeSpan.FromMilliseconds(Math.Max(0, t.RemainingMs)).ToString(@"mm\:ss\.f");
+        }
+        else if (hasActiveCarts)
+        {
+            var primaryCart = t.ActiveCarts[0];
+            string keyPrefix = string.IsNullOrWhiteSpace(primaryCart.ShortcutKey) ? "" : $"[{primaryCart.ShortcutKey}] ";
+            double cartProgress = primaryCart.TotalDurationMs > 0
+                ? Math.Clamp(100.0 * primaryCart.ElapsedMs / primaryCart.TotalDurationMs, 0.0, 100.0)
+                : 0.0;
+
+            PlaybackStateText.Text = t.ActiveCarts.Count > 1 ? $"CARTWALL ({t.ActiveCarts.Count} PLAYING)" : "CARTWALL PLAYING";
+            NowPlayingTitleText.Text = $"{keyPrefix}{(string.IsNullOrWhiteSpace(primaryCart.Label) ? "Cartwall Audio" : primaryCart.Label)}";
+            NowPlayingArtistText.Text = $"Cartwall • {primaryCart.OutputRoute}";
+            NowPlayingCategoryText.Text = "Category: Cartwall";
+            NowPlayingSourceText.Text = "Source: Instant Cartwall";
+
+            NowPlayingProgressBar.Value = cartProgress;
+            ElapsedTimeText.Text = TimeSpan.FromMilliseconds(Math.Max(0, primaryCart.ElapsedMs)).ToString(@"mm\:ss\.f");
+            TotalDurationText.Text = TimeSpan.FromMilliseconds(Math.Max(0, primaryCart.TotalDurationMs)).ToString(@"mm\:ss");
+            RemainingTimeText.Text = "-" + TimeSpan.FromMilliseconds(Math.Max(0, primaryCart.RemainingMs)).ToString(@"mm\:ss\.f");
+        }
+        else
+        {
+            PlaybackStateText.Text = t.Status.ToString().ToUpperInvariant();
+            NowPlayingTitleText.Text = "Standby — Ready for Playout";
+            NowPlayingArtistText.Text = StationIdentityText.Text;
+            NowPlayingCategoryText.Text = "Category: --";
+            NowPlayingSourceText.Text = "Source: --";
+
+            NowPlayingProgressBar.Value = 0;
+            ElapsedTimeText.Text = "00:00.0";
+            TotalDurationText.Text = "00:00";
+            RemainingTimeText.Text = "-00:00.0";
+        }
 
         // 5. Playlist On-Air Top Highlight Banner
         if (t.NowPlaying != null && isActivelyOnAir)
@@ -1255,9 +1316,10 @@ public partial class MainWindow : Window
 
         // WideOrbit-style: Left On-Air Broadcast Stack stays permanently visible;
         // bottom navigation switches the Right Dynamic Widget Dock.
-        ViewRightStudioDock.Visibility = (viewIdx == 0 || viewIdx == 8) ? Visibility.Visible : Visibility.Collapsed;
+        // Clicking "On-Air" (0) loads the Stack (Left) and Broadcast Playlist (Right) side by side.
+        ViewRightStudioDock.Visibility = viewIdx == 8 ? Visibility.Visible : Visibility.Collapsed;
         ViewAudioLibrary.Visibility = viewIdx == 1 ? Visibility.Visible : Visibility.Collapsed;
-        ViewPlaylistManager.Visibility = viewIdx == 2 ? Visibility.Visible : Visibility.Collapsed;
+        ViewPlaylistManager.Visibility = (viewIdx == 0 || viewIdx == 2) ? Visibility.Visible : Visibility.Collapsed;
         ViewScheduler.Visibility = viewIdx == 3 ? Visibility.Visible : Visibility.Collapsed;
         ViewRtmsAdvertising.Visibility = viewIdx == 4 ? Visibility.Visible : Visibility.Collapsed;
         ViewPlaybackLogs.Visibility = viewIdx == 5 ? Visibility.Visible : Visibility.Collapsed;
@@ -1275,12 +1337,18 @@ public partial class MainWindow : Window
 
         if (viewIdx == 0)
         {
-            RightPanelSearchLibrary.Visibility = Visibility.Visible;
-            RightPanelInstantCarts.Visibility = Visibility.Collapsed;
-            RightTabSearchBtn.Background = new SolidColorBrush(Color.FromRgb(30, 136, 229));
-            RightTabSearchBtn.Foreground = Brushes.White;
-            RightTabCartsBtn.Background = new SolidColorBrush(Color.FromRgb(22, 32, 48));
-            RightTabCartsBtn.Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184));
+            // Ensure Stack (left) and Playlist (right) are side by side
+            if (_rightDockExpanded)
+            {
+                _rightDockExpanded = false;
+                LeftOnAirColumn.Width = new GridLength(46, GridUnitType.Star);
+                LeftOnAirColumn.MinWidth = 440;
+                SplitterColumn.Width = new GridLength(6);
+                ToggleExpandRightDockLabel.Text = "Expand";
+            }
+            if (AdvancedPlaylistWidget != null) AdvancedPlaylistWidget.Visibility = Visibility.Visible;
+            if (StationPlaylistEditorPanel != null) StationPlaylistEditorPanel.Visibility = Visibility.Collapsed;
+            if (_client != null) _ = AdvancedPlaylistWidget?.RefreshAsync();
         }
         else if (viewIdx == 8)
         {
@@ -1303,6 +1371,10 @@ public partial class MainWindow : Window
         else if (viewIdx == 5 && _client != null)
         {
             _ = RefreshLogsInternalAsync();
+        }
+        else if ((viewIdx == 3 || viewIdx == 4) && _client != null)
+        {
+            _ = RefreshRtmsAdsViewAsync();
         }
     }
 
@@ -1823,6 +1895,24 @@ public partial class MainWindow : Window
         if (QueueDataGrid.SelectedItem is QueueItemDto item)
         {
             await _client.PlayQueueItemNowAsync(item.Id);
+        }
+    }
+
+    private async void StackCtxMoveTop_Click(object sender, RoutedEventArgs e)
+    {
+        if (QueueDataGrid.SelectedItem is QueueItemDto item && !item.IsCurrentPlaying && !item.IsRtmsLocked)
+        {
+            var (ok, msg) = await _client.JumpQueueItemAsync(item.Id);
+            FooterStatusText.Text = ok ? $"↦ {msg}" : $"⚠ {msg}";
+            if (ok) UpdateQueueGrid(await _client.GetQueueAsync());
+        }
+    }
+
+    private async void StackCtxCue_Click(object sender, RoutedEventArgs e)
+    {
+        if (QueueDataGrid.SelectedItem is QueueItemDto item && !string.IsNullOrWhiteSpace(item.MediaId))
+        {
+            await TogglePrelistenMediaAsync(item.MediaId, item.CustomStartMs > 0 ? item.CustomStartMs : null);
         }
     }
 
@@ -4405,6 +4495,203 @@ public partial class MainWindow : Window
         var res = await _client.TriggerGpioCommandAsync(cmd, target);
         GpioTestStatusText.Text = res != null ? (res.Ok ? $"✔ {res.Message}" : $"⚠ {res.Message}") : "⚠ GPIO trigger failed.";
         FooterStatusText.Text = GpioTestStatusText.Text;
+    }
+
+    // ================= AD SCHEDULING & KRYSTAL RTMS INTEGRATION CONSOLE =================
+    private async Task RefreshRtmsAdsViewAsync()
+    {
+        try
+        {
+            SchedulesDataGrid.ItemsSource = await _client.GetSchedulesAsync();
+            var todayEvents = await _client.GetScheduleEventsAsync();
+            ScheduleEventsDataGrid.ItemsSource = todayEvents;
+            RtmsTodayAdEventsGrid.ItemsSource = todayEvents;
+        }
+        catch { }
+    }
+
+    private void OpenRtmsLoginDialog_Click(object sender, RoutedEventArgs e)
+    {
+        var win = new Window
+        {
+            Title = "Connect & Sign In to Krystal RTMS",
+            Width = 440,
+            Height = 310,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Owner = this,
+            ResizeMode = ResizeMode.NoResize,
+            Background = new SolidColorBrush(Color.FromRgb(15, 23, 42)),
+            Foreground = Brushes.White
+        };
+
+        var sp = new StackPanel { Margin = new Thickness(16) };
+        sp.Children.Add(new TextBlock { Text = "RTMS API Base URL:", Foreground = Brushes.LightGray, Margin = new Thickness(0, 0, 0, 3) });
+        var urlBox = new TextBox { Text = string.IsNullOrWhiteSpace(SettingRtmsUrlBox?.Text) ? "http://127.0.0.1:8000/api" : SettingRtmsUrlBox.Text.Trim(), Background = new SolidColorBrush(Color.FromRgb(8, 12, 18)), Foreground = Brushes.White, Padding = new Thickness(8, 5, 8, 5), Margin = new Thickness(0, 0, 0, 10) };
+        sp.Children.Add(urlBox);
+
+        sp.Children.Add(new TextBlock { Text = "RTMS Staff Email:", Foreground = Brushes.LightGray, Margin = new Thickness(0, 0, 0, 3) });
+        var emailBox = new TextBox { Text = "admin@krystal.fm", Background = new SolidColorBrush(Color.FromRgb(8, 12, 18)), Foreground = Brushes.White, Padding = new Thickness(8, 5, 8, 5), Margin = new Thickness(0, 0, 0, 10) };
+        sp.Children.Add(emailBox);
+
+        sp.Children.Add(new TextBlock { Text = "RTMS Password:", Foreground = Brushes.LightGray, Margin = new Thickness(0, 0, 0, 3) });
+        var passBox = new PasswordBox { Background = new SolidColorBrush(Color.FromRgb(8, 12, 18)), Foreground = Brushes.White, Padding = new Thickness(8, 5, 8, 5), Margin = new Thickness(0, 0, 0, 14) };
+        sp.Children.Add(passBox);
+
+        var statusTxt = new TextBlock { Text = "", Foreground = new SolidColorBrush(Color.FromRgb(251, 191, 36)), FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8) };
+        sp.Children.Add(statusTxt);
+
+        var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        var connectBtn = new Button { Content = "🔐 Connect & Sync", Background = new SolidColorBrush(Color.FromRgb(22, 163, 74)), Foreground = Brushes.White, Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(0, 0, 8, 0), IsDefault = true };
+        var cancelBtn = new Button { Content = "Cancel", Background = new SolidColorBrush(Color.FromRgb(30, 41, 59)), Foreground = Brushes.White, Padding = new Thickness(12, 6, 12, 6), IsCancel = true };
+        connectBtn.Click += async (_, _) =>
+        {
+            connectBtn.IsEnabled = false;
+            statusTxt.Text = "Authenticating with Krystal RTMS...";
+            var (ok, msg) = await _client.LoginToRtmsAsync(urlBox.Text.Trim(), emailBox.Text.Trim(), passBox.Password);
+            statusTxt.Text = msg;
+            connectBtn.IsEnabled = true;
+            if (ok)
+            {
+                RtmsDedicatedStatusText.Text = $"✔ {msg}";
+                FooterStatusText.Text = $"✔ RTMS Connected: {msg}";
+                await RefreshRtmsAdsViewAsync();
+                win.Close();
+            }
+        };
+        btns.Children.Add(connectBtn);
+        btns.Children.Add(cancelBtn);
+        sp.Children.Add(btns);
+        win.Content = sp;
+        win.ShowDialog();
+    }
+
+    private async void CreateAdCampaignDialog_Click(object sender, RoutedEventArgs e)
+    {
+        var allMedia = await _client.GetMediaAsync();
+        var win = new Window
+        {
+            Title = "Schedule Commercial Ad Campaign (RTMS Priority-1 Protected)",
+            Width = 480,
+            Height = 460,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Owner = this,
+            ResizeMode = ResizeMode.NoResize,
+            Background = new SolidColorBrush(Color.FromRgb(15, 23, 42)),
+            Foreground = Brushes.White
+        };
+
+        var sp = new StackPanel { Margin = new Thickness(16) };
+        TextBox AddField(string label, string def)
+        {
+            sp.Children.Add(new TextBlock { Text = label, Foreground = Brushes.LightGray, FontSize = 11, Margin = new Thickness(0, 0, 0, 2) });
+            var tb = new TextBox { Text = def, Background = new SolidColorBrush(Color.FromRgb(8, 12, 18)), Foreground = Brushes.White, Padding = new Thickness(7, 4, 7, 4), Margin = new Thickness(0, 0, 0, 8) };
+            sp.Children.Add(tb);
+            return tb;
+        }
+
+        var clientBox = AddField("Client / Advertiser Name:", "Prime Commercial Client");
+        var productBox = AddField("Campaign / Product Name:", "30s Prime Promo Spot");
+        var contractBox = AddField("Contract #:", $"CNT-{DateTime.Now:MMddHHmm}");
+
+        sp.Children.Add(new TextBlock { Text = "Commercial Audio Spot:", Foreground = Brushes.LightGray, FontSize = 11, Margin = new Thickness(0, 0, 0, 2) });
+        var mediaCombo = new ComboBox { ItemsSource = allMedia, DisplayMemberPath = "Title", SelectedIndex = allMedia.Count > 0 ? 0 : -1, Margin = new Thickness(0, 0, 0, 8) };
+        sp.Children.Add(mediaCombo);
+
+        var hoursBox = AddField("Broadcast Time Belts (comma-separated HH:mm):", $"{DateTime.Now.AddMinutes(2):HH:mm}, {DateTime.Now.AddHours(1):HH}:00");
+
+        var row = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, Margin = new Thickness(0, 0, 0, 8) };
+        var startBox = new TextBox { Text = DateTime.Today.ToString("yyyy-MM-dd"), Background = new SolidColorBrush(Color.FromRgb(8, 12, 18)), Foreground = Brushes.White, Padding = new Thickness(7, 4, 7, 4), Margin = new Thickness(0, 0, 6, 0), ToolTip = "Start Date (yyyy-MM-dd)" };
+        var endBox = new TextBox { Text = DateTime.Today.AddDays(30).ToString("yyyy-MM-dd"), Background = new SolidColorBrush(Color.FromRgb(8, 12, 18)), Foreground = Brushes.White, Padding = new Thickness(7, 4, 7, 4), ToolTip = "End Date (yyyy-MM-dd)" };
+        row.Children.Add(startBox);
+        row.Children.Add(endBox);
+        sp.Children.Add(new TextBlock { Text = "Start Date / End Date (yyyy-MM-dd):", Foreground = Brushes.LightGray, FontSize = 11, Margin = new Thickness(0, 0, 0, 2) });
+        sp.Children.Add(row);
+
+        var prioBox = AddField("Priority (1 = Pod Leader / Break Opener, 2–10 = Follow-up):", "1");
+        var errText = new TextBlock { Text = "", Foreground = new SolidColorBrush(Color.FromRgb(248, 113, 113)), FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8) };
+        sp.Children.Add(errText);
+
+        var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        var saveBtn = new Button { Content = "💾 Save & Materialize Campaign", Background = new SolidColorBrush(Color.FromRgb(217, 119, 6)), Foreground = Brushes.White, Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(0, 0, 8, 0), IsDefault = true };
+        var cancelBtn = new Button { Content = "Cancel", Background = new SolidColorBrush(Color.FromRgb(30, 41, 59)), Foreground = Brushes.White, Padding = new Thickness(12, 6, 12, 6), IsCancel = true };
+        saveBtn.Click += async (_, _) =>
+        {
+            if (mediaCombo.SelectedItem is not MediaItemDto spot)
+            {
+                errText.Text = "Please select a commercial audio spot.";
+                return;
+            }
+            var hours = hoursBox.Text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+            if (hours.Count == 0)
+            {
+                errText.Text = "Enter at least one HH:mm broadcast time belt.";
+                return;
+            }
+            int prio = int.TryParse(prioBox.Text.Trim(), out int p) ? Math.Clamp(p, 1, 10) : 2;
+            var sch = new ScheduleDto
+            {
+                Id = $"SCH-AD-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}",
+                Name = $"{clientBox.Text.Trim()} - {productBox.Text.Trim()}",
+                ScheduleType = "Commercial",
+                ClientName = clientBox.Text.Trim(),
+                ProductName = productBox.Text.Trim(),
+                ContractNumber = contractBox.Text.Trim(),
+                MediaId = spot.Id,
+                StartDate = startBox.Text.Trim(),
+                EndDate = endBox.Text.Trim(),
+                DaysOfWeek = new List<string> { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" },
+                HourPoints = hours,
+                Priority = prio,
+                GracePeriodSec = 900,
+                InterruptPolicy = ScheduleInterruptPolicy.WaitForCurrentTrack,
+                Status = "active"
+            };
+            var (ok, msg) = await _client.SaveValidatedScheduleAsync(sch);
+            if (!ok)
+            {
+                errText.Text = msg;
+                return;
+            }
+            RtmsDedicatedStatusText.Text = $"✔ {msg}";
+            FooterStatusText.Text = $"✔ {msg}";
+            await RefreshRtmsAdsViewAsync();
+            win.Close();
+        };
+        btns.Children.Add(saveBtn);
+        btns.Children.Add(cancelBtn);
+        sp.Children.Add(btns);
+        win.Content = sp;
+        win.ShowDialog();
+    }
+
+    private async void DeleteSelectedSchedule_Click(object sender, RoutedEventArgs e)
+    {
+        if (SchedulesDataGrid.SelectedItem is not ScheduleDto sch) return;
+        if (MessageBox.Show($"Delete ad campaign '{sch.Name}'?", "Confirm Delete", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+        await _client.DeleteScheduleAsync(sch.Id);
+        await RefreshRtmsAdsViewAsync();
+        FooterStatusText.Text = $"Deleted ad campaign '{sch.Name}'.";
+    }
+
+    private async void MaterializeTodayAds_Click(object sender, RoutedEventArgs e)
+    {
+        var events = await _client.MaterializeTodayScheduleEventsAsync();
+        RtmsTodayAdEventsGrid.ItemsSource = events;
+        ScheduleEventsDataGrid.ItemsSource = events;
+        RtmsDedicatedStatusText.Text = $"✔ Materialized {events.Count} scheduled ad slot(s) for today.";
+    }
+
+    private async void FireSelectedAdEventNext_Click(object sender, RoutedEventArgs e)
+    {
+        if (RtmsTodayAdEventsGrid.SelectedItem is not ScheduleEventDto ev) return;
+        var (ok, msg) = await _client.QueueScheduledAdEventNextAsync(ev.Id);
+        RtmsDedicatedStatusText.Text = ok ? $"✔ {msg}" : $"⚠ {msg}";
+        FooterStatusText.Text = RtmsDedicatedStatusText.Text;
+        if (ok)
+        {
+            UpdateQueueGrid(await _client.GetQueueAsync());
+            await RefreshRtmsAdsViewAsync();
+        }
     }
 
     private bool _isClosingConfirmed;

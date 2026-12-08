@@ -24,26 +24,6 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <!-- A.1 PLAYLIST HEADER: Station, Date, Operational Status & Multi-Playlist Tabs -->
-            <Border Grid.Row="0" Background="#0D1420" BorderBrush="#1E293B" BorderThickness="0,0,0,1" Padding="10,6">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock x:Name="HeaderStationText" Text="KRYSTAL 99.5 FM" FontWeight="Black" FontSize="12" Foreground="#FFFFFF" VerticalAlignment="Center" />
-                        <TextBlock Text="  •  " Foreground="#475569" VerticalAlignment="Center" />
-                        <TextBlock x:Name="HeaderDateText" Text="2026-11-26" FontFamily="Consolas" FontSize="11.5" Foreground="#94A3B8" VerticalAlignment="Center" />
-                        <TextBlock Text="  •  " Foreground="#475569" VerticalAlignment="Center" />
-                        <TextBlock x:Name="HeaderPlaylistNameText" Text="On-Air Broadcast Log" FontWeight="SemiBold" FontSize="11.5" Foreground="#64B5F6" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="220" />
-                    </StackPanel>
-                    <Border x:Name="HeaderStatusBadge" Grid.Column="1" Background="#0F3A26" BorderBrush="#16A34A" BorderThickness="1" CornerRadius="3" Padding="7,2" VerticalAlignment="Center">
-                        <TextBlock x:Name="HeaderStatusText" Text="LIVE ACTIVE" FontSize="9.5" FontWeight="Black" Foreground="#4ADE80" />
-                    </Border>
-                </Grid>
-            </Border>
-
             <!-- A.2 MULTI-PLAYLIST TAB STRIP + WIDEORBIT ACTION TOOLBAR -->
             <StackPanel Grid.Row="1" Background="#101826" Margin="0">
                 <!-- Opened Playlist Tabs -->
@@ -79,16 +59,35 @@
                 </DockPanel>
             </Border>
 
-            <!-- B. VIRTUALIZED 8-COLUMN BROADCAST PLAYLIST DATA GRID -->
+            <!-- B. VIRTUALIZED BROADCAST PLAYLIST DATA GRID (with PlayCount, LastPlayed & Always-Visible Bottom Scrollbar) -->
             <DataGrid x:Name="PlaylistGrid"
                       Grid.Row="3"
                       SelectionMode="Extended"
                       VirtualizingPanel.IsVirtualizing="True"
                       VirtualizingPanel.VirtualizationMode="Recycling"
+                      ScrollViewer.HorizontalScrollBarVisibility="Visible"
+                      ScrollViewer.VerticalScrollBarVisibility="Auto"
+                      ScrollViewer.CanContentScroll="True"
                       RowHeight="30"
                       FontSize="11.5"
+                      AllowDrop="True"
+                      PreviewMouseLeftButtonDown="PlaylistGrid_PreviewMouseLeftButtonDown"
+                      MouseMove="PlaylistGrid_MouseMove"
+                      Drop="PlaylistGrid_Drop"
                       SelectionChanged="PlaylistGrid_SelectionChanged"
                       MouseDoubleClick="PlaylistGrid_MouseDoubleClick">
+                <DataGrid.ContextMenu>
+                    <ContextMenu Background="#0F172A" Foreground="#F8FAFC" BorderBrush="#334155">
+                        <MenuItem Header="▶ Play Now (Fire On-Air)" Click="PlCtxPlayNow_Click" />
+                        <MenuItem Header="↦ Jump to Next-to-Play" Click="JumpBtn_Click" />
+                        <MenuItem Header="🎧 Cue / Prelisten (PFL)" Click="PlCtxCue_Click" />
+                        <Separator />
+                        <MenuItem Header="🎙 Edit Voice Track" Click="EditVtBtn_Click" />
+                        <MenuItem Header="✎ Edit Media Metadata" Click="EditMediaBtn_Click" />
+                        <Separator />
+                        <MenuItem Header="✕ Remove from Queue" Click="PlCtxRemove_Click" />
+                    </ContextMenu>
+                </DataGrid.ContextMenu>
                 <DataGrid.RowStyle>
                     <Style TargetType="DataGridRow">
                         <Setter Property="Background" Value="#111927" />
@@ -139,11 +138,13 @@
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-                    <DataGridTextColumn Header="TITLE" Binding="{Binding Title}" Width="*" MinWidth="150" />
-                    <DataGridTextColumn Header="ARTIST" Binding="{Binding Artist}" Width="125" />
-                    <DataGridTextColumn Header="LENGTH" Binding="{Binding LengthDisplay}" Width="58" FontFamily="Consolas" />
-                    <DataGridTextColumn Header="MEDIA ASSET ID" Binding="{Binding MediaAssetDisplay}" Width="115" FontFamily="Consolas" />
-                    <DataGridTextColumn Header="VT / EDIT" Binding="{Binding IndicatorDisplay}" Width="78" FontSize="10.5" />
+                    <DataGridTextColumn Header="TITLE" Binding="{Binding Title}" Width="240" MinWidth="180" />
+                    <DataGridTextColumn Header="ARTIST" Binding="{Binding Artist}" Width="140" />
+                    <DataGridTextColumn Header="LENGTH" Binding="{Binding LengthDisplay}" Width="62" FontFamily="Consolas" />
+                    <DataGridTextColumn Header="PLAYS" Binding="{Binding PlayCountDisplay}" Width="58" FontFamily="Consolas" />
+                    <DataGridTextColumn Header="LAST PLAYED" Binding="{Binding LastPlayedDisplay}" Width="115" FontFamily="Consolas" />
+                    <DataGridTextColumn Header="MEDIA ASSET ID" Binding="{Binding MediaAssetDisplay}" Width="120" FontFamily="Consolas" />
+                    <DataGridTextColumn Header="VT / EDIT" Binding="{Binding IndicatorDisplay}" Width="88" FontSize="10.5" />
                 </DataGrid.Columns>
             </DataGrid>
 

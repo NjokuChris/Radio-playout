@@ -384,6 +384,8 @@
                                        FontSize="10.5" Foreground="#94A3B8" Margin="0,0,0,6" />
                             <DataGrid x:Name="SlideUpPlaylistGrid" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True"
                                       SelectionMode="Single" RowHeight="26" FontSize="11"
+                                      ScrollViewer.HorizontalScrollBarVisibility="Visible"
+                                      ScrollViewer.VerticalScrollBarVisibility="Auto"
                                       MouseDoubleClick="SlideUpPlaylistGrid_MouseDoubleClick">
                                 <DataGrid.RowStyle>
                                     <Style TargetType="DataGridRow">

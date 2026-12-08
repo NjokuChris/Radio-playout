@@ -71,3 +71,6 @@ c:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.Core.pdb
 c:\projects\radio_playout\artifacts\StudioApp11\KrystalPlayout.Core.deps.json
 c:\projects\radio_playout\artifacts\StudioApp11\KrystalPlayout.Core.dll
 c:\projects\radio_playout\artifacts\StudioApp11\KrystalPlayout.Core.pdb
+C:\projects\radio_playout\artifacts\StudioApp14\KrystalPlayout.Core.deps.json
+C:\projects\radio_playout\artifacts\StudioApp14\KrystalPlayout.Core.dll
+C:\projects\radio_playout\artifacts\StudioApp14\KrystalPlayout.Core.pdb
