@@ -15,6 +15,7 @@ internal sealed class ActiveDeckChannel : IDisposable
     public QueueItemDto Item { get; }
     public DateTime StartedAtUtc { get; }
     public ISampleProvider SampleProvider => _envelopeProvider;
+    public long EomPositionMs { get; }
     public bool CrossfadeEventRaised { get; set; }
 
     public bool IsPaused
@@ -48,6 +49,9 @@ internal sealed class ActiveDeckChannel : IDisposable
         _endPositionMs = item.CustomEndMs > _startOffsetMs && item.CustomEndMs <= totalStreamMs
             ? item.CustomEndMs
             : totalStreamMs;
+        EomPositionMs = item.EomMs > _startOffsetMs && item.EomMs <= _endPositionMs
+            ? item.EomMs
+            : _endPositionMs;
 
         if (_startOffsetMs > 0)
         {
@@ -59,6 +63,10 @@ internal sealed class ActiveDeckChannel : IDisposable
 
         float linearGain = (float)Math.Pow(10.0, item.TrackGainDb / 20.0);
         _envelopeProvider = new DeckGainAndEnvelopeSampleProvider(pipeline, linearGain, () => CurrentStreamMs >= _endPositionMs);
+        if (item.FadeInMs > 0)
+        {
+            _envelopeProvider.BeginFadeIn(item.FadeInMs);
+        }
     }
 
     public void BeginFadeIn(int durationMs) => _envelopeProvider.BeginFadeIn(durationMs);
@@ -264,8 +272,22 @@ internal sealed class MasterMeterAndGainSampleProvider : ISampleProvider
     private double _masterGainDb;
     private float _duckingLinearGain = 1.0f;
     private double _duckingDb;
+    private float _limiterCeilingLinear = 0.89125f; // -1.0 dBTP broadcast ceiling
+    private double _limiterCeilingDb = -1.0;
+    private float _limiterGain = 1.0f;
 
     public WaveFormat WaveFormat => _source.WaveFormat;
+    public bool IsLimiterEnabled { get; set; } = true;
+
+    public double LimiterCeilingDb
+    {
+        get => _limiterCeilingDb;
+        set
+        {
+            _limiterCeilingDb = Math.Clamp(value, -12.0, -0.1);
+            _limiterCeilingLinear = (float)Math.Pow(10.0, _limiterCeilingDb / 20.0);
+        }
+    }
 
     public double MasterGainDb
     {
@@ -310,19 +332,42 @@ internal sealed class MasterMeterAndGainSampleProvider : ISampleProvider
         float maxLeft = 0f;
         float maxRight = 0f;
         float gain = _masterLinearGain * _duckingLinearGain;
+        bool limit = IsLimiterEnabled;
+        float ceiling = _limiterCeilingLinear;
+        float releaseCoeff = 1.0f - MathF.Exp(-1.0f / (Math.Max(8000, WaveFormat.SampleRate) * 0.060f)); // 60ms smooth broadcast release
 
         for (int i = 0; i < read; i += 2)
         {
-            float l = Math.Clamp(buffer[offset + i] * gain, -1.0f, 1.0f);
+            float l = buffer[offset + i] * gain;
+            float r = (i + 1 < read) ? buffer[offset + i + 1] * gain : l;
+
+            if (limit)
+            {
+                float framePeak = MathF.Max(MathF.Abs(l), MathF.Abs(r));
+                float desiredGain = framePeak > ceiling ? (ceiling / framePeak) : 1.0f;
+                // Instant attack, smooth broadcast release to eliminate pumping and hard clipping
+                if (desiredGain < _limiterGain)
+                    _limiterGain = desiredGain;
+                else
+                    _limiterGain += (desiredGain - _limiterGain) * releaseCoeff;
+
+                l = Math.Clamp(l * _limiterGain, -ceiling, ceiling);
+                r = Math.Clamp(r * _limiterGain, -ceiling, ceiling);
+            }
+            else
+            {
+                l = Math.Clamp(l, -1.0f, 1.0f);
+                r = Math.Clamp(r, -1.0f, 1.0f);
+            }
+
             buffer[offset + i] = l;
-            float absL = Math.Abs(l);
+            float absL = MathF.Abs(l);
             if (absL > maxLeft) maxLeft = absL;
 
             if (i + 1 < read)
             {
-                float r = Math.Clamp(buffer[offset + i + 1] * gain, -1.0f, 1.0f);
                 buffer[offset + i + 1] = r;
-                float absR = Math.Abs(r);
+                float absR = MathF.Abs(r);
                 if (absR > maxRight) maxRight = absR;
             }
         }

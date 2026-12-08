@@ -15,6 +15,7 @@ public sealed class PlayoutOrchestrator : IDisposable
     private readonly IAudioEngine _audioEngine;
     private readonly PlayoutRepository _repository;
     private readonly BroadcastScheduleEvaluator _scheduler;
+    private readonly NowPlayingExporter _nowPlayingExporter;
     private readonly SemaphoreSlim _queueLock = new(1, 1);
     private readonly ConcurrentDictionary<string, string> _activeAlerts = new();
 
@@ -26,6 +27,8 @@ public sealed class PlayoutOrchestrator : IDisposable
     public OperatingMode OperatingMode { get; private set; } = OperatingMode.Automated;
     public ModeTransitionPolicy TransitionPolicy { get; set; } = ModeTransitionPolicy.FinishCurrentTrackThenApply;
     public bool AutoFallbackOnSilence { get; set; } = true;
+    public bool RepeatTrackEnabled { get; set; }
+    public bool RepeatPlaylistEnabled { get; set; } = true;
     public TimeAnnouncerConfigDto TimeAnnouncerConfig { get; private set; } = new();
     public string RtmsSyncStatus { get; set; } = "Ready";
     public int PendingRtmsSyncCount { get; set; }
@@ -33,15 +36,23 @@ public sealed class PlayoutOrchestrator : IDisposable
     public event EventHandler<PlaybackTelemetryDto>? TelemetryUpdated;
     public event EventHandler<IReadOnlyList<QueueItemDto>>? QueueUpdated;
     public event EventHandler<PlaybackLogDto>? PlaybackLogged;
+    public event EventHandler<DomainStateChangedDto>? DomainStateChanged;
+
+    public void NotifyDomainChanged(string domain, string? entityId = null, string summary = "")
+    {
+        DomainStateChanged?.Invoke(this, new DomainStateChangedDto(domain, entityId, summary, DateTime.UtcNow));
+    }
 
     public PlayoutOrchestrator(
         IAudioEngine audioEngine,
         PlayoutRepository repository,
-        BroadcastScheduleEvaluator scheduler)
+        BroadcastScheduleEvaluator scheduler,
+        NowPlayingExporter? nowPlayingExporter = null)
     {
         _audioEngine = audioEngine;
         _repository = repository;
         _scheduler = scheduler;
+        _nowPlayingExporter = nowPlayingExporter ?? new NowPlayingExporter(repository);
 
         _audioEngine.PlaybackStarted += OnEnginePlaybackStarted;
         _audioEngine.PlaybackCompleted += OnEnginePlaybackCompleted;
@@ -62,6 +73,14 @@ public sealed class PlayoutOrchestrator : IDisposable
         {
             OperatingMode = mode;
         }
+
+        string? repTrack = await _repository.GetSettingAsync("RepeatTrackEnabled", ct);
+        if (bool.TryParse(repTrack, out bool rt)) RepeatTrackEnabled = rt;
+
+        string? repPl = await _repository.GetSettingAsync("RepeatPlaylistEnabled", ct);
+        if (bool.TryParse(repPl, out bool rp)) RepeatPlaylistEnabled = rp;
+
+        await _nowPlayingExporter.LoadConfigAsync(ct);
 
         string? savedTimeConfigJson = await _repository.GetSettingAsync("TimeAnnouncerConfigJson", ct);
         if (!string.IsNullOrWhiteSpace(savedTimeConfigJson))
@@ -150,6 +169,9 @@ public sealed class PlayoutOrchestrator : IDisposable
             DurationMs = media.DurationMs,
             CustomStartMs = media.CueInMs,
             CustomEndMs = media.CueOutMs,
+            EomMs = media.EomMs,
+            FadeInMs = media.FadeInMs,
+            FadeOutMs = media.FadeOutMs,
             CrossfadeMs = media.CategoryId == (int)MediaCategoryType.Advertisements ? 0 : _audioEngine.DefaultCrossfadeMs,
             TrackGainDb = media.TrackGainDb,
             Source = source,
@@ -364,6 +386,9 @@ public sealed class PlayoutOrchestrator : IDisposable
             DurationMs = media.DurationMs,
             CustomStartMs = media.CueInMs,
             CustomEndMs = media.CueOutMs,
+            EomMs = media.EomMs,
+            FadeInMs = media.FadeInMs,
+            FadeOutMs = media.FadeOutMs,
             CrossfadeMs = media.CategoryId == (int)MediaCategoryType.Advertisements ? 0 : _audioEngine.DefaultCrossfadeMs,
             TrackGainDb = media.TrackGainDb,
             Source = source,
@@ -496,6 +521,25 @@ public sealed class PlayoutOrchestrator : IDisposable
         BroadcastTelemetry();
     }
 
+    public async Task EnqueueGeneratedClockItemsAsync(IReadOnlyList<QueueItemDto> items, bool replaceExisting = false, CancellationToken ct = default)
+    {
+        await _queueLock.WaitAsync(ct);
+        try
+        {
+            if (replaceExisting) _queue.Clear();
+            _queue.AddRange(items);
+            ReindexQueuePositions();
+            await _repository.SaveQueueAsync(_queue, ct);
+        }
+        finally
+        {
+            _queueLock.Release();
+        }
+        QueueUpdated?.Invoke(this, _queue.ToList());
+        BroadcastTelemetry();
+        _ = PreCueHeadOfQueueAsync();
+    }
+
     public void NotifyOperatorStopped()
     {
         _hasOperatorStartedAutomation = false;
@@ -523,6 +567,23 @@ public sealed class PlayoutOrchestrator : IDisposable
         BroadcastTelemetry();
     }
 
+    private async Task PreCueHeadOfQueueAsync()
+    {
+        try
+        {
+            QueueItemDto? head = null;
+            await _queueLock.WaitAsync();
+            try { head = _queue.FirstOrDefault(); }
+            finally { _queueLock.Release(); }
+
+            if (head != null && !head.FilePath.StartsWith("rotator://", StringComparison.OrdinalIgnoreCase))
+            {
+                await _audioEngine.PreCueNextItemAsync(head);
+            }
+        }
+        catch { }
+    }
+
     public async Task PlayNextFromQueueAsync(bool crossfade = false, CancellationToken ct = default)
     {
         _hasOperatorStartedAutomation = true;
@@ -530,28 +591,36 @@ public sealed class PlayoutOrchestrator : IDisposable
         {
             QueueItemDto? nextItem = null;
 
-            await _queueLock.WaitAsync(ct);
-            try
+            // Honour Repeat Track mode when active
+            if (RepeatTrackEnabled && _audioEngine.CurrentItem != null)
             {
-                if (_queue.Count == 0)
+                nextItem = _audioEngine.CurrentItem with { Id = Guid.NewGuid().ToString("N") };
+            }
+            else
+            {
+                await _queueLock.WaitAsync(ct);
+                try
                 {
-                    await RefillQueueFromFallbackPlaylistLockedAsync(ct);
+                    if (_queue.Count == 0 && RepeatPlaylistEnabled)
+                    {
+                        await RefillQueueFromFallbackPlaylistLockedAsync(ct);
+                    }
+
+                    if (_queue.Count > 0)
+                    {
+                        nextItem = _queue[0];
+                        _queue.RemoveAt(0);
+                        ReindexQueuePositions();
+                        await _repository.SaveQueueAsync(_queue, ct);
+                    }
+                }
+                finally
+                {
+                    _queueLock.Release();
                 }
 
-                if (_queue.Count > 0)
-                {
-                    nextItem = _queue[0];
-                    _queue.RemoveAt(0);
-                    ReindexQueuePositions();
-                    await _repository.SaveQueueAsync(_queue, ct);
-                }
+                QueueUpdated?.Invoke(this, _queue.ToList());
             }
-            finally
-            {
-                _queueLock.Release();
-            }
-
-            QueueUpdated?.Invoke(this, _queue.ToList());
 
             if (nextItem == null)
             {
@@ -561,9 +630,86 @@ public sealed class PlayoutOrchestrator : IDisposable
 
             try
             {
-                await _audioEngine.PlayItemAsync(nextItem, crossfadeFromActive: crossfade, cancellationToken: ct);
+                // 1. On-air Rotator resolution & Date/Window restriction enforcement
+                var extended = await _repository.GetMediaExtendedByIdAsync(nextItem.MediaId, ct);
+                if (extended != null)
+                {
+                    var nowUtc = DateTime.UtcNow;
+                    if ((extended.StartDateUtc.HasValue && nowUtc < extended.StartDateUtc.Value) ||
+                        (extended.StopDateUtc.HasValue && nowUtc > extended.StopDateUtc.Value))
+                    {
+                        await _repository.RecordActivityLogAsync("PLAYOUT", "Scheduler", "RESTRICTION_SKIP",
+                            $"Skipped '{nextItem.Title}' outside valid air dates ({extended.StartDateUtc:yyyy-MM-dd}..{extended.StopDateUtc:yyyy-MM-dd})",
+                            "Media", nextItem.MediaId, ct);
+                        continue;
+                    }
+
+                    if (extended.AssetType == MediaAssetType.Rotator || nextItem.FilePath.StartsWith("rotator://", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var resolved = await _repository.ResolveNextRotatorMemberAsync(extended.Id, ct);
+                        if (resolved == null)
+                        {
+                            _activeAlerts["ROTATOR_EMPTY"] = $"Rotator '{nextItem.Title}' has no eligible playable members.";
+                            await _repository.RecordErrorLogAsync("WARNING", "PlayoutOrchestrator", $"Rotator '{nextItem.Title}' resolved no playable member.", null, ct);
+                            continue;
+                        }
+
+                        nextItem = nextItem with
+                        {
+                            MediaId = resolved.Id,
+                            MediaNumber = resolved.MediaNumber,
+                            Title = resolved.Title,
+                            Artist = resolved.Artist,
+                            CategoryName = resolved.CategoryName,
+                            FilePath = resolved.FilePath,
+                            DurationMs = resolved.DurationMs,
+                            CustomStartMs = resolved.CueInMs,
+                            CustomEndMs = resolved.CueOutMs,
+                            EomMs = resolved.EomMs,
+                            FadeInMs = resolved.FadeInMs,
+                            FadeOutMs = resolved.FadeOutMs,
+                            TrackGainDb = resolved.TrackGainDb,
+                            AddedBy = $"ROTATOR:{extended.MediaNumber}"
+                        };
+                    }
+                    else if (nextItem.EomMs == 0 && extended.EomMs > 0)
+                    {
+                        nextItem = nextItem with
+                        {
+                            EomMs = extended.EomMs,
+                            FadeInMs = nextItem.FadeInMs > 0 ? nextItem.FadeInMs : extended.FadeInMs,
+                            FadeOutMs = nextItem.FadeOutMs > 0 ? nextItem.FadeOutMs : extended.FadeOutMs
+                        };
+                    }
+                }
+
+                // 2. Voice-Track SEG Transition execution (non-destructive overlap & fades)
+                int? customCrossfadeMs = null;
+                if (nextItem.IsVoiceTrack)
+                {
+                    var vtSession = await _repository.GetVoiceTrackSessionByPlaylistEntryAsync(nextItem.Id, ct);
+                    if (vtSession?.Transition != null)
+                    {
+                        var tr = vtSession.Transition;
+                        customCrossfadeMs = (int)Math.Clamp(tr.PrevToVtOverlapMs, 0, 15000);
+                        nextItem = nextItem with
+                        {
+                            CustomStartMs = tr.VtStartOffsetMs,
+                            CustomEndMs = tr.VtEndOffsetMs > tr.VtStartOffsetMs ? tr.VtEndOffsetMs : nextItem.CustomEndMs,
+                            FadeInMs = tr.VtFadeInMs,
+                            FadeOutMs = tr.VtFadeOutMs,
+                            CrossfadeMs = (int)Math.Clamp(tr.VtToNextOverlapMs, 0, 15000)
+                        };
+                    }
+                }
+
+                await _audioEngine.PlayItemAsync(nextItem, crossfadeFromActive: crossfade, customCrossfadeMs: customCrossfadeMs, cancellationToken: ct);
                 _activeAlerts.TryRemove("PLAYBACK_ERROR", out _);
+                _activeAlerts.TryRemove("ROTATOR_EMPTY", out _);
                 BroadcastTelemetry();
+
+                // 3. Pre-cue next queue item in RAM for zero-latency transition
+                _ = PreCueHeadOfQueueAsync();
                 return;
             }
             catch (Exception ex)
@@ -926,11 +1072,7 @@ public sealed class PlayoutOrchestrator : IDisposable
             string trackLine = string.IsNullOrWhiteSpace(e.Item.Artist)
                 ? $"[{(e.Item.Position > 0 ? e.Item.Position : 1)}] {e.Item.Title}"
                 : $"[{(e.Item.Position > 0 ? e.Item.Position : 1)}] {e.Item.Artist} - {e.Item.Title}";
-            await _repository.RecordActivityLogAsync("PLAYOUT", "Deck", "TRACK_PLAY", trackLine, "Media", e.Item.MediaId);
-            string displayTrack = string.IsNullOrWhiteSpace(e.Item.Artist)
-                ? $"[{Math.Max(1, e.Item.Position)}] {e.Item.Title}"
-                : $"[{Math.Max(1, e.Item.Position)}] {e.Item.Artist} - {e.Item.Title}";
-            await _repository.RecordActivityLogAsync("PLAYOUT", "AudioEngine", "TRACK_PLAY", displayTrack, "Media", e.Item.MediaId);
+            await _repository.RecordActivityLogAsync("PLAYOUT", "AudioEngine", "TRACK_PLAY", trackLine, "Media", e.Item.MediaId);
             if (!string.IsNullOrWhiteSpace(e.Item.ScheduleEventId))
             {
                 await _repository.UpdateScheduleEventStatusAsync(e.Item.ScheduleEventId, PlaybackRecordStatus.Started, e.PlaybackEventId);
@@ -938,8 +1080,13 @@ public sealed class PlayoutOrchestrator : IDisposable
 
             PlaybackLogged?.Invoke(this, startLog);
             BroadcastTelemetry();
+            _ = _nowPlayingExporter.ExportNowPlayingAsync(e.Item, TimeAnnouncerConfig.StationName);
         }
-        catch { }
+        catch (Exception ex)
+        {
+            _activeAlerts["ORCHESTRATOR_START_ERR"] = $"Playback start logging error: {ex.Message}";
+            try { await _repository.RecordErrorLogAsync("ERROR", "PlayoutOrchestrator", "OnEnginePlaybackStarted failed", ex.ToString()); } catch { }
+        }
     }
 
     private async void OnEnginePlaybackCompleted(object? sender, AudioPlaybackCompletedEventArgs e)
@@ -992,7 +1139,11 @@ public sealed class PlayoutOrchestrator : IDisposable
                 BroadcastTelemetry();
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            _activeAlerts["ORCHESTRATOR_COMPLETE_ERR"] = $"Track completion handler error: {ex.Message}";
+            try { await _repository.RecordErrorLogAsync("ERROR", "PlayoutOrchestrator", "OnEnginePlaybackCompleted failed", ex.ToString()); } catch { }
+        }
     }
 
     private void OnEnginePositionChanged(object? sender, AudioPositionChangedEventArgs e)
@@ -1002,9 +1153,17 @@ public sealed class PlayoutOrchestrator : IDisposable
 
     private async void OnEngineCrossfadePointReached(object? sender, AudioCrossfadeTriggerEventArgs e)
     {
-        if (_hasOperatorStartedAutomation && OperatingMode == OperatingMode.Automated)
+        try
         {
-            await PlayNextFromQueueAsync(crossfade: true);
+            if (_hasOperatorStartedAutomation && OperatingMode == OperatingMode.Automated)
+            {
+                await PlayNextFromQueueAsync(crossfade: true);
+            }
+        }
+        catch (Exception ex)
+        {
+            _activeAlerts["ORCHESTRATOR_XFADE_ERR"] = $"Crossfade transition error: {ex.Message}";
+            try { await _repository.RecordErrorLogAsync("ERROR", "PlayoutOrchestrator", "OnEngineCrossfadePointReached failed", ex.ToString()); } catch { }
         }
     }
 
@@ -1080,6 +1239,13 @@ public sealed class PlayoutOrchestrator : IDisposable
         long elapsed = _audioEngine.ElapsedMs;
         double progress = total > 0 ? Math.Clamp((double)elapsed * 100.0 / total, 0.0, 100.0) : 0.0;
 
+        var pfl = _audioEngine.GetPrelistenStatus();
+        var alerts = _activeAlerts.Values.ToList();
+        if (_audioEngine.IsPflSharingMainOutputDevice && pfl.Status == PlaybackStatus.Playing)
+        {
+            alerts.Add("PFL / Cue is sharing the Main Program audio output device — assign a separate Headphone Monitor device in Devices.");
+        }
+
         return new PlaybackTelemetryDto
         {
             OperatingMode = OperatingMode,
@@ -1097,14 +1263,14 @@ public sealed class PlayoutOrchestrator : IDisposable
             IsLiveInputActive = _audioEngine.IsLiveInputEnabled,
             IsTimeAnnouncerEnabled = TimeAnnouncerConfig.Enabled && TimeAnnouncerConfig.Interval != TimeAnnouncementInterval.Disabled,
             NextTimeAnnouncementSummary = ComputeNextTimeAnnouncementSummary(),
-            Prelisten = _audioEngine.GetPrelistenStatus(),
+            Prelisten = pfl,
             IsSilenceDetected = _activeAlerts.ContainsKey("SILENCE_ALERT"),
             ActiveOutputDevice = _audioEngine.ActiveOutputDeviceName,
             IsUsingBackupOutput = _audioEngine.IsUsingBackupOutput,
             RtmsSyncStatus = RtmsSyncStatus,
             PendingRtmsSyncCount = PendingRtmsSyncCount,
             ServerTimestampUtc = DateTime.UtcNow,
-            ActiveAlerts = _activeAlerts.Values.ToArray(),
+            ActiveAlerts = alerts.ToArray(),
             ActiveCarts = _audioEngine.GetActiveCartPlaybacks()
         };
     }

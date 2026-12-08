@@ -391,6 +391,184 @@ public sealed class PlayoutAndRtmsIntegrationTests : IDisposable
         Assert.Equal("Live Morning VT", updatedVt.Title);
     }
 
+    [Fact]
+    public async Task Tier1SyncAndAudio_PreCuesNextDeck_LimitsMasterBus_AndResolvesRotatorOnAir()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string wavHot = Path.Combine(_tempDir, "tier1_hot.wav");
+        string wavNext = Path.Combine(_tempDir, "tier1_next.wav");
+        string wavRotMember = Path.Combine(_tempDir, "tier1_rot_member.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavHot, 3000, 440.0, amplitude: 0.95f);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavNext, 3000, 523.25, amplitude: 0.5f);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavRotMember, 2500, 659.25, amplitude: 0.5f);
+
+        var mHot = new MediaItemDto { Id = "T1-HOT", MediaNumber = "MUS-801", Title = "Hot Track", FilePath = wavHot, DurationMs = 3000 };
+        var mNext = new MediaItemDto { Id = "T1-NEXT", MediaNumber = "MUS-802", Title = "Pre-Cued Next Track", FilePath = wavNext, DurationMs = 3000 };
+        var mRotMember = new MediaItemDto { Id = "T1-RM1", MediaNumber = "SWP-803", Title = "Actual Sweeper Member", FilePath = wavRotMember, DurationMs = 2500 };
+        var mRotator = new MediaItemDto { Id = "T1-ROT", MediaNumber = "ROT-800", Title = "Top Of Hour Rotator", AssetType = MediaAssetType.Rotator, FilePath = "rotator://T1-ROT", Format = "ROTATOR", DurationMs = 2500 };
+
+        await _repo.UpsertMediaItemAsync(mHot);
+        await _repo.UpsertMediaItemAsync(mNext);
+        await _repo.UpsertMediaItemAsync(mRotMember);
+        await _repo.UpsertMediaItemAsync(mRotator);
+        await _repo.UpdateAudioEditorExtendedMetadataAsync(mRotator);
+        await _repo.SaveRotatorMembersAsync("T1-ROT", new[] { new RotatorMemberDto { MemberMediaId = "T1-RM1", SortOrder = 0, IsEnabled = true } });
+
+        await using var engine = new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0, DefaultCrossfadeMs = 0, IsMasterLimiterEnabled = true, MasterLimiterCeilingDb = -1.0, MasterVolumeDb = 12.0 };
+        await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+        using var orchestrator = new PlayoutOrchestrator(engine, _repo, new BroadcastScheduleEvaluator(_repo));
+        await orchestrator.InitializeAsync();
+
+        await orchestrator.EnqueueMediaAsync(mHot);
+        await orchestrator.EnqueueMediaAsync(mNext);
+        await orchestrator.EnqueueMediaAsync(mRotator);
+
+        var qBefore = await orchestrator.GetQueueSnapshotAsync();
+        string expectedPreCueId = qBefore[1].Id;
+
+        await orchestrator.PlayNextFromQueueAsync();
+        await Task.Delay(250);
+
+        // 1. Broadcast True-Peak Limiter holds +12dB hot signal cleanly at <= -0.9 dBTP (never clips to 0 dBFS!)
+        Assert.InRange(engine.LeftPeakDb, -2.5, -0.9);
+        Assert.InRange(engine.RightPeakDb, -2.5, -0.9);
+
+        // 2. Next queue item was pre-cued in RAM automatically
+        Assert.Equal(expectedPreCueId, engine.PreCuedQueueItemId);
+
+        // 3. RepeatTrackEnabled replays T1-HOT instead of advancing
+        orchestrator.RepeatTrackEnabled = true;
+        await orchestrator.PlayNextFromQueueAsync();
+        Assert.Equal("T1-HOT", engine.CurrentItem?.MediaId);
+
+        // 4. Disable repeat -> advance to T1-NEXT (consuming pre-cued deck) -> advance to T1-ROT (resolving to T1-RM1 on-air!)
+        orchestrator.RepeatTrackEnabled = false;
+        await orchestrator.PlayNextFromQueueAsync();
+        Assert.Equal("T1-NEXT", engine.CurrentItem?.MediaId);
+
+        await orchestrator.PlayNextFromQueueAsync();
+        Assert.Equal("T1-RM1", engine.CurrentItem?.MediaId);
+        Assert.Equal("Actual Sweeper Member", engine.CurrentItem?.Title);
+    }
+
+    [Fact]
+    public async Task Tier2FormatClockAndNowPlaying_EnforcesArtistSeparationAndExportsRdsAtomically()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string wav1 = Path.Combine(_tempDir, "clk_a1.wav");
+        string wav2 = Path.Combine(_tempDir, "clk_a2.wav");
+        string wav3 = Path.Combine(_tempDir, "clk_b1.wav");
+        string wav4 = Path.Combine(_tempDir, "clk_c1.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wav1, 180_000 / 60, 440.0);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wav2, 180_000 / 60, 466.0);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wav3, 180_000 / 60, 523.0);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wav4, 180_000 / 60, 587.0);
+
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "CLK-M1", MediaNumber = "MUS-1", Title = "Song One", Artist = "Artist Alpha", CategoryId = 1, FilePath = wav1, DurationMs = 240_000 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "CLK-M2", MediaNumber = "MUS-2", Title = "Song Two", Artist = "Artist Alpha", CategoryId = 1, FilePath = wav2, DurationMs = 240_000 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "CLK-M3", MediaNumber = "MUS-3", Title = "Song Three", Artist = "Artist Beta", CategoryId = 1, FilePath = wav3, DurationMs = 240_000 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "CLK-M4", MediaNumber = "MUS-4", Title = "Song Four", Artist = "Artist Gamma", CategoryId = 1, FilePath = wav4, DurationMs = 240_000 });
+
+        var clock = new FormatClockDto
+        {
+            Id = "CLK-TEST-1",
+            Name = "Morning Drive Test Clock",
+            TargetDurationMinutes = 12,
+            ArtistSeparationMinutes = 60,
+            TitleSeparationMinutes = 120,
+            Slots = new List<FormatClockSlotDto>
+            {
+                new() { SlotOrder = 1, CategoryId = 1, CategoryName = "Music", SlotType = "Category", CrossfadeMs = 1500 },
+                new() { SlotOrder = 2, CategoryId = 10, CategoryName = "Voice Tracks", SlotType = "VoiceTrack", CrossfadeMs = 1200 },
+                new() { SlotOrder = 3, CategoryId = 1, CategoryName = "Music", SlotType = "Category", CrossfadeMs = 1500 },
+                new() { SlotOrder = 4, CategoryId = 1, CategoryName = "Music", SlotType = "Category", CrossfadeMs = 1500 }
+            }
+        };
+        await _repo.SaveFormatClockAsync(clock);
+
+        var generator = new FormatClockGenerator(_repo);
+        var genRes = await generator.GenerateHourLogAsync("CLK-TEST-1");
+        Assert.True(genRes.Ok);
+        Assert.True(genRes.GeneratedCount >= 4);
+
+        // Verify no consecutive music tracks share the same artist
+        var musicItems = genRes.Items.Where(i => !i.IsVoiceTrack).Take(3).ToList();
+        Assert.Equal(3, musicItems.Select(m => m.Artist).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+
+        // Verify generated Voice Track slot is linked to its adjacent prev/next media
+        var vtSlot = genRes.Items.First(i => i.IsVoiceTrack);
+        Assert.False(string.IsNullOrWhiteSpace(vtSlot.LinkedPrevMediaId));
+        Assert.False(string.IsNullOrWhiteSpace(vtSlot.LinkedNextMediaId));
+
+        // Verify Now-Playing RDS / JSON atomic export + commercial masking
+        string txtPath = Path.Combine(_tempDir, "now_playing.txt");
+        string jsonPath = Path.Combine(_tempDir, "now_playing.json");
+        var exporter = new NowPlayingExporter(_repo);
+        await exporter.SaveConfigAsync(new NowPlayingExportConfigDto
+        {
+            Enabled = true,
+            TextFilePath = txtPath,
+            JsonFilePath = jsonPath,
+            TextTemplate = "{ARTIST} - {TITLE}",
+            SkipCommercials = true,
+            WebhookEnabled = false
+        });
+
+        var (ok1, _) = await exporter.ExportNowPlayingAsync(musicItems[0], "Krystal 99.5 FM");
+        Assert.True(ok1);
+        Assert.Equal($"{musicItems[0].Artist} - {musicItems[0].Title}", await File.ReadAllTextAsync(txtPath));
+        Assert.Contains(musicItems[0].Title, await File.ReadAllTextAsync(jsonPath));
+
+        var adItem = new QueueItemDto { Title = "Sponsor Spot 30s", Artist = "Client X", CategoryName = "Advertisements", Source = PlaybackSourceType.CommercialBreak };
+        var (ok2, _) = await exporter.ExportNowPlayingAsync(adItem, "Krystal 99.5 FM");
+        Assert.True(ok2);
+        Assert.Equal("Krystal 99.5 FM - Commercial Break", await File.ReadAllTextAsync(txtPath));
+    }
+
+    [Fact]
+    public async Task Tier3Maintenance_OnlineBackupAndMediaIntegrityScanner_DetectsMissingAndRecoveredFiles()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string wavPath = Path.Combine(_tempDir, "tier3_track.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavPath, 1500, 440.0);
+
+        await _repo.UpsertMediaItemAsync(new MediaItemDto
+        {
+            Id = "T3-M1",
+            MediaNumber = "MUS-901",
+            Title = "Integrity Test Track",
+            FilePath = wavPath,
+            DurationMs = 1500
+        });
+
+        await using var engine = new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0 };
+        await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+        using var orchestrator = new PlayoutOrchestrator(engine, _repo, new BroadcastScheduleEvaluator(_repo));
+        await orchestrator.InitializeAsync();
+        var maintenance = new BroadcastMaintenanceService(_repo, orchestrator);
+
+        // 1. Online hot backup creates a real readable SQLite backup file
+        var backupStatus = await maintenance.RunOnlineBackupAsync(retainCount: 3, operatedBy: "TEST");
+        Assert.True(File.Exists(backupStatus.LastBackupPath));
+        Assert.True(new FileInfo(backupStatus.LastBackupPath).Length > 4096);
+        Assert.True(backupStatus.RetainedBackupCount >= 1);
+
+        // 2. Delete the audio file on disk -> Integrity Scanner detects missing and updates SQLite
+        File.Delete(wavPath);
+        var scanMissing = await maintenance.RunMediaIntegrityScanAsync("TEST");
+        Assert.Equal(1, scanMissing.MissingAssetsCount);
+        var mMissing = await _repo.GetMediaByIdAsync("T3-M1");
+        Assert.True(mMissing!.IsMissing);
+
+        // 3. Restore the file on disk -> Integrity Scanner recovers it automatically
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavPath, 1500, 440.0);
+        var scanRecovered = await maintenance.RunMediaIntegrityScanAsync("TEST");
+        Assert.Equal(0, scanRecovered.MissingAssetsCount);
+        Assert.Equal(1, scanRecovered.RecoveredAssetsCount);
+        var mRecovered = await _repo.GetMediaByIdAsync("T3-M1");
+        Assert.False(mRecovered!.IsMissing);
+    }
+
     public void Dispose()
     {
         _repo.Dispose();

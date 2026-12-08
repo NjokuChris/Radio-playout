@@ -91,6 +91,7 @@ public partial class MainWindow : Window
         _client.TelemetryReceived += OnTelemetryReceived;
         _client.QueueReceived += OnQueueReceived;
         _client.PlaybackLogged += OnPlaybackLogged;
+        _client.DomainStateChanged += OnDomainStateChanged;
         _client.ConnectionStateChanged += OnConnectionStateChanged;
 
         _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
@@ -158,6 +159,7 @@ public partial class MainWindow : Window
 
         StudioVoiceTrackerWidget.AttachServiceClient(_client, StationIdentityText.Text);
         StudioVoiceTrackerWidget.OnLiveQueueUpdated(_liveQueueCache);
+        _ = LoadTier2DataAsync();
         StudioVoiceTrackerWidget.VoiceTrackSaved += session =>
         {
             _ = AdvancedPlaylistWidget.RefreshAsync();
@@ -1074,6 +1076,38 @@ public partial class MainWindow : Window
         });
     }
 
+    private void OnDomainStateChanged(DomainStateChangedDto change)
+    {
+        Dispatcher.InvokeAsync(async () =>
+        {
+            try
+            {
+                switch (change.Domain.ToLowerInvariant())
+                {
+                    case "media":
+                        await AdvancedLibraryWidget.RefreshAsync();
+                        await RefreshStudioQuickSearchAsync();
+                        break;
+                    case "cartwall":
+                        await StudioCartwallWidget.RefreshAsync();
+                        break;
+                    case "playlists":
+                    case "voicetracks":
+                        await AdvancedPlaylistWidget.RefreshAsync();
+                        break;
+                    case "reconnect":
+                        await RefreshAllTabsAsync();
+                        await AdvancedPlaylistWidget.RefreshAsync();
+                        await AdvancedLibraryWidget.RefreshAsync();
+                        await StudioCartwallWidget.RefreshAsync();
+                        FooterStatusText.Text = "✔ Reconnected to KrystalPlayoutService — full studio state synchronized.";
+                        break;
+                }
+            }
+            catch { }
+        });
+    }
+
     private void OnConnectionStateChanged(bool connected)
     {
         Dispatcher.InvokeAsync(() =>
@@ -1127,14 +1161,14 @@ public partial class MainWindow : Window
         if (t.OperatingMode == OperatingMode.Automated)
         {
             ModeBadgeBorder.Background = new SolidColorBrush(Color.FromRgb(0, 200, 83));
-            ModeBadgeText.Text = "AUTO PLAYOUT";
-            ToggleModeButton.Content = "⇄ LIVE ASSIST";
+            ModeBadgeText.Text = "AUTOMATIC";
+            ToggleModeButton.Content = "⇄ MANUAL";
         }
         else
         {
             ModeBadgeBorder.Background = new SolidColorBrush(Color.FromRgb(255, 179, 0));
-            ModeBadgeText.Text = "LIVE ASSIST";
-            ToggleModeButton.Content = "⇄ AUTO MODE";
+            ModeBadgeText.Text = "MANUAL";
+            ToggleModeButton.Content = "⇄ AUTOMATIC";
         }
 
         // 3. Microphone / Live Input State
@@ -1725,8 +1759,8 @@ public partial class MainWindow : Window
         bool enabled = StopAfterTrackToggleBtn.IsChecked == true;
         await _client.SetModeAsync(enabled ? OperatingMode.LiveAssist : OperatingMode.Automated);
         FooterStatusText.Text = enabled
-            ? "Stop after current track: Enabled (Live Assist)"
-            : "Stop after current track: Disabled (Auto Playout)";
+            ? "Stop after current track: Enabled (Manual)"
+            : "Stop after current track: Disabled (Automatic)";
     }
 
     private async void ShufflePlaylistToggle_Click(object sender, RoutedEventArgs e)
@@ -4262,6 +4296,117 @@ public partial class MainWindow : Window
     private async void RefreshAllData_Click(object sender, RoutedEventArgs e) =>
         await RefreshAllTabsAsync();
 
+    // ================= TIER 2: FORMAT CLOCKS & NOW-PLAYING EXPORT HANDLERS =================
+    private async Task LoadTier2DataAsync()
+    {
+        try
+        {
+            var clocks = await _client.GetFormatClocksAsync();
+            FormatClockCombo.ItemsSource = clocks;
+            if (clocks.Count > 0 && FormatClockCombo.SelectedIndex < 0)
+            {
+                FormatClockCombo.SelectedIndex = 0;
+                FormatClockSummaryText.Text = $"{clocks[0].Slots.Count} slots • Artist Sep: {clocks[0].ArtistSeparationMinutes}m • Title Sep: {clocks[0].TitleSeparationMinutes}m";
+            }
+
+            var np = await _client.GetNowPlayingConfigAsync();
+            if (np != null)
+            {
+                SettingNpEnabledCheck.IsChecked = np.Enabled;
+                SettingNpSkipAdsCheck.IsChecked = np.SkipCommercials;
+                SettingNpTextFileBox.Text = np.TextFilePath;
+                SettingNpJsonFileBox.Text = np.JsonFilePath;
+                SettingNpTemplateBox.Text = np.TextTemplate;
+                SettingNpWebhookCheck.IsChecked = np.WebhookEnabled;
+                SettingNpWebhookUrlBox.Text = np.WebhookUrl;
+                NowPlayingStatusText.Text = np.LastExportSummary;
+            }
+        }
+        catch { }
+    }
+
+    private async void GenerateFormatClockAppend_Click(object sender, RoutedEventArgs e) =>
+        await RunFormatClockGenerationAsync(replaceQueue: false);
+
+    private async void GenerateFormatClockReplace_Click(object sender, RoutedEventArgs e) =>
+        await RunFormatClockGenerationAsync(replaceQueue: true);
+
+    private async Task RunFormatClockGenerationAsync(bool replaceQueue)
+    {
+        if (FormatClockCombo.SelectedItem is not FormatClockDto clock)
+        {
+            await LoadTier2DataAsync();
+            clock = FormatClockCombo.SelectedItem as FormatClockDto;
+            if (clock == null) return;
+        }
+
+        var result = await _client.GenerateFormatClockLogAsync(clock.Id, loadToQueue: true, replaceQueue: replaceQueue);
+        if (result == null || !result.Ok)
+        {
+            SchedulerStatusSummaryText.Text = $"⚠ {result?.Message ?? "Failed to generate hour log."}";
+            return;
+        }
+
+        SchedulerStatusSummaryText.Text = $"✔ {result.Message}";
+        FooterStatusText.Text = $"✔ {result.Message}";
+        UpdateQueueGrid(await _client.GetQueueAsync());
+        await AdvancedPlaylistWidget.RefreshAsync();
+    }
+
+    private async void SaveNowPlayingConfig_Click(object sender, RoutedEventArgs e)
+    {
+        var cfg = new NowPlayingExportConfigDto
+        {
+            Enabled = SettingNpEnabledCheck.IsChecked == true,
+            SkipCommercials = SettingNpSkipAdsCheck.IsChecked == true,
+            TextFilePath = SettingNpTextFileBox.Text.Trim(),
+            JsonFilePath = SettingNpJsonFileBox.Text.Trim(),
+            TextTemplate = SettingNpTemplateBox.Text.Trim(),
+            WebhookEnabled = SettingNpWebhookCheck.IsChecked == true,
+            WebhookUrl = SettingNpWebhookUrlBox.Text.Trim()
+        };
+        var saved = await _client.SaveNowPlayingConfigAsync(cfg);
+        NowPlayingStatusText.Text = saved != null ? "✔ Saved Now-Playing Export settings." : "⚠ Save failed.";
+        FooterStatusText.Text = NowPlayingStatusText.Text;
+    }
+
+    private async void TestNowPlayingExport_Click(object sender, RoutedEventArgs e)
+    {
+        SaveNowPlayingConfig_Click(sender, e);
+        var (ok, msg) = await _client.TestNowPlayingExportAsync();
+        NowPlayingStatusText.Text = ok ? $"✔ {msg}" : $"⚠ {msg}";
+        FooterStatusText.Text = NowPlayingStatusText.Text;
+    }
+
+    // ================= TIER 3: MAINTENANCE BACKUPS, INTEGRITY SCAN & GPIO BRIDGE =================
+    private async void RunDatabaseBackupNow_Click(object sender, RoutedEventArgs e)
+    {
+        MaintenanceStatusSummaryText.Text = "Running SQLite WAL online backup...";
+        var status = await _client.RunDatabaseBackupNowAsync();
+        MaintenanceStatusSummaryText.Text = status != null ? $"✔ {status.Summary}" : "⚠ Backup failed.";
+        FooterStatusText.Text = MaintenanceStatusSummaryText.Text;
+    }
+
+    private async void RunMediaIntegrityScan_Click(object sender, RoutedEventArgs e)
+    {
+        MaintenanceStatusSummaryText.Text = "Scanning media library files on disk...";
+        var status = await _client.RunMediaIntegrityScanAsync();
+        MaintenanceStatusSummaryText.Text = status != null ? $"✔ {status.Summary}" : "⚠ Integrity scan failed.";
+        FooterStatusText.Text = MaintenanceStatusSummaryText.Text;
+        await AdvancedLibraryWidget.RefreshAsync();
+    }
+
+    private async void TestGpioButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string rawTag) return;
+        string[] parts = rawTag.Split(':', 2);
+        string cmd = parts[0];
+        string? target = parts.Length > 1 ? parts[1] : null;
+        var res = await _client.TriggerGpioCommandAsync(cmd, target);
+        GpioTestStatusText.Text = res != null ? (res.Ok ? $"✔ {res.Message}" : $"⚠ {res.Message}") : "⚠ GPIO trigger failed.";
+        FooterStatusText.Text = GpioTestStatusText.Text;
+    }
+
     private bool _isClosingConfirmed;
 
     private async void Window_Closing(object sender, System.ComponentModel.CancelEventArgs e)
@@ -4321,6 +4466,7 @@ public partial class MainWindow : Window
         _client.TelemetryReceived -= OnTelemetryReceived;
         _client.QueueReceived -= OnQueueReceived;
         _client.PlaybackLogged -= OnPlaybackLogged;
+        _client.DomainStateChanged -= OnDomainStateChanged;
         _client.ConnectionStateChanged -= OnConnectionStateChanged;
 
         await Task.Run(async () =>

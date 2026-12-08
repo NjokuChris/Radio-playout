@@ -43,7 +43,10 @@ public static class Program
         builder.Services.AddSingleton<IAudioEngine, NaudioBroadcastEngine>();
         builder.Services.AddSingleton<IAudioProductionService, AudioProductionService>();
         builder.Services.AddSingleton<BroadcastScheduleEvaluator>();
+        builder.Services.AddSingleton<FormatClockGenerator>();
+        builder.Services.AddSingleton<NowPlayingExporter>();
         builder.Services.AddSingleton<PlayoutOrchestrator>();
+        builder.Services.AddSingleton<BroadcastMaintenanceService>();
         builder.Services.AddHttpClient<RtmsIntegrationAdapter>(client =>
         {
             client.Timeout = TimeSpan.FromSeconds(3);
@@ -52,6 +55,37 @@ public static class Program
         builder.Services.AddHostedService<KrystalPlayoutBackgroundWorker>();
 
         var app = builder.Build();
+
+        // Tier 3: Enterprise API Key Security Middleware (protects remote/LAN clients when ApiAccessKey is configured)
+        app.Use(async (context, next) =>
+        {
+            if (context.Request.Path.StartsWithSegments("/api/v1") &&
+                !context.Request.Path.StartsWithSegments("/api/v1/health"))
+            {
+                var repo = context.RequestServices.GetRequiredService<PlayoutRepository>();
+                string? configuredKey = await repo.GetSettingAsync("ApiAccessKey");
+                if (!string.IsNullOrWhiteSpace(configuredKey))
+                {
+                    bool isLoopback = context.Connection.RemoteIpAddress != null &&
+                                      System.Net.IPAddress.IsLoopback(context.Connection.RemoteIpAddress);
+                    string? enforceLoopback = await repo.GetSettingAsync("ApiRequireKeyOnLoopback");
+                    bool requireKey = !isLoopback || string.Equals(enforceLoopback, "true", StringComparison.OrdinalIgnoreCase);
+
+                    if (requireKey)
+                    {
+                        string? provided = context.Request.Headers["X-Krystal-Api-Key"].FirstOrDefault();
+                        if (!string.Equals(provided, configuredKey, StringComparison.Ordinal))
+                        {
+                            context.Response.StatusCode = 401;
+                            await context.Response.WriteAsJsonAsync(new { Ok = false, Message = "Unauthorized: valid X-Krystal-Api-Key header required." });
+                            return;
+                        }
+                    }
+                }
+            }
+            await next();
+        });
+
         app.MapKrystalPlayoutApi();
         await app.RunAsync();
     }
@@ -67,29 +101,44 @@ public sealed class KrystalPlayoutBackgroundWorker : BackgroundService
     private readonly PlayoutRepository _repository;
     private readonly IAudioEngine _audioEngine;
     private readonly PlayoutOrchestrator _orchestrator;
+    private readonly BroadcastMaintenanceService _maintenance;
     private readonly RtmsIntegrationAdapter _rtmsAdapter;
     private readonly IHubContext<PlayoutHub> _hubContext;
+    private PlaybackTelemetryDto? _pendingTelemetry;
+    private long _lastTelemetryPushTick;
+    private PlaybackStatus _lastPushedStatus = PlaybackStatus.Stopped;
+    private string _lastPushedEventId = string.Empty;
+    private int _telemetryPumpActive;
 
     public KrystalPlayoutBackgroundWorker(
         PlayoutRepository repository,
         IAudioEngine audioEngine,
         PlayoutOrchestrator orchestrator,
+        BroadcastMaintenanceService maintenance,
         RtmsIntegrationAdapter rtmsAdapter,
         IHubContext<PlayoutHub> hubContext)
     {
         _repository = repository;
         _audioEngine = audioEngine;
         _orchestrator = orchestrator;
+        _maintenance = maintenance;
         _rtmsAdapter = rtmsAdapter;
         _hubContext = hubContext;
 
-        _orchestrator.TelemetryUpdated += async (_, telemetry) =>
+        // Single-writer coalesced telemetry broadcaster: immediate on track/status transitions, ~75ms throttled for continuous VU/clock ticks
+        _orchestrator.TelemetryUpdated += (_, telemetry) =>
         {
-            try
+            Interlocked.Exchange(ref _pendingTelemetry, telemetry);
+            bool isUrgent = telemetry.Status != _lastPushedStatus ||
+                            !string.Equals(telemetry.ActivePlaybackEventId, _lastPushedEventId, StringComparison.Ordinal);
+            long now = Environment.TickCount64;
+            if (!isUrgent && now - Interlocked.Read(ref _lastTelemetryPushTick) < 75)
+                return;
+
+            if (Interlocked.CompareExchange(ref _telemetryPumpActive, 1, 0) == 0)
             {
-                await _hubContext.Clients.All.SendAsync("TelemetryUpdated", telemetry);
+                _ = FlushPendingTelemetryAsync();
             }
-            catch { }
         };
 
         _orchestrator.QueueUpdated += async (_, queue) =>
@@ -109,6 +158,35 @@ public sealed class KrystalPlayoutBackgroundWorker : BackgroundService
             }
             catch { }
         };
+
+        _orchestrator.DomainStateChanged += async (_, change) =>
+        {
+            try
+            {
+                await _hubContext.Clients.All.SendAsync("DomainStateChanged", change);
+            }
+            catch { }
+        };
+    }
+
+    private async Task FlushPendingTelemetryAsync()
+    {
+        try
+        {
+            var t = Interlocked.Exchange(ref _pendingTelemetry, null);
+            if (t != null)
+            {
+                _lastPushedStatus = t.Status;
+                _lastPushedEventId = t.ActivePlaybackEventId;
+                Interlocked.Exchange(ref _lastTelemetryPushTick, Environment.TickCount64);
+                await _hubContext.Clients.All.SendAsync("TelemetryUpdated", t);
+            }
+        }
+        catch { }
+        finally
+        {
+            Interlocked.Exchange(ref _telemetryPumpActive, 0);
+        }
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -134,12 +212,13 @@ public sealed class KrystalPlayoutBackgroundWorker : BackgroundService
                 await _orchestrator.ExecuteSchedulerTickAsync(DateTime.Now, stoppingToken);
 
                 rtmsTickCounter++;
-                if (rtmsTickCounter >= 30) // Every ~30 seconds sync with Krystal RTMS
+                if (rtmsTickCounter >= 30) // Every ~30 seconds sync with Krystal RTMS & check maintenance schedules
                 {
                     rtmsTickCounter = 0;
                     var syncRes = await _rtmsAdapter.SynchronizeAsync(stoppingToken);
                     _orchestrator.RtmsSyncStatus = syncRes.StatusMessage;
                     _orchestrator.PendingRtmsSyncCount = syncRes.PendingOutboundCount;
+                    await _maintenance.ExecutePeriodicMaintenanceIfDueAsync(stoppingToken);
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

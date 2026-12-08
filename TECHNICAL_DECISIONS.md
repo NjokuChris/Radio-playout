@@ -219,5 +219,56 @@ Presenters and producers need a dedicated Voice Tracker workspace to record, pre
 3. **Honest Station Distribution Reporting**:
    - Local station saves report `VoiceTrackDistributionStatus.Distributed`. Authorized manual overrides to external stations require confirmation, log an audit entry (`VOICE_TRACK_DISTRIBUTION_OVERRIDE`), and honestly report `VoiceTrackDistributionStatus.RequiresAttention` because remote multi-station network replication is not yet configured.
 
+---
+
+## ADR-013: Tier 1 Seamless Broadcast Engine, Master True-Peak Limiter & Coalesced SignalR Sync
+
+### Context
+To achieve seamless, jitter-free 24/7 broadcast transitions and rock-solid UI/service synchronization, the playout engine must eliminate cold disk opens at transition points, prevent master-bus clipping during overlapping decks/carts/voice tracks, enforce saved metadata rules (Rotators, EOM, Voice-Track SEG overlaps, Repeat modes, Date restrictions) on-air, and prevent SignalR telemetry flooding or stale UI state after reconnects.
+
+### Decision
+1. **Master True-Peak Limiter & Next-Deck RAM Pre-Cueing**:
+   - Added an instant-attack, 60ms smooth-release stereo-linked limiter (`-1.0 dBTP` default ceiling) to `MasterMeterAndGainSampleProvider`.
+   - Added `IAudioEngine.PreCueNextItemAsync` so `PlayoutOrchestrator` pre-opens the next queue item's decoder immediately after a track starts; `PlayItemAsync` swaps the pre-cued deck in with 0ms disk I/O.
+2. **On-Air Enforcement of Broadcast Rules**:
+   - `PlayoutOrchestrator.PlayNextFromQueueAsync` now enforces `RepeatTrackEnabled` / `RepeatPlaylistEnabled`, `StartDateUtc` / `StopDateUtc` air-window restrictions, `MediaAssetType.Rotator` member resolution, `EomMs` trigger points, and `VoiceTrackTransitionDto` segue overlap curves.
+3. **Coalesced SignalR Telemetry + Domain Events + Reconnect Hydration**:
+   - `KrystalPlayoutBackgroundWorker` coalesces continuous VU/position telemetry to ~75ms while bypassing throttle immediately on track/status transitions.
+   - Added `DomainStateChanged` push notifications (`media`, `cartwall`, `playlists`, `voicetracks`, `settings`) and automatic full-state re-fetch in `StudioServiceClient` on SignalR `Reconnected`.
+
+---
+
+## ADR-014: Tier 2 Format Clocks, Atomic Now-Playing Export & Visual 3-Track Segue Waveforms
+
+### Context
+Professional 24/7 radio stations require automated hour-log generation with artist/title separation rules, reliable external Now-Playing metadata output for RDS encoders/OBS/Icecast/websites without leaking commercial spot filenames, and visual multi-track waveform inspection when fine-tuning Voice-Track segues.
+
+### Decision
+1. **Format Clocks & Music Scheduler (`format_clocks`, `format_clock_slots`, `FormatClockGenerator`)**:
+   - Seeds and persists reusable hour format clocks with configurable `ArtistSeparationMinutes` and `TitleSeparationMinutes`.
+   - Seeds separation history from real recent `playback_logs`, rotates least-recently-played eligible assets, skips missing/expired assets, gracefully counts separation relaxations if the library pool is small, and auto-links generated Voice Track slots to adjacent assets.
+2. **Atomic Now-Playing Exporter (`NowPlayingExporter`)**:
+   - Writes UTF-8 `now_playing.txt` and `now_playing.json` via write-to-temp + `File.Move(overwrite: true)` so external RDS/OBS watchers never read partial files, masks commercial spots when `SkipCommercials = true`, and supports non-blocking HTTP JSON Webhook delivery.
+3. **Visual 3-Track Segue Waveform Canvas**:
+   - Renders real NAudio peaks for Pre-Cut (Amber), Voice Track (Green), and Post-Cut (Cyan) inside `BroadcastVoiceTrackerWidget`'s `SEG` panel, recalculating visual overlap positions live as transition parameters change.
+
+---
+
+## ADR-015: Tier 3 API Security Middleware, Automated Maintenance & GPIO Hardware Bridge
+
+### Context
+24/7 enterprise broadcast studios require automated disaster-recovery backups without pausing SQLite WAL writes, proactive detection of missing/offline NAS audio files, secure remote API access, and deterministic hardware console / StreamDeck fader-start integration.
+
+### Decision
+1. **Non-Breaking API Key Security Middleware**:
+   - Inspects `/api/v1/*` requests (excluding `/api/v1/health`) and enforces `X-Krystal-Api-Key` when `ApiAccessKey` is configured for remote/LAN callers (or loopback when `ApiRequireKeyOnLoopback=true`).
+2. **Automated Maintenance (`BroadcastMaintenanceService`)**:
+   - Uses SQLite's native Online Backup API (`CreateDatabaseBackupAsync`) daily with automatic 14-backup retention pruning, and runs a 15-minute disk integrity scanner that updates `media_files.is_missing` and broadcasts `DomainStateChanged("media")` on any change.
+3. **Hardware Console / GPIO Bridge (`POST /api/v1/gpio/trigger`)**:
+   - Exposes standard broadcast automation triggers (`FADER_START`, `FADER_STOP`, `MIC_ON`, `MIC_OFF`, `CART_FIRE`, `TIME_CHECK`) for broadcast consoles, GPIO adapters, and StreamDeck controllers with full `activity_logs` auditing.
+
+
+
+
 
 

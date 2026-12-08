@@ -33,10 +33,13 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
 
     private ActiveDeckChannel? _activeDeck;
     private ActiveDeckChannel? _fadingOutDeck;
+    private ActiveDeckChannel? _preCuedDeck;
     private ActiveDeckChannel? _prelistenDeck;
     private MediaItemDto? _prelistenMedia;
     private PlaybackStatus _prelistenStatus = PlaybackStatus.Stopped;
     private string _monitorOutputDeviceName = "Studio Headphone / Cue Monitor";
+    private string _mainOutputDeviceId = string.Empty;
+    private string _monitorOutputDeviceId = string.Empty;
 
     private WaveInEvent? _liveInputDevice;
     private BufferedWaveProvider? _liveInputBuffer;
@@ -72,6 +75,23 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
     public bool IsLiveInputEnabled { get; private set; }
     public string ActiveOutputDeviceName => _activeOutputDeviceName;
     public bool IsUsingBackupOutput => _usingBackupOutput;
+    public bool IsPflSharingMainOutputDevice =>
+        !string.IsNullOrWhiteSpace(_mainOutputDeviceId) &&
+        string.Equals(_mainOutputDeviceId, _monitorOutputDeviceId, StringComparison.OrdinalIgnoreCase);
+    public string? PreCuedQueueItemId
+    {
+        get { lock (_stateLock) return _preCuedDeck?.Item.Id; }
+    }
+    public bool IsMasterLimiterEnabled
+    {
+        get => _masterBus.IsLimiterEnabled;
+        set => _masterBus.IsLimiterEnabled = value;
+    }
+    public double MasterLimiterCeilingDb
+    {
+        get => _masterBus.LimiterCeilingDb;
+        set => _masterBus.LimiterCeilingDb = value;
+    }
 
     /// <summary>
     /// Time acceleration factor for deterministic automated testing (1.0 = exact real-time wall-clock).
@@ -156,6 +176,7 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
                 wasapi.Init(_prelistenBus);
                 wasapi.Play();
                 _prelistenHardwarePlayer = wasapi;
+                _monitorOutputDeviceId = mmDevice.ID;
                 _monitorOutputDeviceName = $"CUE/PFL: {mmDevice.FriendlyName}";
                 return;
             }
@@ -223,6 +244,7 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
                 wasapi.Init(_masterBus);
                 wasapi.Play();
                 _hardwarePlayer = wasapi;
+                _mainOutputDeviceId = mmDevice.ID;
                 _activeOutputDeviceName = $"WASAPI: {mmDevice.FriendlyName}";
                 _usingBackupOutput = isFailover;
                 return;
@@ -284,50 +306,105 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
         return peaks;
     }
 
+    public Task PreCueNextItemAsync(QueueItemDto? nextItem, CancellationToken cancellationToken = default)
+    {
+        if (nextItem == null || string.IsNullOrWhiteSpace(nextItem.FilePath) || !File.Exists(nextItem.FilePath))
+        {
+            lock (_stateLock)
+            {
+                _preCuedDeck?.Dispose();
+                _preCuedDeck = null;
+            }
+            return Task.CompletedTask;
+        }
+
+        lock (_stateLock)
+        {
+            if (_preCuedDeck != null && string.Equals(_preCuedDeck.Item.Id, nextItem.Id, StringComparison.Ordinal))
+                return Task.CompletedTask;
+        }
+
+        return Task.Run(() =>
+        {
+            try
+            {
+                var stream = BroadcastAudioDecoder.OpenAudioStream(nextItem.FilePath);
+                var deck = new ActiveDeckChannel(Guid.NewGuid().ToString("N"), nextItem, stream, MasterSampleRate, MasterChannels);
+                lock (_stateLock)
+                {
+                    _preCuedDeck?.Dispose();
+                    _preCuedDeck = deck;
+                }
+            }
+            catch
+            {
+                // Pre-cue failure will be surfaced cleanly if/when PlayItemAsync attempts playback
+            }
+        }, cancellationToken);
+    }
+
     public Task<string> PlayItemAsync(QueueItemDto item, bool crossfadeFromActive = false, int? customCrossfadeMs = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(item);
 
-        string playbackEventId = Guid.NewGuid().ToString("N");
         DateTime startedAtUtc = DateTime.UtcNow;
+        ActiveDeckChannel? newDeck = null;
 
-        if (string.IsNullOrWhiteSpace(item.FilePath) || !File.Exists(item.FilePath))
+        // Zero-latency swap: consume pre-cued deck if it matches the requested queue item
+        lock (_stateLock)
         {
-            string err = $"Audio file missing on disk: '{item.FilePath}'";
-            PlaybackCompleted?.Invoke(this, new AudioPlaybackCompletedEventArgs(
-                playbackEventId,
-                item,
-                startedAtUtc,
-                DateTime.UtcNow,
-                0,
-                PlaybackRecordStatus.Failed,
-                _activeOutputDeviceName,
-                err));
-            throw new FileNotFoundException(err, item.FilePath);
+            if (_preCuedDeck != null &&
+                string.Equals(_preCuedDeck.Item.Id, item.Id, StringComparison.Ordinal) &&
+                string.Equals(_preCuedDeck.Item.FilePath, item.FilePath, StringComparison.OrdinalIgnoreCase))
+            {
+                newDeck = _preCuedDeck;
+                _preCuedDeck = null;
+            }
         }
 
-        WaveStream waveStream;
-        try
+        string playbackEventId = newDeck?.PlaybackEventId ?? Guid.NewGuid().ToString("N");
+
+        if (newDeck == null)
         {
-            waveStream = BroadcastAudioDecoder.OpenAudioStream(item.FilePath);
-        }
-        catch (Exception ex)
-        {
-            string err = $"Decoder error for '{item.FilePath}': {ex.Message}";
-            PlaybackCompleted?.Invoke(this, new AudioPlaybackCompletedEventArgs(
-                playbackEventId,
-                item,
-                startedAtUtc,
-                DateTime.UtcNow,
-                0,
-                PlaybackRecordStatus.Failed,
-                _activeOutputDeviceName,
-                err));
-            throw new InvalidDataException(err, ex);
+            if (string.IsNullOrWhiteSpace(item.FilePath) || !File.Exists(item.FilePath))
+            {
+                string err = $"Audio file missing on disk: '{item.FilePath}'";
+                PlaybackCompleted?.Invoke(this, new AudioPlaybackCompletedEventArgs(
+                    playbackEventId,
+                    item,
+                    startedAtUtc,
+                    DateTime.UtcNow,
+                    0,
+                    PlaybackRecordStatus.Failed,
+                    _activeOutputDeviceName,
+                    err));
+                throw new FileNotFoundException(err, item.FilePath);
+            }
+
+            WaveStream waveStream;
+            try
+            {
+                waveStream = BroadcastAudioDecoder.OpenAudioStream(item.FilePath);
+            }
+            catch (Exception ex)
+            {
+                string err = $"Decoder error for '{item.FilePath}': {ex.Message}";
+                PlaybackCompleted?.Invoke(this, new AudioPlaybackCompletedEventArgs(
+                    playbackEventId,
+                    item,
+                    startedAtUtc,
+                    DateTime.UtcNow,
+                    0,
+                    PlaybackRecordStatus.Failed,
+                    _activeOutputDeviceName,
+                    err));
+                throw new InvalidDataException(err, ex);
+            }
+
+            newDeck = new ActiveDeckChannel(playbackEventId, item, waveStream, MasterSampleRate, MasterChannels);
         }
 
-        int crossfadeDuration = customCrossfadeMs ?? (item.CrossfadeMs > 0 ? item.CrossfadeMs : DefaultCrossfadeMs);
-        var newDeck = new ActiveDeckChannel(playbackEventId, item, waveStream, MasterSampleRate, MasterChannels);
+        int crossfadeDuration = customCrossfadeMs ?? (item.FadeOutMs > 0 ? item.FadeOutMs : (item.CrossfadeMs > 0 ? item.CrossfadeMs : DefaultCrossfadeMs));
 
         ActiveDeckChannel? interruptedDeck = null;
 
@@ -1031,10 +1108,11 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
                             _masterBus.RightPeakDb);
 
                         int cfMs = _activeDeck.Item.CrossfadeMs > 0 ? _activeDeck.Item.CrossfadeMs : DefaultCrossfadeMs;
+                        long eomRemainingMs = Math.Max(0, (_activeDeck.EomPositionMs - _activeDeck.Item.CustomStartMs) - _activeDeck.ElapsedMs);
+                        bool hitExplicitEom = _activeDeck.Item.EomMs > 0 && eomRemainingMs <= 25;
+                        bool hitCrossfadeWindow = cfMs > 0 && _activeDeck.EffectiveDurationMs > cfMs * 2 && _activeDeck.RemainingMs <= cfMs;
                         if (!_activeDeck.CrossfadeEventRaised &&
-                            cfMs > 0 &&
-                            _activeDeck.EffectiveDurationMs > cfMs * 2 &&
-                            _activeDeck.RemainingMs <= cfMs &&
+                            (hitExplicitEom || hitCrossfadeWindow) &&
                             Status == PlaybackStatus.Playing)
                         {
                             _activeDeck.CrossfadeEventRaised = true;

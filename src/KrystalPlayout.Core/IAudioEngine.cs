@@ -71,6 +71,10 @@ public interface IAudioEngine : IAsyncDisposable, IDisposable
     bool IsLiveInputEnabled { get; }
     string ActiveOutputDeviceName { get; }
     bool IsUsingBackupOutput { get; }
+    bool IsPflSharingMainOutputDevice { get; }
+    string? PreCuedQueueItemId { get; }
+    bool IsMasterLimiterEnabled { get; set; }
+    double MasterLimiterCeilingDb { get; set; }
 
     event EventHandler<AudioPlaybackStartedEventArgs>? PlaybackStarted;
     event EventHandler<AudioPlaybackCompletedEventArgs>? PlaybackCompleted;
@@ -83,6 +87,11 @@ public interface IAudioEngine : IAsyncDisposable, IDisposable
     Task InitializeAsync(AudioDeviceDto? primaryDevice = null, AudioDeviceDto? backupDevice = null, CancellationToken cancellationToken = default);
     MediaFileInspectionResult InspectMediaFile(string filePath);
     double[] ExtractWaveformPeaks(string filePath, int bins = 240);
+
+    /// <summary>
+    /// Pre-opens and buffers the next queue item in RAM ahead of transition time for zero-latency sample-accurate segues.
+    /// </summary>
+    Task PreCueNextItemAsync(QueueItemDto? nextItem, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Loads and starts playing a queue item on the primary deck, or crossfades from the active deck if crossfade is requested.

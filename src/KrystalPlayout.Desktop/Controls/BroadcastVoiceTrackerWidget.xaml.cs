@@ -50,6 +50,9 @@ public partial class BroadcastVoiceTrackerWidget : UserControl
     private string _destinationStation = "Krystal 99.5 FM";
     private string _distributionOverrideReason = string.Empty;
     private string? _activeSlideUpPanel;
+    private double[] _prevPeaks = Array.Empty<double>();
+    private double[] _vtPeaks = Array.Empty<double>();
+    private double[] _nextPeaks = Array.Empty<double>();
 
     private readonly DispatcherTimer _meterPollTimer = new() { Interval = TimeSpan.FromMilliseconds(90) };
     private readonly DispatcherTimer _notificationTimer = new() { Interval = TimeSpan.FromSeconds(4.5) };
@@ -728,7 +731,7 @@ public partial class BroadcastVoiceTrackerWidget : UserControl
         }
     }
 
-    // ================= SEGUE TRANSITION EDITOR =================
+    // ================= SEGUE TRANSITION EDITOR (VISUAL 3-TRACK WAVEFORM) =================
 
     private void PopulateSegEditorFields()
     {
@@ -740,6 +743,132 @@ public partial class BroadcastVoiceTrackerWidget : UserControl
         SegVtFadeOutBox.Text = _workingTransition.VtFadeOutMs.ToString();
         SegPrevFadeOutBox.Text = _workingTransition.PrevFadeOutMs.ToString();
         SegNextFadeInBox.Text = _workingTransition.NextFadeInMs.ToString();
+        _ = LoadSegueWaveformsAndRenderAsync();
+    }
+
+    private async Task LoadSegueWaveformsAndRenderAsync()
+    {
+        if (_client == null) return;
+        try
+        {
+            if (_prevEntry != null)
+            {
+                var wf = await _client.GetMediaWaveformAsync(_prevEntry.MediaId, 90);
+                _prevPeaks = wf?.Peaks ?? Array.Empty<double>();
+            }
+            else _prevPeaks = Array.Empty<double>();
+
+            if (_loadedSession?.ActiveMediaId != null)
+            {
+                var wf = await _client.GetMediaWaveformAsync(_loadedSession.ActiveMediaId, 110);
+                _vtPeaks = wf?.Peaks ?? Array.Empty<double>();
+            }
+            else _vtPeaks = Array.Empty<double>();
+
+            if (_nextEntry != null)
+            {
+                var wf = await _client.GetMediaWaveformAsync(_nextEntry.MediaId, 90);
+                _nextPeaks = wf?.Peaks ?? Array.Empty<double>();
+            }
+            else _nextPeaks = Array.Empty<double>();
+        }
+        catch { }
+        RenderThreeTrackSegueCanvas();
+    }
+
+    private void SegueWaveformCanvas_SizeChanged(object sender, SizeChangedEventArgs e) => RenderThreeTrackSegueCanvas();
+    private void SegParamBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (IsLoaded && SlideUpSegHost?.Visibility == Visibility.Visible)
+            RenderThreeTrackSegueCanvas();
+    }
+
+    private void RenderThreeTrackSegueCanvas()
+    {
+        if (SegueWaveformCanvas == null) return;
+        SegueWaveformCanvas.Children.Clear();
+        double w = SegueWaveformCanvas.ActualWidth;
+        double h = SegueWaveformCanvas.ActualHeight;
+        if (w < 40 || h < 30) return;
+
+        long.TryParse(SegPrevToVtBox?.Text, out long prevOverlapMs);
+        long.TryParse(SegVtToNextBox?.Text, out long nextOverlapMs);
+        long vtDurMs = Math.Max(3000, _recordedDurationMs > 0 ? _recordedDurationMs : 8000);
+        const long tailMs = 6000;
+        const long introMs = 6000;
+        long totalWindowMs = Math.Max(6000, tailMs + vtDurMs + introMs - Math.Clamp(prevOverlapMs, 0, tailMs) - Math.Clamp(nextOverlapMs, 0, introMs));
+
+        double rowH = h / 3.0;
+        double pxPerMs = w / totalWindowMs;
+
+        // Track 1: Pre-Cut Tail (Amber)
+        double prevStartX = 0;
+        double prevW = tailMs * pxPerMs;
+        DrawWaveformLane(prevStartX, 2, prevW, rowH - 4, _prevPeaks, Color.FromRgb(245, 158, 11), "1. PRE-CUT TAIL");
+
+        // Track 2: Voice Track (Green) overlapping Pre-Cut by prevOverlapMs
+        double vtStartX = Math.Max(0, (tailMs - Math.Clamp(prevOverlapMs, 0, tailMs)) * pxPerMs);
+        double vtW = vtDurMs * pxPerMs;
+        DrawWaveformLane(vtStartX, rowH + 2, vtW, rowH - 4, _vtPeaks, Color.FromRgb(34, 197, 94), "2. VOICE TRACK");
+
+        // Track 3: Post-Cut Intro (Cyan) overlapping VT by nextOverlapMs
+        double nextStartX = Math.Max(0, vtStartX + vtW - Math.Clamp(nextOverlapMs, 0, vtDurMs) * pxPerMs);
+        double nextW = Math.Max(20, w - nextStartX);
+        DrawWaveformLane(nextStartX, rowH * 2 + 2, nextW, rowH - 4, _nextPeaks, Color.FromRgb(56, 189, 248), "3. POST-CUT INTRO");
+    }
+
+    private void DrawWaveformLane(double x, double y, double width, double height, double[] peaks, Color color, string label)
+    {
+        if (width < 4 || height < 6) return;
+        var bg = new System.Windows.Shapes.Rectangle
+        {
+            Width = width,
+            Height = height,
+            Fill = new SolidColorBrush(Color.FromArgb(42, color.R, color.G, color.B)),
+            Stroke = new SolidColorBrush(Color.FromArgb(170, color.R, color.G, color.B)),
+            StrokeThickness = 1,
+            RadiusX = 3,
+            RadiusY = 3
+        };
+        Canvas.SetLeft(bg, x);
+        Canvas.SetTop(bg, y);
+        SegueWaveformCanvas.Children.Add(bg);
+
+        int barCount = peaks.Length > 0 ? Math.Min(peaks.Length, Math.Max(12, (int)(width / 3.5))) : 24;
+        double step = width / Math.Max(1, barCount);
+        double midY = y + height / 2.0;
+        var barBrush = new SolidColorBrush(Color.FromArgb(215, color.R, color.G, color.B));
+
+        for (int i = 0; i < barCount; i++)
+        {
+            double amp = peaks.Length > 0
+                ? peaks[Math.Clamp((int)((double)i / barCount * peaks.Length), 0, peaks.Length - 1)]
+                : 0.25 + 0.15 * Math.Sin(i * 0.7);
+            double barH = Math.Max(2.0, amp * (height - 6));
+            var line = new System.Windows.Shapes.Line
+            {
+                X1 = x + i * step + step * 0.5,
+                X2 = x + i * step + step * 0.5,
+                Y1 = midY - barH / 2.0,
+                Y2 = midY + barH / 2.0,
+                Stroke = barBrush,
+                StrokeThickness = Math.Max(1.5, step * 0.55)
+            };
+            SegueWaveformCanvas.Children.Add(line);
+        }
+
+        var tb = new TextBlock
+        {
+            Text = label,
+            FontSize = 8.5,
+            FontWeight = FontWeights.Bold,
+            Foreground = new SolidColorBrush(Colors.White),
+            Background = new SolidColorBrush(Color.FromArgb(140, 8, 12, 18)),
+            Padding = new Thickness(4, 0, 4, 0)
+        };
+        Canvas.SetLeft(tb, x + 4);
+        Canvas.SetTop(tb, y + 2);
+        SegueWaveformCanvas.Children.Add(tb);
     }
 
     private void SegApplyBtn_Click(object sender, RoutedEventArgs e)

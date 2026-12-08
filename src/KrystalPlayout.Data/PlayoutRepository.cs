@@ -401,6 +401,26 @@ public sealed class PlayoutRepository : IDisposable
                     next_fade_in_ms INTEGER NOT NULL DEFAULT 200,
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS format_clocks (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    target_duration_minutes INTEGER NOT NULL DEFAULT 60,
+                    artist_separation_minutes INTEGER NOT NULL DEFAULT 60,
+                    title_separation_minutes INTEGER NOT NULL DEFAULT 120,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS format_clock_slots (
+                    id TEXT PRIMARY KEY,
+                    clock_id TEXT NOT NULL REFERENCES format_clocks(id) ON DELETE CASCADE,
+                    slot_order INTEGER NOT NULL,
+                    category_id INTEGER NOT NULL DEFAULT 1,
+                    category_name TEXT NOT NULL DEFAULT 'Music',
+                    slot_type TEXT NOT NULL DEFAULT 'Category',
+                    crossfade_ms INTEGER NOT NULL DEFAULT 1500
+                );
             ";
             await cmd.ExecuteNonQueryAsync(cancellationToken);
 
@@ -3192,6 +3212,191 @@ public sealed class PlayoutRepository : IDisposable
         if (rows == 0) return (false, "Voice-track session not found.");
         await RecordActivityLogAsync(operatedBy, role.ToString(), "VOICE_TRACK_DISTRIBUTION_UPDATE", $"Updated distribution for session {sessionId} to '{dest}' (Override={isOverride}; Reason='{reason}')", "VoiceTracker", sessionId, ct);
         return (true, distMsg);
+    }
+
+    // ================= FORMAT CLOCKS & MUSIC SCHEDULER =================
+
+    public async Task<List<FormatClockDto>> GetFormatClocksAsync(CancellationToken ct = default)
+    {
+        await using var conn = OpenConnection();
+        var clocks = new List<FormatClockDto>();
+
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT id, name, description, target_duration_minutes, artist_separation_minutes, title_separation_minutes, updated_at FROM format_clocks ORDER BY name ASC;";
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                clocks.Add(new FormatClockDto
+                {
+                    Id = r.GetString(0),
+                    Name = r.GetString(1),
+                    Description = r.GetString(2),
+                    TargetDurationMinutes = r.GetInt32(3),
+                    ArtistSeparationMinutes = r.GetInt32(4),
+                    TitleSeparationMinutes = r.GetInt32(5),
+                    UpdatedAtUtc = DateTime.TryParse(r.GetString(6), out var dt) ? dt : DateTime.UtcNow
+                });
+            }
+        }
+
+        if (clocks.Count == 0)
+        {
+            var defaultClock = new FormatClockDto
+            {
+                Id = "CLK-STANDARD-HOUR",
+                Name = "Standard Music Hour",
+                Description = "Station ID → Music → Sweeper → Music → Music → Jingle → Music → Voice Track → Music",
+                TargetDurationMinutes = 60,
+                ArtistSeparationMinutes = 60,
+                TitleSeparationMinutes = 120,
+                Slots = new List<FormatClockSlotDto>
+                {
+                    new() { SlotOrder = 1, CategoryId = (int)MediaCategoryType.StationIds, CategoryName = "Station IDs", SlotType = "Category", CrossfadeMs = 200 },
+                    new() { SlotOrder = 2, CategoryId = (int)MediaCategoryType.Music, CategoryName = "Music", SlotType = "Category", CrossfadeMs = 1500 },
+                    new() { SlotOrder = 3, CategoryId = (int)MediaCategoryType.Sweepers, CategoryName = "Sweepers", SlotType = "Category", CrossfadeMs = 300 },
+                    new() { SlotOrder = 4, CategoryId = (int)MediaCategoryType.Music, CategoryName = "Music", SlotType = "Category", CrossfadeMs = 1500 },
+                    new() { SlotOrder = 5, CategoryId = (int)MediaCategoryType.Music, CategoryName = "Music", SlotType = "Category", CrossfadeMs = 1500 },
+                    new() { SlotOrder = 6, CategoryId = (int)MediaCategoryType.Jingles, CategoryName = "Jingles", SlotType = "Category", CrossfadeMs = 200 },
+                    new() { SlotOrder = 7, CategoryId = (int)MediaCategoryType.Music, CategoryName = "Music", SlotType = "Category", CrossfadeMs = 1500 },
+                    new() { SlotOrder = 8, CategoryId = (int)MediaCategoryType.VoiceTracks, CategoryName = "Voice Tracks", SlotType = "VoiceTrack", CrossfadeMs = 1200 },
+                    new() { SlotOrder = 9, CategoryId = (int)MediaCategoryType.Music, CategoryName = "Music", SlotType = "Category", CrossfadeMs = 1500 }
+                }
+            };
+            await SaveFormatClockAsync(defaultClock, "SYSTEM", ct);
+            clocks.Add(defaultClock);
+            return clocks;
+        }
+
+        foreach (var clk in clocks)
+        {
+            await using var scmd = conn.CreateCommand();
+            scmd.CommandText = "SELECT id, clock_id, slot_order, category_id, category_name, slot_type, crossfade_ms FROM format_clock_slots WHERE clock_id = $cid ORDER BY slot_order ASC;";
+            scmd.Parameters.AddWithValue("$cid", clk.Id);
+            await using var sr = await scmd.ExecuteReaderAsync(ct);
+            while (await sr.ReadAsync(ct))
+            {
+                clk.Slots.Add(new FormatClockSlotDto
+                {
+                    Id = sr.GetString(0),
+                    ClockId = sr.GetString(1),
+                    SlotOrder = sr.GetInt32(2),
+                    CategoryId = sr.GetInt32(3),
+                    CategoryName = sr.GetString(4),
+                    SlotType = sr.GetString(5),
+                    CrossfadeMs = sr.GetInt32(6)
+                });
+            }
+        }
+
+        return clocks;
+    }
+
+    public async Task SaveFormatClockAsync(FormatClockDto clock, string operatedBy = "STUDIO_OP", CancellationToken ct = default)
+    {
+        string nowIso = DateTime.UtcNow.ToString("O");
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            await using var conn = OpenConnection();
+            await using var tx = conn.BeginTransaction();
+
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.Transaction = tx;
+                cmd.CommandText = @"
+                    INSERT INTO format_clocks (id, name, description, target_duration_minutes, artist_separation_minutes, title_separation_minutes, updated_at)
+                    VALUES ($id, $name, $desc, $dur, $asep, $tsep, $now)
+                    ON CONFLICT(id) DO UPDATE SET
+                        name = excluded.name,
+                        description = excluded.description,
+                        target_duration_minutes = excluded.target_duration_minutes,
+                        artist_separation_minutes = excluded.artist_separation_minutes,
+                        title_separation_minutes = excluded.title_separation_minutes,
+                        updated_at = excluded.updated_at;
+                ";
+                cmd.Parameters.AddWithValue("$id", clock.Id);
+                cmd.Parameters.AddWithValue("$name", clock.Name);
+                cmd.Parameters.AddWithValue("$desc", clock.Description ?? string.Empty);
+                cmd.Parameters.AddWithValue("$dur", Math.Clamp(clock.TargetDurationMinutes, 10, 240));
+                cmd.Parameters.AddWithValue("$asep", Math.Clamp(clock.ArtistSeparationMinutes, 0, 1440));
+                cmd.Parameters.AddWithValue("$tsep", Math.Clamp(clock.TitleSeparationMinutes, 0, 1440));
+                cmd.Parameters.AddWithValue("$now", nowIso);
+                await cmd.ExecuteNonQueryAsync(ct);
+            }
+
+            await using (var del = conn.CreateCommand())
+            {
+                del.Transaction = tx;
+                del.CommandText = "DELETE FROM format_clock_slots WHERE clock_id = $cid;";
+                del.Parameters.AddWithValue("$cid", clock.Id);
+                await del.ExecuteNonQueryAsync(ct);
+            }
+
+            for (int i = 0; i < clock.Slots.Count; i++)
+            {
+                var s = clock.Slots[i];
+                await using var ins = conn.CreateCommand();
+                ins.Transaction = tx;
+                ins.CommandText = @"
+                    INSERT INTO format_clock_slots (id, clock_id, slot_order, category_id, category_name, slot_type, crossfade_ms)
+                    VALUES ($id, $cid, $ord, $catId, $catName, $stype, $cf);
+                ";
+                ins.Parameters.AddWithValue("$id", string.IsNullOrWhiteSpace(s.Id) ? Guid.NewGuid().ToString("N") : s.Id);
+                ins.Parameters.AddWithValue("$cid", clock.Id);
+                ins.Parameters.AddWithValue("$ord", i + 1);
+                ins.Parameters.AddWithValue("$catId", s.CategoryId);
+                ins.Parameters.AddWithValue("$catName", s.CategoryName);
+                ins.Parameters.AddWithValue("$stype", s.SlotType);
+                ins.Parameters.AddWithValue("$cf", Math.Clamp(s.CrossfadeMs, 0, 10000));
+                await ins.ExecuteNonQueryAsync(ct);
+            }
+
+            await tx.CommitAsync(ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+
+        await RecordActivityLogAsync(operatedBy, "Operator", "FORMAT_CLOCK_SAVE", $"Saved Format Clock '{clock.Name}' ({clock.Slots.Count} slots, ArtistSep={clock.ArtistSeparationMinutes}m, TitleSep={clock.TitleSeparationMinutes}m)", "Scheduler", clock.Id, ct);
+    }
+
+    public async Task DeleteFormatClockAsync(string clockId, string operatedBy = "STUDIO_OP", CancellationToken ct = default)
+    {
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            await using var conn = OpenConnection();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM format_clocks WHERE id = $id;";
+            cmd.Parameters.AddWithValue("$id", clockId);
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+        await RecordActivityLogAsync(operatedBy, "Operator", "FORMAT_CLOCK_DELETE", $"Deleted Format Clock {clockId}", "Scheduler", clockId, ct);
+    }
+
+    public async Task SetMediaMissingFlagAsync(string mediaId, bool isMissing, CancellationToken ct = default)
+    {
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            await using var conn = OpenConnection();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE media_files SET is_missing = $missing, updated_at = $now WHERE id = $id;";
+            cmd.Parameters.AddWithValue("$missing", isMissing ? 1 : 0);
+            cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+            cmd.Parameters.AddWithValue("$id", mediaId);
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
     }
 }
 

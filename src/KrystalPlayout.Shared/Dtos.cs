@@ -162,6 +162,9 @@ public sealed record QueueItemDto
     public long DurationMs { get; init; }
     public long CustomStartMs { get; init; }
     public long CustomEndMs { get; init; }
+    public long EomMs { get; init; }
+    public int FadeInMs { get; init; }
+    public int FadeOutMs { get; init; }
     public int CrossfadeMs { get; init; } = 1500;
     public double TrackGainDb { get; init; }
     public PlaybackSourceType Source { get; init; } = PlaybackSourceType.AutomatedPlaylist;
@@ -567,4 +570,80 @@ public sealed record SaveVoiceTrackResponseDto
     public VoiceTrackSessionDto? Session { get; init; }
     public MediaItemDto? SavedMedia { get; init; }
 }
+
+public sealed record DomainStateChangedDto(
+    string Domain,
+    string? EntityId,
+    string Summary,
+    DateTime TimestampUtc);
+
+public sealed record FormatClockSlotDto
+{
+    public string Id { get; init; } = Guid.NewGuid().ToString("N");
+    public string ClockId { get; init; } = string.Empty;
+    public int SlotOrder { get; init; }
+    public int CategoryId { get; init; } = (int)MediaCategoryType.Music;
+    public string CategoryName { get; init; } = "Music";
+    public string SlotType { get; init; } = "Category"; // Category, VoiceTrack
+    public int CrossfadeMs { get; init; } = 1500;
+}
+
+public sealed record FormatClockDto
+{
+    public string Id { get; init; } = Guid.NewGuid().ToString("N");
+    public string Name { get; init; } = "Standard Music Hour";
+    public string Description { get; init; } = string.Empty;
+    public int TargetDurationMinutes { get; init; } = 60;
+    public int ArtistSeparationMinutes { get; init; } = 60;
+    public int TitleSeparationMinutes { get; init; } = 120;
+    public List<FormatClockSlotDto> Slots { get; init; } = new();
+    public DateTime UpdatedAtUtc { get; init; } = DateTime.UtcNow;
+}
+
+public sealed record GenerateClockLogResultDto
+{
+    public bool Ok { get; init; }
+    public string Message { get; init; } = string.Empty;
+    public string ClockName { get; init; } = string.Empty;
+    public int GeneratedCount { get; init; }
+    public long TotalDurationMs { get; init; }
+    public int SeparationRelaxations { get; init; }
+    public List<QueueItemDto> Items { get; init; } = new();
+}
+
+public sealed record NowPlayingExportConfigDto
+{
+    public bool Enabled { get; init; } = true;
+    public string TextFilePath { get; init; } = @"C:\ProgramData\KrystalTechnologies\KrystalPlayout\NowPlaying\now_playing.txt";
+    public string JsonFilePath { get; init; } = @"C:\ProgramData\KrystalTechnologies\KrystalPlayout\NowPlaying\now_playing.json";
+    public string TextTemplate { get; init; } = "{ARTIST} - {TITLE}";
+    public bool WebhookEnabled { get; init; }
+    public string WebhookUrl { get; init; } = string.Empty;
+    public bool SkipCommercials { get; init; } = true;
+    public string LastExportSummary { get; init; } = "Ready";
+    public DateTime? LastExportedAtUtc { get; init; }
+}
+
+public sealed record MaintenanceStatusDto
+{
+    public string LastBackupPath { get; init; } = string.Empty;
+    public DateTime? LastBackupUtc { get; init; }
+    public int RetainedBackupCount { get; init; }
+    public DateTime? LastIntegrityScanUtc { get; init; }
+    public int TotalAssetsScanned { get; init; }
+    public int MissingAssetsCount { get; init; }
+    public int RecoveredAssetsCount { get; init; }
+    public string Summary { get; init; } = "Maintenance service ready";
+}
+
+public sealed record GpioTriggerRequestDto(
+    string Command,
+    string? Target = null,
+    string? Source = "CONSOLE_GPIO");
+
+public sealed record GpioTriggerResponseDto(
+    bool Ok,
+    string Command,
+    string Message,
+    DateTime ExecutedAtUtc);
 

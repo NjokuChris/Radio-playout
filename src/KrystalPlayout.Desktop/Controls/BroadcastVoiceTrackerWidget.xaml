@@ -417,43 +417,52 @@
                             </DataGrid>
                         </Grid>
 
-                        <!-- Panel 3: SEG (Segue Transition Editor) Slide-Up -->
-                        <ScrollViewer x:Name="SlideUpSegHost" Grid.Row="1" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="12">
+                        <!-- Panel 3: SEG (Visual 3-Track Segue Transition Editor) Slide-Up -->
+                        <ScrollViewer x:Name="SlideUpSegHost" Grid.Row="1" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="10">
                             <StackPanel>
-                                <TextBlock Text="Adjust Voice-Track start/end trims, overlap transitions, and fade curves. Original adjacent audio files are never modified."
-                                           FontSize="10.5" Foreground="#94A3B8" Margin="0,0,0,10" TextWrapping="Wrap" />
-                                <UniformGrid Columns="4" Margin="0,0,0,10">
-                                    <StackPanel Margin="0,0,8,8">
+                                <DockPanel Margin="0,0,0,6">
+                                    <TextBlock DockPanel.Dock="Right" Text="Amber: Pre-Cut Tail • Green: Voice Track • Cyan: Post-Cut Intro" FontSize="9.5" Foreground="#64748B" VerticalAlignment="Center" />
+                                    <TextBlock Text="Visual 3-Track Segue Timeline — Non-destructive overlap &amp; fade envelopes (original files untouched)."
+                                               FontSize="10.5" Foreground="#94A3B8" VerticalAlignment="Center" />
+                                </DockPanel>
+
+                                <!-- 3-Track Overlapping Waveform Canvas -->
+                                <Border Background="#080C12" BorderBrush="#26364D" BorderThickness="1" CornerRadius="4" Margin="0,0,0,8" ClipToBounds="True">
+                                    <Canvas x:Name="SegueWaveformCanvas" Height="108" SizeChanged="SegueWaveformCanvas_SizeChanged" />
+                                </Border>
+
+                                <UniformGrid Columns="4" Margin="0,0,0,8">
+                                    <StackPanel Margin="0,0,8,6">
                                         <TextBlock Text="VT Start Offset (ms)" FontSize="10" Foreground="#CBD5E1" Margin="0,0,0,2" />
-                                        <TextBox x:Name="SegVtStartBox" Style="{StaticResource VtFieldBox}" Text="0" />
+                                        <TextBox x:Name="SegVtStartBox" Style="{StaticResource VtFieldBox}" Text="0" TextChanged="SegParamBox_TextChanged" />
                                     </StackPanel>
-                                    <StackPanel Margin="0,0,8,8">
+                                    <StackPanel Margin="0,0,8,6">
                                         <TextBlock Text="VT End Offset (ms)" FontSize="10" Foreground="#CBD5E1" Margin="0,0,0,2" />
-                                        <TextBox x:Name="SegVtEndBox" Style="{StaticResource VtFieldBox}" Text="0" />
+                                        <TextBox x:Name="SegVtEndBox" Style="{StaticResource VtFieldBox}" Text="0" TextChanged="SegParamBox_TextChanged" />
                                     </StackPanel>
-                                    <StackPanel Margin="0,0,8,8">
+                                    <StackPanel Margin="0,0,8,6">
                                         <TextBlock Text="Prev → VT Overlap (ms)" FontSize="10" Foreground="#FDE68A" Margin="0,0,0,2" />
-                                        <TextBox x:Name="SegPrevToVtBox" Style="{StaticResource VtFieldBox}" Text="1200" />
+                                        <TextBox x:Name="SegPrevToVtBox" Style="{StaticResource VtFieldBox}" Text="1200" TextChanged="SegParamBox_TextChanged" />
                                     </StackPanel>
-                                    <StackPanel Margin="0,0,0,8">
+                                    <StackPanel Margin="0,0,0,6">
                                         <TextBlock Text="VT → Next Overlap (ms)" FontSize="10" Foreground="#BAE6FD" Margin="0,0,0,2" />
-                                        <TextBox x:Name="SegVtToNextBox" Style="{StaticResource VtFieldBox}" Text="1200" />
+                                        <TextBox x:Name="SegVtToNextBox" Style="{StaticResource VtFieldBox}" Text="1200" TextChanged="SegParamBox_TextChanged" />
                                     </StackPanel>
                                     <StackPanel Margin="0,0,8,0">
                                         <TextBlock Text="VT Fade-In (ms)" FontSize="10" Foreground="#CBD5E1" Margin="0,0,0,2" />
-                                        <TextBox x:Name="SegVtFadeInBox" Style="{StaticResource VtFieldBox}" Text="100" />
+                                        <TextBox x:Name="SegVtFadeInBox" Style="{StaticResource VtFieldBox}" Text="100" TextChanged="SegParamBox_TextChanged" />
                                     </StackPanel>
                                     <StackPanel Margin="0,0,8,0">
                                         <TextBlock Text="VT Fade-Out (ms)" FontSize="10" Foreground="#CBD5E1" Margin="0,0,0,2" />
-                                        <TextBox x:Name="SegVtFadeOutBox" Style="{StaticResource VtFieldBox}" Text="300" />
+                                        <TextBox x:Name="SegVtFadeOutBox" Style="{StaticResource VtFieldBox}" Text="300" TextChanged="SegParamBox_TextChanged" />
                                     </StackPanel>
                                     <StackPanel Margin="0,0,8,0">
                                         <TextBlock Text="Prev Fade-Out (ms)" FontSize="10" Foreground="#CBD5E1" Margin="0,0,0,2" />
-                                        <TextBox x:Name="SegPrevFadeOutBox" Style="{StaticResource VtFieldBox}" Text="1000" />
+                                        <TextBox x:Name="SegPrevFadeOutBox" Style="{StaticResource VtFieldBox}" Text="1000" TextChanged="SegParamBox_TextChanged" />
                                     </StackPanel>
                                     <StackPanel Margin="0">
                                         <TextBlock Text="Next Fade-In (ms)" FontSize="10" Foreground="#CBD5E1" Margin="0,0,0,2" />
-                                        <TextBox x:Name="SegNextFadeInBox" Style="{StaticResource VtFieldBox}" Text="200" />
+                                        <TextBox x:Name="SegNextFadeInBox" Style="{StaticResource VtFieldBox}" Text="200" TextChanged="SegParamBox_TextChanged" />
                                     </StackPanel>
                                 </UniformGrid>
                                 <StackPanel Orientation="Horizontal">

@@ -20,6 +20,7 @@ public sealed class StudioServiceClient : IAsyncDisposable
     public event Action<PlaybackTelemetryDto>? TelemetryReceived;
     public event Action<List<QueueItemDto>>? QueueReceived;
     public event Action<PlaybackLogDto>? PlaybackLogged;
+    public event Action<DomainStateChangedDto>? DomainStateChanged;
     public event Action<bool>? ConnectionStateChanged;
 
     public StudioServiceClient(string baseUrl = "http://127.0.0.1:5188")
@@ -35,11 +36,20 @@ public sealed class StudioServiceClient : IAsyncDisposable
         _hubConnection.On<PlaybackTelemetryDto>("TelemetryUpdated", t => TelemetryReceived?.Invoke(t));
         _hubConnection.On<List<QueueItemDto>>("QueueUpdated", q => QueueReceived?.Invoke(q));
         _hubConnection.On<PlaybackLogDto>("PlaybackLogged", l => PlaybackLogged?.Invoke(l));
+        _hubConnection.On<DomainStateChangedDto>("DomainStateChanged", d => DomainStateChanged?.Invoke(d));
 
-        _hubConnection.Reconnected += _ =>
+        _hubConnection.Reconnected += async _ =>
         {
             ConnectionStateChanged?.Invoke(true);
-            return Task.CompletedTask;
+            try
+            {
+                var telemetry = await GetTelemetryAsync();
+                if (telemetry != null) TelemetryReceived?.Invoke(telemetry);
+                var queue = await GetQueueAsync();
+                QueueReceived?.Invoke(queue);
+                DomainStateChanged?.Invoke(new DomainStateChangedDto("reconnect", null, "Reconnected to KrystalPlayoutService", DateTime.UtcNow));
+            }
+            catch { }
         };
 
         _hubConnection.Closed += _ =>
@@ -511,6 +521,73 @@ public sealed class StudioServiceClient : IAsyncDisposable
         var res = await _http.PostAsync("/api/v1/settings/test-rtms", null);
         if (!res.IsSuccessStatusCode) return null;
         return await res.Content.ReadFromJsonAsync<RtmsTestResponse>();
+    }
+
+    // --- Tier 2: Format Clocks & Now-Playing Export ---
+    public async Task<List<FormatClockDto>> GetFormatClocksAsync() =>
+        await _http.GetFromJsonAsync<List<FormatClockDto>>("/api/v1/clocks") ?? new();
+
+    public async Task<FormatClockDto?> SaveFormatClockAsync(FormatClockDto clock)
+    {
+        var res = await _http.PostAsJsonAsync("/api/v1/clocks", clock);
+        res.EnsureSuccessStatusCode();
+        return await res.Content.ReadFromJsonAsync<FormatClockDto>();
+    }
+
+    public async Task DeleteFormatClockAsync(string clockId) =>
+        await _http.DeleteAsync($"/api/v1/clocks/{Uri.EscapeDataString(clockId)}");
+
+    public async Task<GenerateClockLogResultDto?> GenerateFormatClockLogAsync(string clockId, bool loadToQueue = true, bool replaceQueue = false)
+    {
+        var res = await _http.PostAsync($"/api/v1/clocks/{Uri.EscapeDataString(clockId)}/generate?loadToQueue={loadToQueue.ToString().ToLowerInvariant()}&replaceQueue={replaceQueue.ToString().ToLowerInvariant()}", null);
+        if (!res.IsSuccessStatusCode) return null;
+        return await res.Content.ReadFromJsonAsync<GenerateClockLogResultDto>();
+    }
+
+    public async Task<NowPlayingExportConfigDto?> GetNowPlayingConfigAsync() =>
+        await _http.GetFromJsonAsync<NowPlayingExportConfigDto>("/api/v1/now-playing/config");
+
+    public async Task<NowPlayingExportConfigDto?> SaveNowPlayingConfigAsync(NowPlayingExportConfigDto cfg)
+    {
+        var res = await _http.PostAsJsonAsync("/api/v1/now-playing/config", cfg);
+        res.EnsureSuccessStatusCode();
+        return await res.Content.ReadFromJsonAsync<NowPlayingExportConfigDto>();
+    }
+
+    public async Task<(bool Ok, string Message)> TestNowPlayingExportAsync()
+    {
+        var res = await _http.PostAsync("/api/v1/now-playing/test", null);
+        var body = await res.Content.ReadFromJsonAsync<QueueActionResult>();
+        return body != null ? (body.Ok, body.Message) : (res.IsSuccessStatusCode, res.ReasonPhrase ?? "Done");
+    }
+
+    // --- Tier 3: Maintenance (Online Backups & Integrity Scanner) + GPIO Bridge ---
+    public void SetApiAccessKey(string? apiKey)
+    {
+        _http.DefaultRequestHeaders.Remove("X-Krystal-Api-Key");
+        if (!string.IsNullOrWhiteSpace(apiKey))
+            _http.DefaultRequestHeaders.Add("X-Krystal-Api-Key", apiKey.Trim());
+    }
+
+    public async Task<MaintenanceStatusDto?> GetMaintenanceStatusAsync() =>
+        await _http.GetFromJsonAsync<MaintenanceStatusDto>("/api/v1/maintenance/status");
+
+    public async Task<MaintenanceStatusDto?> RunDatabaseBackupNowAsync()
+    {
+        var res = await _http.PostAsync("/api/v1/maintenance/backup-now", null);
+        return res.IsSuccessStatusCode ? await res.Content.ReadFromJsonAsync<MaintenanceStatusDto>() : null;
+    }
+
+    public async Task<MaintenanceStatusDto?> RunMediaIntegrityScanAsync()
+    {
+        var res = await _http.PostAsync("/api/v1/maintenance/scan-media", null);
+        return res.IsSuccessStatusCode ? await res.Content.ReadFromJsonAsync<MaintenanceStatusDto>() : null;
+    }
+
+    public async Task<GpioTriggerResponseDto?> TriggerGpioCommandAsync(string command, string? target = null, string source = "STUDIO_GPIO_TEST")
+    {
+        var res = await _http.PostAsJsonAsync("/api/v1/gpio/trigger", new GpioTriggerRequestDto(command, target, source));
+        return res.IsSuccessStatusCode ? await res.Content.ReadFromJsonAsync<GpioTriggerResponseDto>() : null;
     }
 
     public async Task ClearAllDemoRecordsAsync() =>

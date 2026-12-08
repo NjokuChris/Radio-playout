@@ -647,6 +647,8 @@ public static class PlayoutApiEndpoints
             if (result.Ok && result.SavedMedia != null && result.Session != null)
             {
                 await orchestrator.UpdateQueueItemVoiceTrackMediaAsync(req.PlaylistEntryId, result.SavedMedia, result.Session);
+                orchestrator.NotifyDomainChanged("voicetracks", req.PlaylistEntryId, $"Saved VT '{result.Session.Title}'");
+                orchestrator.NotifyDomainChanged("media", result.SavedMedia.Id, $"Added VT media '{result.SavedMedia.Title}'");
             }
             return Results.Ok(result);
         });
@@ -726,6 +728,17 @@ public static class PlayoutApiEndpoints
                 rtms.SetBearerToken(rtmsKey.Trim());
             }
 
+            if (settings.TryGetValue("RepeatTrackEnabled", out var rtStr) && bool.TryParse(rtStr, out bool rtVal))
+            {
+                orchestrator.RepeatTrackEnabled = rtVal;
+            }
+
+            if (settings.TryGetValue("RepeatPlaylistEnabled", out var rpStr) && bool.TryParse(rpStr, out bool rpVal))
+            {
+                orchestrator.RepeatPlaylistEnabled = rpVal;
+            }
+
+            orchestrator.NotifyDomainChanged("settings", null, "Station settings updated");
             return Results.Ok(settings);
         });
 
@@ -733,6 +746,151 @@ public static class PlayoutApiEndpoints
         {
             var summary = await rtms.SynchronizeAsync();
             return Results.Ok(summary);
+        });
+
+        // ================= TIER 2: FORMAT CLOCKS & MUSIC SCHEDULER =================
+        api.MapGet("/clocks", async (PlayoutRepository repo) =>
+            Results.Ok(await repo.GetFormatClocksAsync()));
+
+        api.MapPost("/clocks", async (FormatClockDto clock, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
+        {
+            await repo.SaveFormatClockAsync(clock);
+            orchestrator.NotifyDomainChanged("clocks", clock.Id, $"Saved Format Clock '{clock.Name}'");
+            return Results.Ok(clock);
+        });
+
+        api.MapDelete("/clocks/{id}", async (string id, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
+        {
+            await repo.DeleteFormatClockAsync(id);
+            orchestrator.NotifyDomainChanged("clocks", id, "Deleted Format Clock");
+            return Results.Ok(new { Ok = true });
+        });
+
+        api.MapPost("/clocks/{id}/generate", async (string id, bool? loadToQueue, bool? replaceQueue, FormatClockGenerator generator, PlayoutOrchestrator orchestrator) =>
+        {
+            var result = await generator.GenerateHourLogAsync(id);
+            if (result.Ok && loadToQueue == true && result.Items.Count > 0)
+            {
+                await orchestrator.EnqueueGeneratedClockItemsAsync(result.Items, replaceExisting: replaceQueue == true);
+                orchestrator.NotifyDomainChanged("playlists", id, $"Loaded generated clock '{result.ClockName}' ({result.GeneratedCount} items)");
+            }
+            return Results.Ok(result);
+        });
+
+        // ================= TIER 2: NOW-PLAYING RDS / JSON / WEBHOOK EXPORT =================
+        api.MapGet("/now-playing/config", (NowPlayingExporter exporter) =>
+            Results.Ok(exporter.Config));
+
+        api.MapPost("/now-playing/config", async (NowPlayingExportConfigDto cfg, NowPlayingExporter exporter, PlayoutOrchestrator orchestrator) =>
+        {
+            await exporter.SaveConfigAsync(cfg);
+            orchestrator.NotifyDomainChanged("settings", null, "Updated Now-Playing Export config");
+            return Results.Ok(exporter.Config);
+        });
+
+        api.MapPost("/now-playing/test", async (NowPlayingExporter exporter, PlayoutOrchestrator orchestrator) =>
+        {
+            var sample = orchestrator.GetCurrentTelemetry().NowPlaying ?? new QueueItemDto
+            {
+                Title = "Krystal Playout Test Signal",
+                Artist = orchestrator.TimeAnnouncerConfig.StationName,
+                CategoryName = "Station IDs",
+                MediaNumber = "TEST-001",
+                DurationMs = 15000
+            };
+            var (ok, summary) = await exporter.ExportNowPlayingAsync(sample, orchestrator.TimeAnnouncerConfig.StationName);
+            return Results.Ok(new { Ok = ok, Message = summary, Config = exporter.Config });
+        });
+
+        // ================= TIER 3: ENTERPRISE MAINTENANCE (BACKUPS & INTEGRITY SCAN) =================
+        api.MapGet("/maintenance/status", (BroadcastMaintenanceService maintenance) =>
+            Results.Ok(maintenance.Status));
+
+        api.MapPost("/maintenance/backup-now", async (BroadcastMaintenanceService maintenance) =>
+            Results.Ok(await maintenance.RunOnlineBackupAsync(14, "STUDIO_OP")));
+
+        api.MapPost("/maintenance/scan-media", async (BroadcastMaintenanceService maintenance) =>
+            Results.Ok(await maintenance.RunMediaIntegrityScanAsync("STUDIO_OP")));
+
+        // ================= TIER 3: HARDWARE / GPIO / CONSOLE FADER-START BRIDGE =================
+        api.MapPost("/gpio/trigger", async (GpioTriggerRequestDto req, IAudioEngine engine, PlayoutOrchestrator orchestrator, PlayoutRepository repo) =>
+        {
+            string cmd = (req.Command ?? string.Empty).Trim().ToUpperInvariant();
+            string src = string.IsNullOrWhiteSpace(req.Source) ? "CONSOLE_GPIO" : req.Source.Trim();
+            string msg;
+            bool ok = true;
+
+            switch (cmd)
+            {
+                case "FADER_START":
+                    if (engine.Status == PlaybackStatus.Paused)
+                    {
+                        await engine.ResumeAsync();
+                        msg = "GPIO FADER_START: Resumed active On-Air deck.";
+                    }
+                    else if (engine.Status == PlaybackStatus.Stopped)
+                    {
+                        await orchestrator.PlayNextFromQueueAsync(crossfade: false);
+                        msg = "GPIO FADER_START: Fired next queued event On-Air.";
+                    }
+                    else
+                    {
+                        await orchestrator.PlayNextFromQueueAsync(crossfade: true);
+                        msg = "GPIO FADER_START: Crossfaded to next queued event.";
+                    }
+                    break;
+
+                case "FADER_STOP":
+                    int fadeMs = int.TryParse(req.Target, out int parsedFade) ? Math.Clamp(parsedFade, 0, 5000) : 300;
+                    orchestrator.NotifyOperatorStopped();
+                    await engine.StopAsync(fadeMs, PlaybackRecordStatus.Interrupted);
+                    msg = $"GPIO FADER_STOP: Stopped On-Air deck ({fadeMs}ms fade).";
+                    break;
+
+                case "MIC_ON":
+                    await engine.SetLiveInputAsync(true);
+                    msg = "GPIO MIC_ON: Live studio microphone active (Main Deck ducked).";
+                    break;
+
+                case "MIC_OFF":
+                    await engine.SetLiveInputAsync(false);
+                    msg = "GPIO MIC_OFF: Live studio microphone off (Main Deck restored).";
+                    break;
+
+                case "CART_FIRE":
+                    var carts = await repo.GetCartWallItemsAsync(1);
+                    CartWallItemDto? targetCart = null;
+                    if (int.TryParse(req.Target, out int slotNum))
+                        targetCart = carts.FirstOrDefault(c => c.SlotIndex == slotNum - 1);
+                    else if (!string.IsNullOrWhiteSpace(req.Target))
+                        targetCart = carts.FirstOrDefault(c => string.Equals(c.ShortcutKey, req.Target.Trim(), StringComparison.OrdinalIgnoreCase));
+                    targetCart ??= carts.FirstOrDefault(c => !string.IsNullOrWhiteSpace(c.FilePath) && File.Exists(c.FilePath));
+
+                    if (targetCart == null)
+                    {
+                        ok = false;
+                        msg = $"GPIO CART_FIRE: No playable cart matched target '{req.Target}'.";
+                    }
+                    else
+                    {
+                        ok = await engine.TriggerCartAsync(targetCart);
+                        msg = ok ? $"GPIO CART_FIRE: Triggered Cart '{targetCart.Label}'." : $"GPIO CART_FIRE: Failed triggering '{targetCart.Label}'.";
+                    }
+                    break;
+
+                case "TIME_CHECK":
+                    var (phrase, _) = await orchestrator.TriggerTimeAnnouncementAsync(triggeredBy: src);
+                    msg = $"GPIO TIME_CHECK: Announced '{phrase}'.";
+                    break;
+
+                default:
+                    ok = false;
+                    msg = $"Unknown GPIO command '{cmd}'. Supported: FADER_START, FADER_STOP, MIC_ON, MIC_OFF, CART_FIRE, TIME_CHECK.";
+                    break;
+            }
+
+            await repo.RecordActivityLogAsync(src, "HardwareGPIO", "GPIO_TRIGGER", $"{cmd} ({req.Target ?? "-"}) -> {msg}", "GPIO", cmd);
+            return Results.Ok(new GpioTriggerResponseDto(ok, cmd, msg, DateTime.UtcNow));
         });
     }
 }
