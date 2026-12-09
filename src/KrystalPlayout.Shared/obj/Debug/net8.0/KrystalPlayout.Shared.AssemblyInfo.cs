@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("KrystalPlayout.Shared")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+bfb7c36f22827f659cd6dc838f6715ac64459125")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+8a810ffc3e89759da35ffbc3c12cc1d016ead3f0")]
 [assembly: System.Reflection.AssemblyProductAttribute("KrystalPlayout.Shared")]
 [assembly: System.Reflection.AssemblyTitleAttribute("KrystalPlayout.Shared")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]
