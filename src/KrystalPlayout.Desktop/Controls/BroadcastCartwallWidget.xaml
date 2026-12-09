@@ -41,9 +41,10 @@
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" /> <!-- Row 0: Main Header: CARTWALL | Page | Insert | Edit | Index | Prev/Next | Stop All -->
-                <RowDefinition Height="Auto" /> <!-- Row 1: Contextual Mode Bar (Edit Mode / Insert Mode / Swap / Delete) -->
-                <RowDefinition Height="*" />    <!-- Row 2: Responsive Button Grid + Empty Page State -->
-                <RowDefinition Height="Auto" /> <!-- Row 3: Status Footer -->
+                <RowDefinition Height="Auto" /> <!-- Row 1: Cartwall Page Tabs Strip + [+] Add Tab Button -->
+                <RowDefinition Height="Auto" /> <!-- Row 2: Contextual Mode Bar (Edit Mode / Insert Mode / Swap / Delete) -->
+                <RowDefinition Height="*" />    <!-- Row 3: Responsive Button Grid + Empty Page State -->
+                <RowDefinition Height="Auto" /> <!-- Row 4: Status Footer -->
             </Grid.RowDefinitions>
 
             <!-- ROW 0: CARTWALL HEADER -->
@@ -68,8 +69,32 @@
                 </DockPanel>
             </Border>
 
-            <!-- ROW 1: CONTEXTUAL EDIT / INSERT MODE BANNER -->
-            <Border x:Name="ModeBannerBorder" Grid.Row="1" Visibility="Collapsed" Background="#2B1418" BorderBrush="#DC2626" BorderThickness="0,0,0,1" Padding="10,5">
+            <!-- ROW 1: CARTWALL TABS STRIP + [+] ADD CARTWALL TAB BUTTON -->
+            <Border Grid.Row="1" Background="#0C1320" BorderBrush="#1E293B" BorderThickness="0,0,0,1" Padding="8,4">
+                <DockPanel>
+                    <Button x:Name="AddCartwallTabBtn"
+                            DockPanel.Dock="Right"
+                            Content="+"
+                            Width="28"
+                            Height="24"
+                            Padding="0"
+                            Margin="6,0,0,0"
+                            FontSize="15"
+                            FontWeight="Black"
+                            Background="#16A34A"
+                            BorderBrush="#22C55E"
+                            Foreground="White"
+                            Style="{StaticResource CwHeaderBtn}"
+                            Click="AddCartwallTabBtn_Click"
+                            ToolTip="Add a new Cartwall tab (page)" />
+                    <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                        <StackPanel x:Name="CartwallTabsPanel" Orientation="Horizontal" VerticalAlignment="Center" />
+                    </ScrollViewer>
+                </DockPanel>
+            </Border>
+
+            <!-- ROW 2: CONTEXTUAL EDIT / INSERT MODE BANNER -->
+            <Border x:Name="ModeBannerBorder" Grid.Row="2" Visibility="Collapsed" Background="#2B1418" BorderBrush="#DC2626" BorderThickness="0,0,0,1" Padding="10,5">
                 <DockPanel>
                     <StackPanel x:Name="EditControlsPanel" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                         <Button x:Name="AssignSelectedLibBtn" Content="+ Assign Selected Library Asset" Background="#1E88E5" BorderBrush="#60A5FA" Foreground="White" Style="{StaticResource CwHeaderBtn}" Click="AssignSelectedLibBtn_Click" ToolTip="Add the currently selected Media Library asset as a new Cartwall button on this page" />
@@ -86,8 +111,8 @@
                 </DockPanel>
             </Border>
 
-            <!-- ROW 2: RESPONSIVE CARTWALL BUTTON GRID + EMPTY PAGE STATE -->
-            <Grid Grid.Row="2" Margin="8">
+            <!-- ROW 3: RESPONSIVE CARTWALL BUTTON GRID + EMPTY PAGE STATE -->
+            <Grid Grid.Row="3" Margin="8">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <ItemsControl x:Name="CartButtonsItemsControl">
                         <ItemsControl.ItemsPanel>
@@ -101,8 +126,14 @@
                                         MinHeight="96"
                                         Padding="0"
                                         Tag="{Binding}"
+                                        AllowDrop="True"
                                         Click="CartButton_Click"
                                         MouseDoubleClick="CartButton_MouseDoubleClick"
+                                        MouseRightButtonUp="CartButton_RightClick"
+                                        PreviewMouseLeftButtonDown="CartButton_PreviewMouseLeftButtonDown"
+                                        MouseMove="CartButton_MouseMove"
+                                        DragOver="CartButton_DragOver"
+                                        Drop="CartButton_Drop"
                                         Cursor="Hand"
                                         ToolTip="{Binding ButtonTooltip}">
                                     <Button.Template>
@@ -190,8 +221,8 @@
                 </Border>
             </Grid>
 
-            <!-- ROW 3: STATUS FOOTER -->
-            <Border Grid.Row="3" Background="#0A101B" BorderBrush="#1E293B" BorderThickness="0,1,0,0" Padding="10,4">
+            <!-- ROW 4: STATUS FOOTER -->
+            <Border Grid.Row="4" Background="#0A101B" BorderBrush="#1E293B" BorderThickness="0,1,0,0" Padding="10,4">
                 <DockPanel>
                     <TextBlock x:Name="ActiveCartsCountText" DockPanel.Dock="Right" Text="0 ACTIVE" FontFamily="Consolas" FontSize="10.5" FontWeight="Bold" Foreground="#64748B" VerticalAlignment="Center" />
                     <TextBlock x:Name="CartwallStatusText" Text="Cartwall – Instant Playback Hotkeys • Normal Mode" FontSize="10.5" Foreground="#94A3B8" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />

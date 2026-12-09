@@ -3007,6 +3007,12 @@ public partial class MainWindow : Window
 
         if (slotIndex > 0)
         {
+            if (StudioCartwallWidget != null && await StudioCartwallWidget.TriggerByHotkeySlotAsync(slotIndex, _cartPlayOnlyOneAtATime))
+            {
+                e.Handled = true;
+                return;
+            }
+
             var cart = _carts.FirstOrDefault(c => c.SlotIndex == slotIndex);
             if (cart != null)
             {

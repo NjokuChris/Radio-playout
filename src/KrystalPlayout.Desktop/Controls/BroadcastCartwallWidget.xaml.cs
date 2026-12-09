@@ -29,8 +29,20 @@ public sealed class CartwallButtonVm : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
     }
 
-    public string Label1 => string.IsNullOrWhiteSpace(Item.Label) ? (string.IsNullOrWhiteSpace(Item.MediaTitle) ? $"Slot {Item.SlotIndex + 1}" : Item.MediaTitle) : Item.Label;
-    public string Label2 => Item.DisplayLabel2;
+    public bool IsEmpty => Item.ActionType == CartwallActionType.PlayMediaAsset && string.IsNullOrWhiteSpace(Item.FilePath);
+    public bool IsLooping => Item.PlaybackBehavior == CartPlaybackBehavior.LoopUntilStopped;
+
+    public string Label1
+    {
+        get
+        {
+            if (IsEmpty) return $"Slot {Item.SlotIndex + 1}";
+            return string.IsNullOrWhiteSpace(Item.Label)
+                ? (string.IsNullOrWhiteSpace(Item.MediaTitle) ? $"Slot {Item.SlotIndex + 1}" : Item.MediaTitle)
+                : Item.Label;
+        }
+    }
+    public string Label2 => IsEmpty ? "Click or drop audio here" : Item.DisplayLabel2;
     public string Label3 => Item.DisplayLabel3;
     public string Label4 => Item.DisplayLabel4;
     public Visibility Label2Visibility => string.IsNullOrWhiteSpace(Label2) ? Visibility.Collapsed : Visibility.Visible;
@@ -47,12 +59,13 @@ public sealed class CartwallButtonVm : INotifyPropertyChanged
         ? $"-{TimeSpan.FromMilliseconds(Math.Max(0, Item.RemainingMs)):mm\\:ss\\.f}"
         : (Item.DurationMs > 0 ? Item.FormattedDuration : "--:--");
 
-    public string StateText => Item.StateLabel;
-    public string TopRightBadge => IsDeleteMode ? "🗑 DEL" : (IsSwapSource ? "⇄ SWAP" : (Item.IsPlaying ? "MAIN" : Item.ShortcutKey));
+    public string StateText => IsEmpty ? "EMPTY" : (IsLooping && !Item.IsPlaying ? "🔁 LOOP" : Item.StateLabel);
+    public string TopRightBadge => IsDeleteMode ? "🗑 DEL" : (IsSwapSource ? "⇄ SWAP" : (Item.IsPlaying ? "MAIN" : (IsLooping ? $"🔁 {Item.ShortcutKey}" : Item.ShortcutKey)));
     public string ShortcutOrRoute => Item.IsPlaying ? Item.OutputRoute : Item.ShortcutKey;
 
-    public string ButtonTooltip =>
-        $"{Label1}\nOriginal Library Asset: {(string.IsNullOrWhiteSpace(Item.MediaTitle) ? "None" : Item.MediaTitle)}\nAction: {Item.ActionType} • Output: {Item.OutputRoute}\nNormal Mode: Click to Play / Fade-Stop | Edit Mode: Double-click to Configure, Click two to Swap";
+    public string ButtonTooltip => IsEmpty
+        ? $"Slot {Item.SlotIndex + 1} ({Item.ShortcutKey}) — Empty\n• Click to assign from Media Library or PC\n• Drag & drop an audio file or Library track here\n• Right-click for quick options"
+        : $"{Label1}\nOriginal Library Asset: {(string.IsNullOrWhiteSpace(Item.MediaTitle) ? "None" : Item.MediaTitle)}\nAction: {Item.ActionType} • Output: {Item.OutputRoute} • Mode: {(IsLooping ? "Loop" : "One-Shot")}\n• Click: Play / Fade-Stop\n• Right-Click: Cue (PFL), Loop, Color, Assign, Configure, Clear\n• Drag & Drop: Drop audio here to replace, or drag pad to Stack/Playlist";
 
     public Brush BackgroundBrush
     {
@@ -116,6 +129,8 @@ public partial class BroadcastCartwallWidget : UserControl
     private List<CartwallButtonVm> _buttonVms = new();
     private readonly HashSet<string> _inFlightCartIds = new(StringComparer.Ordinal);
     private IReadOnlyList<ActiveCartPlaybackDto> _liveActiveCarts = Array.Empty<ActiveCartPlaybackDto>();
+    private Point _dragStartPoint;
+    private CartWallItemDto? _dragSourceCart;
     private int _activePageIndex;
     private bool _isEditMode;
     private bool _isInsertMode;
@@ -232,7 +247,132 @@ public partial class BroadcastCartwallWidget : UserControl
 
         _buttons = await _client.GetCartsAsync(ActivePage.BankNumber);
         _swapSourceSlot = null;
+        RebuildCartwallTabs();
         RenderButtons();
+    }
+
+    private void RebuildCartwallTabs()
+    {
+        if (CartwallTabsPanel == null) return;
+        CartwallTabsPanel.Children.Clear();
+
+        for (int i = 0; i < _pages.Count; i++)
+        {
+            int idx = i;
+            var page = _pages[i];
+            bool isActive = i == _activePageIndex;
+
+            var tabBtn = new Button
+            {
+                Content = page.Name,
+                Padding = new Thickness(11, 3, 11, 3),
+                Margin = new Thickness(0, 0, 5, 0),
+                FontSize = 11,
+                FontWeight = isActive ? FontWeights.Bold : FontWeights.SemiBold,
+                Background = new SolidColorBrush(isActive ? Color.FromRgb(30, 136, 229) : Color.FromRgb(22, 32, 48)),
+                BorderBrush = new SolidColorBrush(isActive ? Color.FromRgb(96, 165, 250) : Color.FromRgb(42, 58, 82)),
+                BorderThickness = new Thickness(1),
+                Foreground = isActive ? Brushes.White : new SolidColorBrush(Color.FromRgb(203, 213, 225)),
+                Cursor = Cursors.Hand,
+                ToolTip = $"Switch to Cartwall tab '{page.Name}' (Right-click to rename or delete)"
+            };
+            tabBtn.Click += async (_, _) =>
+            {
+                if (_activePageIndex == idx) return;
+                _activePageIndex = idx;
+                await LoadActivePageButtonsAsync();
+            };
+            tabBtn.MouseRightButtonUp += (_, e) =>
+            {
+                e.Handled = true;
+                ShowCartwallTabContextMenu(tabBtn, page, idx);
+            };
+            CartwallTabsPanel.Children.Add(tabBtn);
+        }
+    }
+
+    private void ShowCartwallTabContextMenu(Button target, CartwallPageDto page, int pageIndex)
+    {
+        if (_client == null) return;
+        var menu = new ContextMenu
+        {
+            Background = new SolidColorBrush(Color.FromRgb(15, 23, 42)),
+            Foreground = Brushes.White,
+            BorderBrush = new SolidColorBrush(Color.FromRgb(51, 65, 85))
+        };
+
+        var rename = new MenuItem { Header = $"✎ Rename '{page.Name}'..." };
+        rename.Click += async (_, _) =>
+        {
+            string? entered = PromptText("Rename Cartwall Tab", "Enter new tab name:", page.Name);
+            if (string.IsNullOrWhiteSpace(entered)) return;
+            var (ok, msg) = await _client.RenameCartwallPageAsync(page.Id, entered, _currentUsername, _currentRole);
+            CartwallStatusText.Text = ok ? $"✔ {msg}" : $"⚠ {msg}";
+            if (ok) await RefreshAsync();
+        };
+        menu.Items.Add(rename);
+
+        if (_pages.Count > 1)
+        {
+            var delete = new MenuItem { Header = $"🗑 Delete '{page.Name}'" };
+            delete.Click += async (_, _) =>
+            {
+                if (MessageBox.Show($"Delete Cartwall tab '{page.Name}' and its pad assignments?\n\nOriginal Media Library files will NOT be deleted.",
+                        "Delete Cartwall Tab", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                    return;
+                var (ok, msg) = await _client.DeleteCartwallPageAsync(page.Id, _currentUsername, _currentRole);
+                if (!ok)
+                {
+                    MessageBox.Show(msg, "Cannot Delete Tab", MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+                CartwallStatusText.Text = $"✔ {msg}";
+                _activePageIndex = Math.Max(0, pageIndex - 1);
+                await RefreshAsync();
+            };
+            menu.Items.Add(delete);
+        }
+
+        menu.PlacementTarget = target;
+        menu.IsOpen = true;
+    }
+
+    private async void AddCartwallTabBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_client == null) return;
+        string? title = PromptText("New Cartwall Tab", "Enter a name for the new Cartwall tab:", $"Cartwall {_pages.Count + 1}");
+        if (string.IsNullOrWhiteSpace(title)) return;
+
+        var (ok, msg, created) = await _client.CreateCartwallPageAsync(title, "", _currentUsername, _currentRole);
+        if (!ok || created == null)
+        {
+            CartwallStatusText.Text = $"⚠ {msg}";
+            return;
+        }
+
+        // Pre-populate 8 ready-to-drop empty pads (F1–F8) so the new Cartwall tab is immediately usable
+        for (int slot = 0; slot < 8; slot++)
+        {
+            await _client.SaveCartAsync(new CartWallItemDto
+            {
+                Id = $"CART-B{created.BankNumber}-SLOT-{slot + 1}",
+                BankNumber = created.BankNumber,
+                SlotIndex = slot,
+                Label = $"Slot {slot + 1}",
+                ColorHex = "#1E293B",
+                TextColorHex = "#FFFFFF",
+                FontSize = 12.0,
+                ShortcutKey = $"F{slot + 1}",
+                ActionType = CartwallActionType.PlayMediaAsset,
+                OutputRoute = "Main Program",
+                FadeOutMs = 250
+            });
+        }
+
+        _pages = await _client.GetCartwallPagesAsync();
+        _activePageIndex = Math.Max(0, _pages.FindIndex(p => p.Id == created.Id));
+        CartwallStatusText.Text = $"✔ Added Cartwall tab '{created.Name}' with 8 ready-to-use pads.";
+        await LoadActivePageButtonsAsync();
     }
 
     private void RenderButtons()
@@ -613,10 +753,15 @@ public partial class BroadcastCartwallWidget : UserControl
             return;
         }
 
-        // Action A: Play Media Asset (or Fade/Stop if already playing)
-        if (item.IsMissing || string.IsNullOrWhiteSpace(item.FilePath) || !File.Exists(item.FilePath))
+        // Action A: Play Media Asset (or Quick-Assign if empty, or Fade/Stop if already playing)
+        if (string.IsNullOrWhiteSpace(item.FilePath))
         {
-            CartwallStatusText.Text = $"⚠ Cannot play '{vm.Label1}': media asset is missing or unassigned.";
+            await OpenQuickAssignDialogAsync(item);
+            return;
+        }
+        if (item.IsMissing || !File.Exists(item.FilePath))
+        {
+            CartwallStatusText.Text = $"⚠ Audio file missing for '{vm.Label1}' — right-click to reassign.";
             return;
         }
 
@@ -637,6 +782,432 @@ public partial class BroadcastCartwallWidget : UserControl
         finally
         {
             _inFlightCartIds.Remove(item.Id);
+        }
+    }
+
+    /// <summary>
+    /// Fires or stops a Cartwall pad on the currently visible page via F1–F8 keyboard shortcuts.
+    /// </summary>
+    public async Task<bool> TriggerByHotkeySlotAsync(int oneBasedSlot, bool playOnlyOneAtATime = false)
+    {
+        if (_client == null || _buttons.Count == 0) return false;
+        string key = $"F{oneBasedSlot}";
+        var ordered = _buttons.OrderBy(b => b.SlotIndex).ToList();
+        var item = ordered.FirstOrDefault(b => string.Equals(b.ShortcutKey, key, StringComparison.OrdinalIgnoreCase))
+                   ?? (oneBasedSlot - 1 < ordered.Count ? ordered[oneBasedSlot - 1] : null);
+
+        if (item == null || string.IsNullOrWhiteSpace(item.FilePath) || !File.Exists(item.FilePath))
+            return false;
+
+        if (!_inFlightCartIds.Add(item.Id)) return true;
+        try
+        {
+            bool isPlaying = _liveActiveCarts.Any(a => a.CartId == item.Id);
+            if (isPlaying)
+            {
+                await _client.StopCartAsync(item.Id, item.FadeOutMs);
+                CartwallStatusText.Text = $"[{key}] Fading out '{item.Label}'...";
+            }
+            else
+            {
+                if (playOnlyOneAtATime)
+                    await _client.StopAllCartsAsync();
+                await _client.TriggerCartAsync(item.Id, item.BankNumber);
+                CartwallStatusText.Text = $"[{key}] Triggered '{item.Label}' on {item.OutputRoute}.";
+            }
+            return true;
+        }
+        finally
+        {
+            _inFlightCartIds.Remove(item.Id);
+        }
+    }
+
+    // ================= RIGHT-CLICK CONTEXT MENU (EFFORTLESS 1-CLICK MANAGEMENT) =================
+    private void CartButton_RightClick(object sender, MouseButtonEventArgs e)
+    {
+        if (_client == null || sender is not Button btn || btn.Tag is not CartwallButtonVm vm) return;
+        e.Handled = true;
+        var item = vm.Item;
+        bool hasAudio = !string.IsNullOrWhiteSpace(item.FilePath) && File.Exists(item.FilePath);
+
+        var menu = new ContextMenu
+        {
+            Background = new SolidColorBrush(Color.FromRgb(15, 23, 42)),
+            Foreground = Brushes.White,
+            BorderBrush = new SolidColorBrush(Color.FromRgb(51, 65, 85))
+        };
+
+        if (hasAudio)
+        {
+            var playStop = new MenuItem { Header = item.IsPlaying ? "■ Stop / Fade Out" : "▶ Play Now (On-Air)" };
+            playStop.Click += async (_, _) =>
+            {
+                if (item.IsPlaying)
+                    await _client.StopCartAsync(item.Id, item.FadeOutMs);
+                else
+                    await _client.TriggerCartAsync(item.Id, item.BankNumber);
+            };
+            menu.Items.Add(playStop);
+
+            var pfl = new MenuItem { Header = "🎧 Cue / Prelisten (PFL Headphones)" };
+            pfl.Click += async (_, _) =>
+            {
+                await _client.StartPrelistenFileAsync(item.FilePath, item.Label, item.DurationMs);
+                CartwallStatusText.Text = $"🎧 Prelistening '{vm.Label1}' on PFL / Cue headphones.";
+            };
+            menu.Items.Add(pfl);
+
+            var loop = new MenuItem
+            {
+                Header = "🔁 Loop Until Stopped",
+                IsCheckable = true,
+                IsChecked = item.PlaybackBehavior == CartPlaybackBehavior.LoopUntilStopped
+            };
+            loop.Click += async (_, _) =>
+            {
+                var nextMode = item.PlaybackBehavior == CartPlaybackBehavior.LoopUntilStopped
+                    ? CartPlaybackBehavior.RestartOnTrigger
+                    : CartPlaybackBehavior.LoopUntilStopped;
+                await _client.SaveCartAsync(item with { PlaybackBehavior = nextMode });
+                CartwallStatusText.Text = nextMode == CartPlaybackBehavior.LoopUntilStopped
+                    ? $"🔁 Enabled Loop mode on '{vm.Label1}'."
+                    : $"Disabled Loop mode on '{vm.Label1}'.";
+                await LoadActivePageButtonsAsync();
+            };
+            menu.Items.Add(loop);
+            menu.Items.Add(new Separator());
+        }
+
+        var assignLib = new MenuItem { Header = "📂 Assign from Media Library..." };
+        assignLib.Click += async (_, _) => await OpenQuickAssignDialogAsync(item);
+        menu.Items.Add(assignLib);
+
+        var browseFile = new MenuItem { Header = "🎵 Browse Audio File from Computer..." };
+        browseFile.Click += async (_, _) => await BrowseAndAssignAudioFileAsync(item);
+        menu.Items.Add(browseFile);
+
+        var colorMenu = new MenuItem { Header = "🎨 Quick Pad Color" };
+        (string Name, string Hex)[] swatches =
+        {
+            ("Broadcast Blue", "#1E40AF"),
+            ("Studio Emerald", "#15803D"),
+            ("Royal Purple", "#7E22CE"),
+            ("Studio Cyan", "#0E7490"),
+            ("Broadcast Amber", "#B45309"),
+            ("Alert Crimson", "#B91C1C"),
+            ("Dark Slate", "#1E293B")
+        };
+        foreach (var (name, hex) in swatches)
+        {
+            var cItem = new MenuItem { Header = name };
+            cItem.Click += async (_, _) =>
+            {
+                await _client.SaveCartAsync(item with { ColorHex = hex });
+                await LoadActivePageButtonsAsync();
+            };
+            colorMenu.Items.Add(cItem);
+        }
+        menu.Items.Add(colorMenu);
+
+        var config = new MenuItem { Header = "⚙ Configure Labels / Action / Fade..." };
+        config.Click += async (_, _) => await OpenButtonConfigurationDialogAsync(item);
+        menu.Items.Add(config);
+
+        if (hasAudio)
+        {
+            menu.Items.Add(new Separator());
+            var clear = new MenuItem { Header = "✕ Clear Pad Assignment" };
+            clear.Click += async (_, _) =>
+            {
+                if (item.IsPlaying) await _client.StopCartAsync(item.Id, 0);
+                var cleared = item with
+                {
+                    Label = $"Slot {item.SlotIndex + 1}",
+                    DisplayLabel2 = string.Empty,
+                    DisplayLabel3 = string.Empty,
+                    DisplayLabel4 = string.Empty,
+                    MediaId = null,
+                    MediaTitle = string.Empty,
+                    FilePath = string.Empty,
+                    DurationMs = 0,
+                    ColorHex = "#1E293B"
+                };
+                await _client.SaveCartAsync(cleared);
+                CartwallStatusText.Text = $"Cleared Slot {item.SlotIndex + 1} (Library audio preserved).";
+                await LoadActivePageButtonsAsync();
+            };
+            menu.Items.Add(clear);
+        }
+
+        menu.PlacementTarget = btn;
+        menu.IsOpen = true;
+    }
+
+    // ================= DRAG & DROP (FILES, LIBRARY ASSETS, PAD SWAP, DRAG TO STACK/PLAYLIST) =================
+    private void CartButton_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        _dragStartPoint = e.GetPosition(null);
+        _dragSourceCart = (sender as Button)?.Tag is CartwallButtonVm vm ? vm.Item : null;
+    }
+
+    private void CartButton_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (e.LeftButton != MouseButtonState.Pressed || _dragSourceCart == null || sender is not DependencyObject source)
+            return;
+
+        Point pos = e.GetPosition(null);
+        if (Math.Abs(pos.X - _dragStartPoint.X) < SystemParameters.MinimumHorizontalDragDistance * 2 &&
+            Math.Abs(pos.Y - _dragStartPoint.Y) < SystemParameters.MinimumVerticalDragDistance * 2)
+            return;
+
+        var cart = _dragSourceCart;
+        _dragSourceCart = null;
+
+        var data = new DataObject();
+        data.SetData("KrystalCartwallSlot", cart);
+        if (!string.IsNullOrWhiteSpace(cart.MediaId) && !string.IsNullOrWhiteSpace(cart.FilePath))
+        {
+            data.SetData(typeof(MediaItemDto), new MediaItemDto
+            {
+                Id = cart.MediaId,
+                Title = string.IsNullOrWhiteSpace(cart.MediaTitle) ? cart.Label : cart.MediaTitle,
+                Artist = cart.DisplayLabel2,
+                FilePath = cart.FilePath,
+                DurationMs = cart.DurationMs
+            });
+        }
+
+        DragDrop.DoDragDrop(source, data, DragDropEffects.Copy | DragDropEffects.Move);
+    }
+
+    private void CartButton_DragOver(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetDataPresent(typeof(MediaItemDto)) ||
+            e.Data.GetDataPresent(DataFormats.FileDrop) ||
+            e.Data.GetDataPresent("KrystalCartwallSlot"))
+        {
+            e.Effects = e.Data.GetDataPresent("KrystalCartwallSlot") ? DragDropEffects.Move : DragDropEffects.Copy;
+            e.Handled = true;
+        }
+        else
+        {
+            e.Effects = DragDropEffects.None;
+        }
+    }
+
+    private async void CartButton_Drop(object sender, DragEventArgs e)
+    {
+        if (_client == null || sender is not Button btn || btn.Tag is not CartwallButtonVm targetVm) return;
+        var targetSlot = targetVm.Item;
+
+        // 1. Swap two Cartwall pads by dragging one onto another
+        if (e.Data.GetDataPresent("KrystalCartwallSlot") && e.Data.GetData("KrystalCartwallSlot") is CartWallItemDto sourceCart)
+        {
+            if (sourceCart.Id == targetSlot.Id) return;
+            var (ok, msg) = await _client.SwapCartwallButtonsAsync(targetSlot.BankNumber, sourceCart.SlotIndex, targetSlot.SlotIndex, _currentUsername);
+            CartwallStatusText.Text = ok ? $"⇄ Swapped Slot {sourceCart.SlotIndex + 1} and Slot {targetSlot.SlotIndex + 1}." : $"⚠ {msg}";
+            if (ok) await LoadActivePageButtonsAsync();
+            e.Handled = true;
+            return;
+        }
+
+        // 2. Drop a Media Library track directly onto a Cartwall pad
+        if (e.Data.GetDataPresent(typeof(MediaItemDto)) && e.Data.GetData(typeof(MediaItemDto)) is MediaItemDto media)
+        {
+            await AssignLibraryAssetToSlotAsync(targetSlot, media);
+            e.Handled = true;
+            return;
+        }
+
+        // 3. Drop one or more audio files from Windows Explorer directly onto Cartwall pad(s)
+        if (e.Data.GetDataPresent(DataFormats.FileDrop) && e.Data.GetData(DataFormats.FileDrop) is string[] droppedFiles)
+        {
+            string[] audioExts = { ".mp3", ".wav", ".flac", ".ogg", ".aac", ".m4a", ".wma" };
+            var validFiles = droppedFiles.Where(f => File.Exists(f) && audioExts.Contains(Path.GetExtension(f).ToLowerInvariant())).ToList();
+            if (validFiles.Count == 0) return;
+
+            var orderedSlots = _buttons.OrderBy(b => b.SlotIndex).ToList();
+            int startIdx = orderedSlots.FindIndex(b => b.Id == targetSlot.Id);
+            if (startIdx < 0) return;
+
+            int assigned = 0;
+            for (int i = 0; i < validFiles.Count && (startIdx + i) < orderedSlots.Count; i++)
+            {
+                var imported = await ImportAudioFileToLibraryAsync(validFiles[i]);
+                if (imported != null)
+                {
+                    await AssignLibraryAssetToSlotAsync(orderedSlots[startIdx + i], imported, reloadAfter: false);
+                    assigned++;
+                }
+            }
+
+            if (assigned > 0)
+            {
+                CartwallStatusText.Text = $"✔ Assigned {assigned} audio file(s) via drag-and-drop.";
+                await LoadActivePageButtonsAsync();
+            }
+            e.Handled = true;
+        }
+    }
+
+    private async Task<MediaItemDto?> ImportAudioFileToLibraryAsync(string filePath)
+    {
+        if (_client == null || !File.Exists(filePath)) return null;
+        string name = Path.GetFileNameWithoutExtension(filePath);
+        string artist = "Jingle / SFX";
+        string title = name;
+        int dash = name.IndexOf(" - ", StringComparison.Ordinal);
+        if (dash > 0)
+        {
+            artist = name[..dash].Trim();
+            title = name[(dash + 3)..].Trim();
+        }
+        return await _client.ImportMediaFileAsync(new MediaItemDto
+        {
+            Title = title,
+            Artist = artist,
+            FilePath = filePath,
+            CategoryId = 2,
+            CategoryName = "Jingles",
+            CategoryColorHex = "#1E40AF"
+        });
+    }
+
+    private async Task BrowseAndAssignAudioFileAsync(CartWallItemDto slot)
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = $"Select Audio File for Cartwall Slot {slot.SlotIndex + 1} ({slot.ShortcutKey})",
+            Filter = "Supported Audio (*.wav;*.mp3;*.flac;*.ogg;*.aac;*.m4a;*.wma)|*.wav;*.mp3;*.flac;*.ogg;*.aac;*.m4a;*.wma|All Files (*.*)|*.*"
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        var imported = await ImportAudioFileToLibraryAsync(dlg.FileName);
+        if (imported != null)
+            await AssignLibraryAssetToSlotAsync(slot, imported);
+    }
+
+    private async Task OpenQuickAssignDialogAsync(CartWallItemDto slot)
+    {
+        if (_client == null) return;
+        var allMedia = (await _client.GetMediaAsync()).Where(m => !m.IsMissing).OrderBy(m => m.Title).ToList();
+
+        var win = new Window
+        {
+            Title = $"Assign Audio to Cartwall Slot {slot.SlotIndex + 1} ({slot.ShortcutKey})",
+            Width = 520,
+            Height = 440,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Owner = Window.GetWindow(this),
+            Background = new SolidColorBrush(Color.FromRgb(14, 21, 34)),
+            Foreground = Brushes.White
+        };
+
+        var root = new Grid { Margin = new Thickness(12) };
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var topBar = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+        var browseBtn = new Button
+        {
+            Content = "🎵 Browse Audio File from PC...",
+            Padding = new Thickness(12, 6, 12, 6),
+            Background = new SolidColorBrush(Color.FromRgb(22, 163, 74)),
+            Foreground = Brushes.White,
+            FontWeight = FontWeights.SemiBold,
+            Cursor = Cursors.Hand
+        };
+        DockPanel.SetDock(browseBtn, Dock.Right);
+        topBar.Children.Add(browseBtn);
+        topBar.Children.Add(new TextBlock
+        {
+            Text = "Double-click any Media Library track or browse a file:",
+            Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
+            FontSize = 11.5,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        Grid.SetRow(topBar, 0);
+
+        var searchBox = new TextBox
+        {
+            Background = new SolidColorBrush(Color.FromRgb(8, 12, 18)),
+            Foreground = Brushes.White,
+            BorderBrush = new SolidColorBrush(Color.FromRgb(42, 58, 82)),
+            Padding = new Thickness(8, 6, 8, 6),
+            Margin = new Thickness(0, 0, 0, 8)
+        };
+        Grid.SetRow(searchBox, 1);
+
+        var listBox = new ListBox
+        {
+            Background = new SolidColorBrush(Color.FromRgb(8, 12, 18)),
+            Foreground = Brushes.White,
+            BorderBrush = new SolidColorBrush(Color.FromRgb(36, 49, 69)),
+            ItemsSource = allMedia,
+            DisplayMemberPath = "Title",
+            Margin = new Thickness(0, 0, 0, 10)
+        };
+        Grid.SetRow(listBox, 2);
+
+        searchBox.TextChanged += (_, _) =>
+        {
+            string q = searchBox.Text.Trim();
+            listBox.ItemsSource = string.IsNullOrWhiteSpace(q)
+                ? allMedia
+                : allMedia.Where(m => m.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                                      m.Artist.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                                      m.CategoryName.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+        };
+
+        MediaItemDto? chosen = null;
+        bool browsedFile = false;
+
+        browseBtn.Click += async (_, _) =>
+        {
+            browsedFile = true;
+            win.Close();
+            await BrowseAndAssignAudioFileAsync(slot);
+        };
+
+        listBox.MouseDoubleClick += (_, _) =>
+        {
+            if (listBox.SelectedItem is MediaItemDto m)
+            {
+                chosen = m;
+                win.DialogResult = true;
+                win.Close();
+            }
+        };
+
+        var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        var assignBtn = new Button { Content = "Assign to Pad", Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(0, 0, 8, 0), Background = new SolidColorBrush(Color.FromRgb(30, 136, 229)), Foreground = Brushes.White, IsDefault = true };
+        var cancelBtn = new Button { Content = "Cancel", Padding = new Thickness(12, 6, 12, 6), IsCancel = true, Background = new SolidColorBrush(Color.FromRgb(30, 41, 59)), Foreground = Brushes.White };
+        assignBtn.Click += (_, _) =>
+        {
+            if (listBox.SelectedItem is MediaItemDto m)
+            {
+                chosen = m;
+                win.DialogResult = true;
+                win.Close();
+            }
+        };
+        btns.Children.Add(assignBtn);
+        btns.Children.Add(cancelBtn);
+        Grid.SetRow(btns, 3);
+
+        root.Children.Add(topBar);
+        root.Children.Add(searchBox);
+        root.Children.Add(listBox);
+        root.Children.Add(btns);
+        win.Content = root;
+        win.Loaded += (_, _) => searchBox.Focus();
+
+        if (win.ShowDialog() == true && !browsedFile && chosen != null)
+        {
+            await AssignLibraryAssetToSlotAsync(slot, chosen);
         }
     }
 
@@ -683,7 +1254,7 @@ public partial class BroadcastCartwallWidget : UserControl
         await LoadActivePageButtonsAsync();
     }
 
-    private async Task AssignLibraryAssetToSlotAsync(CartWallItemDto slot, MediaItemDto asset)
+    private async Task AssignLibraryAssetToSlotAsync(CartWallItemDto slot, MediaItemDto asset, bool reloadAfter = true)
     {
         if (_client == null) return;
         if (asset.IsMissing || !File.Exists(asset.FilePath))
@@ -693,17 +1264,18 @@ public partial class BroadcastCartwallWidget : UserControl
         }
         var updated = slot with
         {
-            Label = string.IsNullOrWhiteSpace(slot.Label) || slot.Label.StartsWith("Slot ") ? asset.Title : slot.Label,
-            DisplayLabel2 = string.IsNullOrWhiteSpace(slot.DisplayLabel2) ? asset.Artist : slot.DisplayLabel2,
+            Label = asset.Title,
+            DisplayLabel2 = asset.Artist,
+            DisplayLabel3 = asset.CategoryName,
             MediaId = asset.Id,
             MediaTitle = asset.Title,
             FilePath = asset.FilePath,
             DurationMs = asset.DurationMs,
-            ColorHex = string.IsNullOrWhiteSpace(asset.CategoryColorHex) ? slot.ColorHex : asset.CategoryColorHex
+            ColorHex = string.IsNullOrWhiteSpace(asset.CategoryColorHex) || asset.CategoryColorHex == "#1E293B" ? "#1E40AF" : asset.CategoryColorHex
         };
         await _client.SaveCartAsync(updated);
-        CartwallStatusText.Text = $"✔ Assigned '{asset.Title}' to Slot {slot.SlotIndex + 1}.";
-        await LoadActivePageButtonsAsync();
+        CartwallStatusText.Text = $"✔ Assigned '{asset.Title}' to Slot {slot.SlotIndex + 1} ({slot.ShortcutKey}).";
+        if (reloadAfter) await LoadActivePageButtonsAsync();
     }
 
     private async void AddBlankButtonBtn_Click(object sender, RoutedEventArgs e)
@@ -829,7 +1401,28 @@ public partial class BroadcastCartwallWidget : UserControl
         colRow.Children.Add(pickBgBtn);
         colRow.Children.Add(pickFgBtn);
 
+        var swatchRow = new WrapPanel { Margin = new Thickness(0, 2, 0, 8) };
+        string[] quickSwatches = { "#1E40AF", "#15803D", "#7E22CE", "#0E7490", "#B45309", "#B91C1C", "#1E293B" };
+        foreach (var hex in quickSwatches)
+        {
+            var swBtn = new Button
+            {
+                Width = 28,
+                Height = 22,
+                Margin = new Thickness(0, 0, 6, 4),
+                Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
+                BorderThickness = new Thickness(1),
+                Cursor = Cursors.Hand,
+                ToolTip = hex
+            };
+            swBtn.Click += (_, _) => { bgHex = hex; UpdatePreview(); };
+            swatchRow.Children.Add(swBtn);
+        }
+
         styleSp.Children.Add(previewBorder);
+        styleSp.Children.Add(new TextBlock { Text = "Quick Studio Pad Colours:", Foreground = Brushes.LightGray, FontSize = 11, Margin = new Thickness(0, 0, 0, 3) });
+        styleSp.Children.Add(swatchRow);
         styleSp.Children.Add(new TextBlock { Text = "Font Size (9–20 pt):", Foreground = Brushes.LightGray, FontSize = 11 });
         styleSp.Children.Add(fontSizeSlider);
         styleSp.Children.Add(colRow);

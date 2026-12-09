@@ -995,16 +995,16 @@
                                 <RowDefinition Height="*" />
                             </Grid.RowDefinitions>
 
-                            <!-- Tab header -->
-                            <Border Grid.Row="0" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,0,0,1" Padding="6,6,6,6">
+                            <!-- Tab header (hidden — Cartwall opens full-height directly; Library has its own dock button) -->
+                            <Border Grid.Row="0" Visibility="Collapsed" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,0,0,1" Padding="6,6,6,6">
                                 <StackPanel Orientation="Horizontal">
                                     <Button x:Name="RightTabSearchBtn" Content="♫  AUDIO LIBRARY" Background="#1E88E5" Foreground="#FFFFFF" Style="{StaticResource PanelTabButton}" Click="RightTabSearchBtn_Click" />
                                     <Button x:Name="RightTabCartsBtn" Content="▦  CARTWALL" Background="#162030" Foreground="#94A3B8" Style="{StaticResource PanelTabButton}" Click="RightTabCartsBtn_Click" ToolTip="Cartwall – Instant Playback Hotkeys" />
                                 </StackPanel>
                             </Border>
 
-                            <!-- PANEL 1: AUDIO LIBRARY -->
-                            <Grid x:Name="RightPanelSearchLibrary" Grid.Row="1" Visibility="Visible" Margin="8">
+                            <!-- PANEL 1: AUDIO LIBRARY (legacy quick-search kept collapsed for compatibility) -->
+                            <Grid x:Name="RightPanelSearchLibrary" Grid.Row="1" Visibility="Collapsed" Margin="8">
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="*" />
@@ -1078,7 +1078,7 @@
                             </Grid>
 
                             <!-- PANEL 2: UNIFIED PROFESSIONAL CARTWALL WIDGET (Instant Playback Hotkeys) -->
-                            <Grid x:Name="RightPanelInstantCarts" Grid.Row="1" Visibility="Collapsed" Margin="6">
+                            <Grid x:Name="RightPanelInstantCarts" Grid.Row="1" Visibility="Visible" Margin="4">
                                 <controls:BroadcastCartwallWidget x:Name="StudioCartwallWidget" />
 
                                 <!-- Legacy controls kept collapsed for code-behind compatibility -->
