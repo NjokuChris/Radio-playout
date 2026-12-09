@@ -72,3 +72,8 @@ C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Release\net8.0-windows\
 C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Release\net8.0-windows\Controls\BroadcastAudioEditorWidget.g.cs
 C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Release\net8.0-windows\Controls\BroadcastVoiceTrackerWidget.g.cs
 C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Release\net8.0-windows\Controls\BroadcastVoiceTrackerWidget.baml
+C:\projects\radio_playout\artifacts\StudioApp15\KrystalPlayout.Desktop.exe
+C:\projects\radio_playout\artifacts\StudioApp15\KrystalPlayout.Desktop.deps.json
+C:\projects\radio_playout\artifacts\StudioApp15\KrystalPlayout.Desktop.runtimeconfig.json
+C:\projects\radio_playout\artifacts\StudioApp15\KrystalPlayout.Desktop.dll
+C:\projects\radio_playout\artifacts\StudioApp15\KrystalPlayout.Desktop.pdb

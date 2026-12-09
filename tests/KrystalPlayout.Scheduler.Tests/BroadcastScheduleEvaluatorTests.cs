@@ -131,6 +131,57 @@ public sealed class BroadcastScheduleEvaluatorTests : IDisposable
         Assert.Equal("AD-2", due[1].Media!.Id);
     }
 
+    [Fact]
+    public async Task P05_ScheduleExceptions_CancelAndShiftPerDate_WithoutMutatingMasterSchedule_OrFabricating0800()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string spotFile = Path.Combine(_tempDir, "ex_spot.wav");
+        await File.WriteAllBytesAsync(spotFile, new byte[128]);
+
+        await _repo.UpsertMediaItemAsync(new MediaItemDto
+        {
+            Id = "AD-EX-1", MediaNumber = "ADV-EX", Title = "Exception Ad", Artist = "Brand",
+            CategoryId = 2, CategoryName = "Advertisements", FilePath = spotFile, DurationMs = 30000
+        });
+
+        var sch = new ScheduleDto
+        {
+            Id = "SCH-EX-1",
+            Name = "Recurring 10:00 Spot",
+            ScheduleType = "Commercial",
+            MediaId = "AD-EX-1",
+            StartDate = "2026-12-01",
+            EndDate = "2026-12-31",
+            DaysOfWeek = new() { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" },
+            HourPoints = new() { "10:00" },
+            Priority = 1,
+            Status = "active"
+        };
+        await _repo.UpsertScheduleAsync(sch);
+
+        // Today (2026-12-09) has a full cancel exception (hour_points_override = [])
+        await _repo.ReplaceScheduleExceptionsAsync("SCH-EX-1", new[]
+        {
+            new ScheduleExceptionDto
+            {
+                Id = "EX-CANCEL-1",
+                ScheduleId = "SCH-EX-1",
+                ExceptionDate = "2026-12-09",
+                ExceptionType = "cancel",
+                HourPointsOverride = new List<string>()
+            }
+        });
+
+        // Today must materialize 0 events (and NEVER fabricate a phantom 08:00 spot!)
+        var todayEvents = await _evaluator.MaterializeDailyScheduleEventsAsync(new DateTime(2026, 12, 9, 9, 55, 0));
+        Assert.Empty(todayEvents);
+
+        // Tomorrow (2026-12-10) must STILL materialize the master schedule's normal 10:00 spot!
+        var tomorrowEvents = await _evaluator.MaterializeDailyScheduleEventsAsync(new DateTime(2026, 12, 10, 9, 55, 0));
+        Assert.Single(tomorrowEvents);
+        Assert.Equal("10:00", tomorrowEvents[0].ScheduledTime);
+    }
+
     public void Dispose()
     {
         _repo.Dispose();

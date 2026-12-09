@@ -1,9 +1,19 @@
 using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
+using KrystalPlayout.API;
 using KrystalPlayout.Audio;
+using KrystalPlayout.Core;
 using KrystalPlayout.Data;
+using KrystalPlayout.Desktop;
 using KrystalPlayout.RTMS;
 using KrystalPlayout.Scheduler;
 using KrystalPlayout.Shared;
@@ -567,6 +577,425 @@ public sealed class PlayoutAndRtmsIntegrationTests : IDisposable
         Assert.Equal(1, scanRecovered.RecoveredAssetsCount);
         var mRecovered = await _repo.GetMediaByIdAsync("T3-M1");
         Assert.False(mRecovered!.IsMissing);
+    }
+
+    [Fact]
+    public async Task P02_ExecuteSchedulerTick_QueuesDueCommercialPod_InExactPriorityAscOrder()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string ad1Wav = Path.Combine(_tempDir, "pod_p1.wav");
+        string ad2Wav = Path.Combine(_tempDir, "pod_p2.wav");
+        string ad3Wav = Path.Combine(_tempDir, "pod_p3.wav");
+        string songWav = Path.Combine(_tempDir, "pod_song.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(ad1Wav, 1000, 440);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(ad2Wav, 1000, 550);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(ad3Wav, 1000, 660);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(songWav, 6000, 330);
+
+        var songMedia = new MediaItemDto { Id = "POD-SONG", MediaNumber = "MUS-1", Title = "Active Song", FilePath = songWav, DurationMs = 6000, CategoryId = 1, CategoryName = "Music" };
+        await _repo.UpsertMediaItemAsync(songMedia);
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "POD-AD-1", MediaNumber = "ADV-1", Title = "P1 Pod Leader", FilePath = ad1Wav, DurationMs = 1000, CategoryId = 2, CategoryName = "Advertisements" });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "POD-AD-2", MediaNumber = "ADV-2", Title = "P2 Second Spot", FilePath = ad2Wav, DurationMs = 1000, CategoryId = 2, CategoryName = "Advertisements" });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "POD-AD-3", MediaNumber = "ADV-3", Title = "P3 Third Spot", FilePath = ad3Wav, DurationMs = 1000, CategoryId = 2, CategoryName = "Advertisements" });
+
+        // Insert schedules intentionally out of priority order (P3, P1, P2)
+        await _repo.UpsertScheduleAsync(new ScheduleDto { Id = "SCH-P3", Name = "P3", ScheduleType = "Commercial", MediaId = "POD-AD-3", StartDate = "2026-12-01", EndDate = "2026-12-31", DaysOfWeek = new() { "Wed" }, HourPoints = new() { "10:00" }, Priority = 3, InterruptPolicy = ScheduleInterruptPolicy.WaitForCurrentTrack, Status = "active" });
+        await _repo.UpsertScheduleAsync(new ScheduleDto { Id = "SCH-P1", Name = "P1", ScheduleType = "Commercial", MediaId = "POD-AD-1", StartDate = "2026-12-01", EndDate = "2026-12-31", DaysOfWeek = new() { "Wed" }, HourPoints = new() { "10:00" }, Priority = 1, InterruptPolicy = ScheduleInterruptPolicy.WaitForCurrentTrack, Status = "active" });
+        await _repo.UpsertScheduleAsync(new ScheduleDto { Id = "SCH-P2", Name = "P2", ScheduleType = "Commercial", MediaId = "POD-AD-2", StartDate = "2026-12-01", EndDate = "2026-12-31", DaysOfWeek = new() { "Wed" }, HourPoints = new() { "10:00" }, Priority = 2, InterruptPolicy = ScheduleInterruptPolicy.WaitForCurrentTrack, Status = "active" });
+
+        await using var engine = new NaudioBroadcastEngine();
+        await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+        var evaluator = new BroadcastScheduleEvaluator(_repo);
+        using var orchestrator = new PlayoutOrchestrator(engine, _repo, evaluator);
+        await orchestrator.InitializeAsync();
+        await orchestrator.SetOperatingModeAsync(OperatingMode.Automated);
+
+        // Start a song so the commercial pod queues at the top of the queue
+        await orchestrator.EnqueueMediaAsync(songMedia);
+        await orchestrator.PlayNextFromQueueAsync(crossfade: false);
+        Assert.Equal(PlaybackStatus.Playing, engine.Status);
+
+        // Fire scheduler tick at Wed 2026-12-09 10:00:02
+        await orchestrator.ExecuteSchedulerTickAsync(new DateTime(2026, 12, 9, 10, 0, 2));
+
+        var queue = await orchestrator.GetQueueSnapshotAsync();
+        Assert.True(queue.Count >= 3);
+        Assert.Equal("POD-AD-1", queue[0].MediaId); // Priority 1 MUST be first!
+        Assert.Equal("POD-AD-2", queue[1].MediaId); // Priority 2 MUST be second!
+        Assert.Equal("POD-AD-3", queue[2].MediaId); // Priority 3 MUST be third!
+    }
+
+    [Fact]
+    public async Task P01_P05_RtmsAdapter_EnforcesAuthErrors_AtomicDownloads_AndHonestOutboundPayload()
+    {
+        await _repo.InitializeDatabaseAsync();
+        // 1. Verify 401 on /schedules is surfaced as Success = false (never silently reported Online!)
+        var authFailHandler = new MockRtmsHttpMessageHandler(req =>
+        {
+            if (req.RequestUri!.AbsolutePath.EndsWith("/health"))
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            return new HttpResponseMessage(HttpStatusCode.Unauthorized);
+        });
+        var authAdapter = new RtmsIntegrationAdapter(new HttpClient(authFailHandler), _repo, _tempDir);
+        var authRes = await authAdapter.SynchronizeAsync();
+        Assert.False(authRes.Success);
+        Assert.Contains("401", authRes.StatusMessage);
+
+        // 2. Verify truncated download (Content-Length mismatch) is NOT cached at final path, and outbound payload sends exact status & 0s for MISSED
+        string? capturedImportBody = null;
+        var contractHandler = new MockRtmsHttpMessageHandler(req =>
+        {
+            string path = req.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/health"))
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            if (path.EndsWith("/schedules"))
+            {
+                string json = """
+                { "data": [{
+                    "id": 99, "product_name": "Truncated Spot", "media_number": "ADV-99",
+                    "media_id": 500, "media": { "filename": "spot_99.mp3" },
+                    "start_date": "2026-12-01", "end_date": "2026-12-31",
+                    "days_of_week": ["Wed"], "hour_points": ["11:00"], "priority": 1, "status": "active",
+                    "exceptions": [{ "id": 7, "exception_date": "2026-12-09", "type": "cancel", "hour_points_override": [] }]
+                }]}
+                """;
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+            }
+            if (path.EndsWith("/media/500/download"))
+            {
+                // Return 5 bytes with a mismatched Content-Length header (simulating truncated download)
+                var content = new ByteArrayContent(new byte[] { 1, 2, 3, 4, 5 });
+                content.Headers.ContentLength = 5000;
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+            }
+            if (path.EndsWith("/transmissions/import-log"))
+            {
+                capturedImportBody = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"success\":true}", Encoding.UTF8, "application/json") };
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        // Record a MISSED commercial log and an INTERRUPTED commercial log
+        await _repo.RecordPlaybackLogAsync(new PlaybackLogDto
+        {
+            Id = "LOG-MISSED-99",
+            MediaId = "RTMS-MED-500",
+            MediaNumber = "ADV-99",
+            MediaTitle = "Truncated Spot",
+            MediaCategory = "Advertisements",
+            RtmsScheduleId = 99,
+            ScheduleEventId = "EV-99",
+            ScheduledTime = "11:00",
+            StartedAtUtc = DateTime.UtcNow,
+            PlayedDurationMs = 0,
+            CompletionStatus = PlaybackRecordStatus.Missed,
+            PlaybackSource = PlaybackSourceType.CommercialBreak
+        }, enqueueRtmsSyncIfCommercial: true);
+
+        var contractAdapter = new RtmsIntegrationAdapter(new HttpClient(contractHandler), _repo, _tempDir);
+        var syncRes = await contractAdapter.SynchronizeAsync();
+        Assert.True(syncRes.Success);
+        Assert.Equal(0, syncRes.MediaDownloaded);
+        Assert.False(File.Exists(Path.Combine(_tempDir, "spot_99.mp3"))); // Truncated file MUST NOT be cached!
+        Assert.NotNull(capturedImportBody);
+        Assert.Contains("\"rtms_schedule_id\":99", capturedImportBody!);
+        Assert.Contains("\"status\":\"MISSED\"", capturedImportBody!);
+        Assert.Contains("\"duration\":0", capturedImportBody!);
+        Assert.Contains("\"is_actual_playout\":false", capturedImportBody!);
+    }
+
+    [Fact]
+    public async Task P06_Security_Pbkdf2Upgrade_DpapiProtection_AndApiKeyUnification()
+    {
+        await _repo.InitializeDatabaseAsync();
+        // 1. PBKDF2 password hashing produces unique per-user salted hashes & verifies cleanly
+        string h1 = PlayoutRepository.HashPassword("TestBroadcastPass!");
+        string h2 = PlayoutRepository.HashPassword("TestBroadcastPass!");
+        Assert.StartsWith("PBKDF2$100000$", h1);
+        Assert.NotEqual(h1, h2);
+        Assert.True(PlayoutRepository.VerifyPassword("TestBroadcastPass!", h1));
+        Assert.False(PlayoutRepository.VerifyPassword("WrongPass!", h1));
+
+        // 2. DPAPI encrypts sensitive settings at rest & unifies ApiKey / ApiAccessKey
+        await _repo.SetSettingAsync("RtmsApiKey", "super-secret-rtms-token", "TEST");
+        await _repo.SetSettingAsync("ApiKey", "studio-api-key-123", "TEST");
+
+        Assert.Equal("super-secret-rtms-token", await _repo.GetSettingAsync("RtmsApiKey"));
+        Assert.Equal("studio-api-key-123", await _repo.GetSettingAsync("ApiAccessKey"));
+        Assert.Equal("studio-api-key-123", await _repo.GetSettingAsync("ApiKey"));
+
+        // Verify raw SQLite value is NOT plaintext on Windows
+        if (OperatingSystem.IsWindows())
+        {
+            await using var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={_repo.DatabaseFilePath}");
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT value FROM system_settings WHERE key = 'RtmsApiKey';";
+            string raw = (await cmd.ExecuteScalarAsync())?.ToString() ?? "";
+            Assert.StartsWith("DPAPI:", raw);
+            Assert.DoesNotContain("super-secret-rtms-token", raw);
+        }
+
+        // 3. HTTP endpoint test: /api/v1/settings redacts secrets & /auth/login Bearer session enforces server-side RBAC
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton(_repo);
+        builder.Services.AddSingleton<IAudioEngine>(new NaudioBroadcastEngine());
+        builder.Services.AddSingleton<IAudioProductionService>(new AudioProductionService(_tempDir));
+        builder.Services.AddSingleton<BroadcastScheduleEvaluator>();
+        builder.Services.AddSingleton<FormatClockGenerator>();
+        builder.Services.AddSingleton<NowPlayingExporter>();
+        builder.Services.AddSingleton<PlayoutOrchestrator>();
+        builder.Services.AddSingleton<BroadcastMaintenanceService>();
+        builder.Services.AddSingleton<SessionTokenService>();
+        builder.Services.AddHttpClient<RtmsIntegrationAdapter>();
+        builder.Services.AddSignalR();
+
+        await using var app = builder.Build();
+        app.MapKrystalPlayoutApi();
+        await app.StartAsync();
+
+        try
+        {
+            string baseAddress = app.Services.GetRequiredService<IServer>()
+                .Features.Get<IServerAddressesFeature>()!
+                .Addresses.First();
+
+            using var http = new HttpClient { BaseAddress = new Uri(baseAddress) };
+
+            // GET /api/v1/settings must redact RtmsApiKey and ApiAccessKey
+            var settingsJson = await http.GetStringAsync("/api/v1/settings");
+            Assert.DoesNotContain("super-secret-rtms-token", settingsJson);
+            Assert.DoesNotContain("studio-api-key-123", settingsJson);
+            Assert.Contains("\"_HasRtmsApiKey\":\"true\"", settingsJson);
+
+            // Login as PresenterDj -> automatically upgrades legacy hash to PBKDF2, returns Bearer token, and blocks (403) admin endpoints
+            var loginRes = await http.PostAsJsonAsync("/api/v1/auth/login", new LoginRequest("presenter", "KrystalLive!2026"));
+            Assert.Equal(HttpStatusCode.OK, loginRes.StatusCode);
+            using var loginDoc = JsonDocument.Parse(await loginRes.Content.ReadAsStringAsync());
+            string token = loginDoc.RootElement.GetProperty("token").GetString()!;
+            Assert.False(string.IsNullOrWhiteSpace(token));
+
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            var forbiddenRes = await http.PostAsync("/api/v1/admin/clear-demo-records", null);
+            Assert.Equal(HttpStatusCode.Forbidden, forbiddenRes.StatusCode);
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task P11_StudioServiceClient_PropagatesHttpAndNonJsonErrors_ViaTypedApiResult_NeverCrashes()
+    {
+        var mockHandler = new MockRtmsHttpMessageHandler(req =>
+        {
+            string path = req.RequestUri!.AbsolutePath;
+            if (path.StartsWith("/api/v1/settings", StringComparison.OrdinalIgnoreCase))
+                return new HttpResponseMessage(HttpStatusCode.Unauthorized) { Content = new StringContent("Unauthorized: plain text 401") };
+            if (path.Contains("/create-validated", StringComparison.OrdinalIgnoreCase))
+                return new HttpResponseMessage(HttpStatusCode.Conflict) { Content = new StringContent("{\"ok\":false,\"message\":\"Priority 1 conflict at 10:00\"}", Encoding.UTF8, "application/json") };
+            if (path.Contains("/materialize", StringComparison.OrdinalIgnoreCase))
+                return new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = new StringContent("<html>Server Error</html>") };
+            if (path.Contains("/schedules/SCH-ERR", StringComparison.OrdinalIgnoreCase))
+                throw new HttpRequestException("Simulated network drop");
+            return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("{\"ok\":false,\"message\":\"Invalid request payload\"}", Encoding.UTF8, "application/json") };
+        });
+
+        await using var client = new StudioServiceClient("http://127.0.0.1:5999", mockHandler);
+        var errors = new List<string>();
+        client.ApiErrorOccurred += msg => errors.Add(msg);
+
+        // 1. Plain-text 401 must return ApiResult(Ok=false, StatusCode=401) and NOT throw JsonException
+        var saveSettings = await client.SaveSystemSettingsWithResultAsync(new Dictionary<string, string> { ["StationName"] = "X" });
+        Assert.False(saveSettings.Ok);
+        Assert.Equal(401, saveSettings.StatusCode);
+        Assert.True(saveSettings.IsUnauthorized);
+        Assert.Contains("Unauthorized", saveSettings.Message);
+
+        // 2. JSON 409 conflict must extract server conflict message
+        var (schOk, schMsg) = await client.SaveValidatedScheduleAsync(new ScheduleDto { Id = "S1", Name = "P1 Spot" });
+        Assert.False(schOk);
+        Assert.Contains("Priority 1 conflict", schMsg);
+
+        // 3. Non-JSON 500 HTML must fail cleanly via ApiResult<T>
+        var matRes = await client.MaterializeTodayScheduleEventsWithResultAsync();
+        Assert.False(matRes.Ok);
+        Assert.Equal(500, matRes.StatusCode);
+        Assert.Null(matRes.Data);
+
+        // 4. HttpRequestException must fail cleanly without unhandled exception
+        var delRes = await client.DeleteScheduleWithResultAsync("SCH-ERR");
+        Assert.False(delRes.Ok);
+        Assert.Contains("Simulated network drop", delRes.Message);
+
+        Assert.True(errors.Count >= 4);
+    }
+
+    [Fact]
+    public async Task P11_RealHttpAndSignalR_StandardizedStatusCodes_AndLiveHydration()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string wav = Path.Combine(_tempDir, "p11_spot.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wav, 1500, 440.0);
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "P11-MED-1", MediaNumber = "ADV-11", Title = "P11 Spot", CategoryId = 2, CategoryName = "Advertisements", FilePath = wav, DurationMs = 1500 });
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton(_repo);
+        builder.Services.AddSingleton<IAudioEngine>(new NaudioBroadcastEngine());
+        builder.Services.AddSingleton<IAudioProductionService>(new AudioProductionService(_tempDir));
+        builder.Services.AddSingleton<BroadcastScheduleEvaluator>();
+        builder.Services.AddSingleton<FormatClockGenerator>();
+        builder.Services.AddSingleton<NowPlayingExporter>();
+        builder.Services.AddSingleton<PlayoutOrchestrator>();
+        builder.Services.AddSingleton<BroadcastMaintenanceService>();
+        builder.Services.AddSingleton<SessionTokenService>();
+        builder.Services.AddHttpClient<RtmsIntegrationAdapter>();
+        builder.Services.AddSignalR();
+
+        await using var app = builder.Build();
+        app.MapKrystalPlayoutApi();
+        await app.StartAsync();
+
+        try
+        {
+            string baseAddress = app.Services.GetRequiredService<IServer>()
+                .Features.Get<IServerAddressesFeature>()!
+                .Addresses.First();
+
+            await using var client = new StudioServiceClient(baseAddress);
+            Assert.True(await client.ConnectAsync());
+            Assert.True(client.IsConnected);
+
+            // 1. LoginWithResultAsync issues session token and authenticates client
+            var login = await client.LoginWithResultAsync("admin", "KrystalAdmin!2026");
+            Assert.True(login.Ok);
+            Assert.False(string.IsNullOrWhiteSpace(login.Data?.Token));
+
+            // 2. Invalid date query must return HTTP 400 BadRequest (not 500)
+            using var rawHttp = new HttpClient { BaseAddress = new Uri(baseAddress) };
+            var badDateRes = await rawHttp.GetAsync("/api/v1/schedules/events?date=not-a-date");
+            Assert.Equal(HttpStatusCode.BadRequest, badDateRes.StatusCode);
+
+            // 3. Priority 1 conflict must return HTTP 409 Conflict
+            string todayDow = DateTime.Now.ToString("ddd", System.Globalization.CultureInfo.InvariantCulture);
+            var p1First = new ScheduleDto
+            {
+                Id = "P11-SCH-1", Name = "P1 First", ScheduleType = "Commercial", MediaId = "P11-MED-1",
+                StartDate = "2026-01-01", EndDate = "2027-12-31", DaysOfWeek = new() { todayDow },
+                HourPoints = new() { "15:00" }, Priority = 1, Status = "active"
+            };
+            var firstSave = await client.SaveValidatedScheduleAsync(p1First);
+            Assert.True(firstSave.Ok);
+
+            var p1Second = p1First with { Id = "P11-SCH-2", Name = "P1 Second" };
+            var conflictHttp = await rawHttp.PostAsJsonAsync("/api/v1/schedules/create-validated", p1Second);
+            Assert.Equal(HttpStatusCode.Conflict, conflictHttp.StatusCode);
+            var secondSave = await client.SaveValidatedScheduleAsync(p1Second);
+            Assert.False(secondSave.Ok);
+
+            // 4. Fire non-existent event must return 404; firing existing event twice must return 409 on duplicate
+            var missingFire = await rawHttp.PostAsync("/api/v1/schedules/fire-event/DOES-NOT-EXIST", null);
+            Assert.Equal(HttpStatusCode.NotFound, missingFire.StatusCode);
+
+            var matRes = await client.MaterializeTodayScheduleEventsWithResultAsync();
+            Assert.True(matRes.Ok);
+            var targetEv = matRes.Data!.First(e => e.ScheduleId == "P11-SCH-1");
+            var fire1 = await client.QueueScheduledAdEventNextAsync(targetEv.Id);
+            Assert.True(fire1.Ok);
+
+            var fireDupHttp = await rawHttp.PostAsync($"/api/v1/schedules/fire-event/{targetEv.Id}", null);
+            Assert.Equal(HttpStatusCode.Conflict, fireDupHttp.StatusCode);
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task P13_OrchestratorAndRepositoryRestart_PreservesExtendedMediaQueueVoiceTrackAndIndexes()
+    {
+        string dbPath = Path.Combine(_tempDir, "service_restart_p13.db");
+        string wav = Path.Combine(_tempDir, "svc_track.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wav, 2000, 440.0);
+
+        // Boot 1: Simulate active KrystalPlayout.Service writing extended media, VT queue metadata, and playback logs
+        using (var repo1 = new PlayoutRepository(dbPath))
+        {
+            await repo1.InitializeDatabaseAsync();
+            await repo1.UpsertMediaItemAsync(new MediaItemDto
+            {
+                Id = "SVC-MED-1",
+                MediaNumber = "MUS-SVC-1",
+                Title = "Service Persistence Anthem",
+                Artist = "Krystal Choir",
+                CategoryId = 1,
+                FilePath = wav,
+                DurationMs = 2000,
+                IntroMs = 300,
+                OutroMs = 500,
+                EomMs = 1850,
+                AssetType = MediaAssetType.StandardAudio,
+                DistributionStatus = "Network Distributed"
+            });
+
+            await using var engine1 = new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0 };
+            await engine1.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+            using var orch1 = new PlayoutOrchestrator(engine1, repo1, new BroadcastScheduleEvaluator(repo1));
+            await orch1.InitializeAsync();
+
+            await orch1.EnqueueGeneratedClockItemsAsync(new[]
+            {
+                new QueueItemDto
+                {
+                    Id = "SVC-Q-1", Position = 1, MediaId = "SVC-MED-1", Title = "Service Persistence Anthem",
+                    FilePath = wav, DurationMs = 2000, EomMs = 1750, FadeInMs = 100, FadeOutMs = 400,
+                    IsVoiceTrack = true, HasSavedVoiceTrack = true, VoiceTrackSessionId = "VTS-SVC-1",
+                    LinkedPrevMediaId = "P-1", LinkedNextMediaId = "N-1", HasAcceptedSegueEdit = true, IsCopy = true
+                }
+            }, replaceExisting: true);
+
+            // Record same event twice -> must increment play_count once only
+            await repo1.RecordPlaybackLogAsync(new PlaybackLogDto
+            {
+                Id = "SVC-LOG-1", MediaId = "SVC-MED-1", MediaTitle = "Service Persistence Anthem",
+                StartedAtUtc = DateTime.UtcNow, EndedAtUtc = DateTime.UtcNow.AddSeconds(2), CompletionStatus = PlaybackRecordStatus.Completed
+            }, false);
+            await repo1.RecordPlaybackLogAsync(new PlaybackLogDto
+            {
+                Id = "SVC-LOG-1", MediaId = "SVC-MED-1", MediaTitle = "Service Persistence Anthem",
+                StartedAtUtc = DateTime.UtcNow, EndedAtUtc = DateTime.UtcNow.AddSeconds(2), CompletionStatus = PlaybackRecordStatus.Completed
+            }, false);
+        }
+
+        // Boot 2: Simulate complete Windows Service restart on the same SQLite database
+        using var repo2 = new PlayoutRepository(dbPath);
+        await repo2.InitializeDatabaseAsync();
+        await using var engine2 = new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0 };
+        await engine2.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+        using var orch2 = new PlayoutOrchestrator(engine2, repo2, new BroadcastScheduleEvaluator(repo2));
+        await orch2.InitializeAsync();
+
+        var snapshot = await orch2.GetQueueSnapshotAsync();
+        Assert.Single(snapshot);
+        Assert.True(snapshot[0].IsVoiceTrack);
+        Assert.True(snapshot[0].HasSavedVoiceTrack);
+        Assert.Equal("VTS-SVC-1", snapshot[0].VoiceTrackSessionId);
+        Assert.Equal("P-1", snapshot[0].LinkedPrevMediaId);
+        Assert.Equal("N-1", snapshot[0].LinkedNextMediaId);
+        Assert.True(snapshot[0].HasAcceptedSegueEdit);
+        Assert.True(snapshot[0].IsCopy);
+        Assert.Equal(1750, snapshot[0].EomMs);
+        Assert.Equal(1, snapshot[0].PlayCount);
+
+        var reloadedMedia = await repo2.GetMediaByIdAsync("SVC-MED-1");
+        Assert.NotNull(reloadedMedia);
+        Assert.Equal("Network Distributed", reloadedMedia!.DistributionStatus);
+        Assert.Equal(3, await repo2.GetSchemaUserVersionAsync());
     }
 
     public void Dispose()

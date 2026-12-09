@@ -112,23 +112,39 @@ public sealed class RtmsIntegrationAdapter
 
         try
         {
-            // 1. Check RTMS health endpoint: GET /api/health
-            using var healthRes = await _httpClient.GetAsync($"{baseUrl}/health", ct);
-            if (!healthRes.IsSuccessStatusCode)
+            // 1. Check RTMS health endpoint: GET /api/health (short 5s timeout so offline detection stays snappy)
+            using (var healthCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                IsOnline = false;
-                var pending = await _repository.GetPendingSyncQueueItemsAsync(ct);
-                LastStatusMessage = $"RTMS Offline (HTTP {(int)healthRes.StatusCode}) — {pending.Count} log(s) queued locally.";
-                return new RtmsSyncSummary(false, 0, 0, 0, pending.Count, LastStatusMessage);
+                healthCts.CancelAfter(TimeSpan.FromSeconds(5));
+                using var healthRes = await _httpClient.GetAsync($"{baseUrl}/health", healthCts.Token);
+                if (!healthRes.IsSuccessStatusCode)
+                {
+                    IsOnline = false;
+                    var pending = await _repository.GetPendingSyncQueueItemsAsync(ct);
+                    LastStatusMessage = $"RTMS Offline (HTTP {(int)healthRes.StatusCode}) — {pending.Count} log(s) queued locally.";
+                    return new RtmsSyncSummary(false, 0, 0, 0, pending.Count, LastStatusMessage);
+                }
             }
 
             IsOnline = true;
 
             // 2. Pull Approved Advertising Schedules: GET /api/schedules
             using var schedRes = await _httpClient.GetAsync($"{baseUrl}/schedules", ct);
-            if (schedRes.IsSuccessStatusCode)
+            if (!schedRes.IsSuccessStatusCode)
             {
-                using var doc = await JsonDocument.ParseAsync(await schedRes.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+                string errBody = await schedRes.Content.ReadAsStringAsync(ct);
+                var pending = await _repository.GetPendingSyncQueueItemsAsync(ct);
+                bool isLicenseLock = (int)schedRes.StatusCode == 403 && errBody.Contains("LICENSE_LOCKDOWN", StringComparison.OrdinalIgnoreCase);
+                LastStatusMessage = (int)schedRes.StatusCode == 401
+                    ? "RTMS Authentication Required (HTTP 401) — reconnect with valid RTMS credentials."
+                    : isLicenseLock
+                        ? "RTMS License Lockdown (HTTP 403) — verify RTMS server license."
+                        : $"RTMS Schedule Pull Failed (HTTP {(int)schedRes.StatusCode}) — {pending.Count} log(s) queued locally.";
+                return new RtmsSyncSummary(false, 0, 0, 0, pending.Count, LastStatusMessage);
+            }
+
+            using (var doc = await JsonDocument.ParseAsync(await schedRes.Content.ReadAsStreamAsync(ct), cancellationToken: ct))
+            {
                 JsonElement arrayEl = doc.RootElement.ValueKind == JsonValueKind.Array
                     ? doc.RootElement
                     : (doc.RootElement.TryGetProperty("data", out var dataProp) && dataProp.ValueKind == JsonValueKind.Array
@@ -178,33 +194,47 @@ public sealed class RtmsIntegrationAdapter
                             }
                         }
 
-                        // Apply RTMS per-date spot exceptions (deleted/cancelled/moved) for today
-                        string todayStr = DateTime.Now.ToString("yyyy-MM-dd");
+                        // Parse per-date RTMS schedule exceptions into dedicated schedule_exceptions table (never mutate master schedule!)
+                        string localScheduleId = $"RTMS-SCH-{rtmsScheduleId}";
+                        var parsedExceptions = new List<ScheduleExceptionDto>();
                         if (item.TryGetProperty("exceptions", out var excArr) && excArr.ValueKind == JsonValueKind.Array)
                         {
                             foreach (var ex in excArr.EnumerateArray())
                             {
                                 string exDate = GetStringOrDefault(ex, "exception_date", "");
                                 if (exDate.Length >= 10) exDate = exDate[..10];
-                                if (!string.Equals(exDate, todayStr, StringComparison.Ordinal)) continue;
+                                if (string.IsNullOrWhiteSpace(exDate)) continue;
 
-                                string exType = GetStringOrDefault(ex, "type", "").ToLowerInvariant();
+                                string exType = GetStringOrDefault(ex, "type", "").Trim().ToLowerInvariant();
                                 string origTime = GetStringOrDefault(ex, "original_time", "");
                                 string newTime = GetStringOrDefault(ex, "new_time", "");
-                                if (exType is "deleted" or "cancelled" or "cancel")
+                                string reason = GetStringOrDefault(ex, "reason", "");
+                                List<string>? overrideHours = null;
+                                if (ex.TryGetProperty("hour_points_override", out var ovProp) && ovProp.ValueKind == JsonValueKind.Array)
                                 {
-                                    if (!string.IsNullOrWhiteSpace(origTime))
-                                        hours.RemoveAll(h => h.StartsWith(origTime[..Math.Min(5, origTime.Length)], StringComparison.OrdinalIgnoreCase));
-                                    else
-                                        hours.Clear();
+                                    overrideHours = new List<string>();
+                                    foreach (var ov in ovProp.EnumerateArray())
+                                    {
+                                        string? s = ov.GetString();
+                                        if (!string.IsNullOrWhiteSpace(s)) overrideHours.Add(s);
+                                    }
                                 }
-                                else if (exType is "moved" or "shifted" && !string.IsNullOrWhiteSpace(newTime))
+
+                                string exId = ex.TryGetProperty("id", out var exIdP) && exIdP.ValueKind == JsonValueKind.Number
+                                    ? $"RTMS-EX-{rtmsScheduleId}-{exIdP.GetInt32()}"
+                                    : $"RTMS-EX-{rtmsScheduleId}-{exDate}-{Guid.NewGuid():N}";
+
+                                parsedExceptions.Add(new ScheduleExceptionDto
                                 {
-                                    if (!string.IsNullOrWhiteSpace(origTime))
-                                        hours.RemoveAll(h => h.StartsWith(origTime[..Math.Min(5, origTime.Length)], StringComparison.OrdinalIgnoreCase));
-                                    string normNew = newTime[..Math.Min(5, newTime.Length)];
-                                    if (!hours.Contains(normNew)) hours.Add(normNew);
-                                }
+                                    Id = exId,
+                                    ScheduleId = localScheduleId,
+                                    ExceptionDate = exDate,
+                                    ExceptionType = exType,
+                                    OriginalTime = string.IsNullOrWhiteSpace(origTime) ? null : origTime,
+                                    NewTime = string.IsNullOrWhiteSpace(newTime) ? null : newTime,
+                                    HourPointsOverride = overrideHours,
+                                    Reason = string.IsNullOrWhiteSpace(reason) ? null : reason
+                                });
                             }
                         }
 
@@ -216,19 +246,21 @@ public sealed class RtmsIntegrationAdapter
                         if (rtmsMediaId.HasValue)
                         {
                             localMediaId = $"RTMS-MED-{rtmsMediaId.Value}";
-                            string fileName = $"{mediaNumber}_{rtmsMediaId.Value}.wav";
+                            string fileName = $"{mediaNumber}_{rtmsMediaId.Value}.mp3";
                             if (item.TryGetProperty("media", out var mediaObj) && mediaObj.ValueKind == JsonValueKind.Object)
                             {
                                 fileName = GetStringOrDefault(mediaObj, "filename", GetStringOrDefault(mediaObj, "original_filename", fileName));
                             }
 
                             string localFilePath = Path.Combine(_commercialMediaStorageDir, Path.GetFileName(fileName));
-                            if (!File.Exists(localFilePath))
+                            bool needsDownload = !File.Exists(localFilePath) || new FileInfo(localFilePath).Length == 0;
+                            if (needsDownload)
                             {
                                 bool downloaded = await TryDownloadCommercialAudioAsync(baseUrl, rtmsMediaId.Value, localFilePath, ct);
                                 if (downloaded) mediaDownloaded++;
                             }
 
+                            bool validLocalFile = File.Exists(localFilePath) && new FileInfo(localFilePath).Length > 0;
                             var mediaDto = new MediaItemDto
                             {
                                 Id = localMediaId,
@@ -239,10 +271,10 @@ public sealed class RtmsIntegrationAdapter
                                 CategoryName = "Advertisements",
                                 FilePath = localFilePath,
                                 OriginalFilename = Path.GetFileName(localFilePath),
-                                FileSizeBytes = File.Exists(localFilePath) ? new FileInfo(localFilePath).Length : 0,
+                                FileSizeBytes = validLocalFile ? new FileInfo(localFilePath).Length : 0,
                                 Format = Path.GetExtension(localFilePath).TrimStart('.').ToUpperInvariant(),
                                 DurationMs = durationSec * 1000L,
-                                IsMissing = !File.Exists(localFilePath),
+                                IsMissing = !validLocalFile,
                                 RtmsMediaId = rtmsMediaId.Value,
                                 ClientName = clientName
                             };
@@ -251,7 +283,7 @@ public sealed class RtmsIntegrationAdapter
 
                         var scheduleDto = new ScheduleDto
                         {
-                            Id = $"RTMS-SCH-{rtmsScheduleId}",
+                            Id = localScheduleId,
                             RtmsScheduleId = rtmsScheduleId,
                             Name = $"{clientName} - {productName}",
                             ScheduleType = "Commercial",
@@ -262,7 +294,8 @@ public sealed class RtmsIntegrationAdapter
                             StartDate = startDate,
                             EndDate = endDate,
                             DaysOfWeek = days.Count > 0 ? days : new List<string> { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" },
-                            HourPoints = hours.Count > 0 ? hours : new List<string> { "08:00" },
+                            // Never fabricate a bogus "08:00" spot when hour_points is empty!
+                            HourPoints = hours,
                             Priority = priority,
                             GracePeriodSec = 900,
                             InterruptPolicy = ScheduleInterruptPolicy.WaitForCurrentTrack,
@@ -270,6 +303,7 @@ public sealed class RtmsIntegrationAdapter
                         };
 
                         await _repository.UpsertScheduleAsync(scheduleDto, ct);
+                        await _repository.ReplaceScheduleExceptionsAsync(localScheduleId, parsedExceptions, ct);
                         schedulesPulled++;
                     }
                 }
@@ -294,17 +328,47 @@ public sealed class RtmsIntegrationAdapter
 
     private async Task<bool> TryDownloadCommercialAudioAsync(string baseUrl, int rtmsMediaId, string destinationPath, CancellationToken ct)
     {
+        string tempPath = destinationPath + $".downloading.{Guid.NewGuid():N}";
         try
         {
-            using var res = await _httpClient.GetAsync($"{baseUrl}/media/{rtmsMediaId}/download", ct);
+            using var res = await _httpClient.GetAsync($"{baseUrl}/media/{rtmsMediaId}/download", HttpCompletionOption.ResponseHeadersRead, ct);
             if (!res.IsSuccessStatusCode) return false;
 
-            await using var fs = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None);
-            await res.Content.CopyToAsync(fs, ct);
+            string? contentType = res.Content.Headers.ContentType?.MediaType;
+            if (!string.IsNullOrWhiteSpace(contentType) &&
+                (contentType.Contains("json", StringComparison.OrdinalIgnoreCase) ||
+                 contentType.Contains("html", StringComparison.OrdinalIgnoreCase)))
+            {
+                return false;
+            }
+
+            await using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                await res.Content.CopyToAsync(fs, ct);
+                await fs.FlushAsync(ct);
+            }
+
+            var info = new FileInfo(tempPath);
+            if (!info.Exists || info.Length == 0)
+            {
+                try { File.Delete(tempPath); } catch { }
+                return false;
+            }
+
+            if (res.Content.Headers.ContentLength.HasValue &&
+                res.Content.Headers.ContentLength.Value > 0 &&
+                info.Length != res.Content.Headers.ContentLength.Value)
+            {
+                try { File.Delete(tempPath); } catch { }
+                return false;
+            }
+
+            File.Move(tempPath, destinationPath, overwrite: true);
             return true;
         }
         catch
         {
+            try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
             return false;
         }
     }
@@ -321,7 +385,7 @@ public sealed class RtmsIntegrationAdapter
                 var log = JsonSerializer.Deserialize<PlaybackLogDto>(item.PayloadJson);
                 if (log == null)
                 {
-                    await _repository.MarkSyncQueueItemCompletedAsync(item.Id, item.PlaybackLogId, ct);
+                    await _repository.MarkSyncQueueItemFailedAttemptAsync(item.Id, item.AttemptCount, "Invalid playback log JSON payload in sync_queue.", ct);
                     continue;
                 }
 
@@ -331,6 +395,28 @@ public sealed class RtmsIntegrationAdapter
                     ? log.StartedAtUtc.ToLocalTime().ToString("HH:mm")
                     : log.ScheduledTime;
 
+                string actualFileName = $"{log.MediaNumber}_{log.MediaTitle}";
+                if (!string.IsNullOrWhiteSpace(log.MediaId))
+                {
+                    var media = await _repository.GetMediaByIdAsync(log.MediaId, ct);
+                    if (media != null && !string.IsNullOrWhiteSpace(media.OriginalFilename))
+                        actualFileName = media.OriginalFilename;
+                    else if (media != null && !string.IsNullOrWhiteSpace(media.FilePath))
+                        actualFileName = Path.GetFileName(media.FilePath);
+                }
+
+                bool actuallyAiredFull = log.CompletionStatus == PlaybackRecordStatus.Completed && log.PlayedDurationMs > 0;
+                int actualDurationSec = log.CompletionStatus is PlaybackRecordStatus.Completed or PlaybackRecordStatus.PartiallyPlayed or PlaybackRecordStatus.Interrupted
+                    ? Math.Max(0, (int)Math.Round(log.PlayedDurationMs / 1000.0))
+                    : 0;
+                string rtmsStatus = log.CompletionStatus switch
+                {
+                    PlaybackRecordStatus.Completed => "PLAYED",
+                    PlaybackRecordStatus.Missed => "MISSED",
+                    PlaybackRecordStatus.PartiallyPlayed or PlaybackRecordStatus.Interrupted => "PARTIAL",
+                    _ => "ERROR"
+                };
+
                 var requestPayload = new
                 {
                     date = airDate,
@@ -339,16 +425,18 @@ public sealed class RtmsIntegrationAdapter
                     {
                         new
                         {
+                            rtms_schedule_id = log.RtmsScheduleId,
+                            schedule_event_id = log.ScheduleEventId,
+                            contract_number = log.ContractNumber,
                             air_time = $"{airDate} {airTime}",
                             scheduled_time = scheduledTime,
                             product_name = log.MediaTitle,
                             media_number = log.MediaNumber,
-                            file_name = $"{log.MediaNumber}_{log.MediaTitle}.wav",
+                            file_name = actualFileName,
                             client_name = string.IsNullOrWhiteSpace(log.ClientName) ? log.MediaArtist : log.ClientName,
-                            duration = Math.Max(1, (int)(log.PlayedDurationMs / 1000)),
-                            status = log.CompletionStatus == PlaybackRecordStatus.Completed ? "PLAYED" :
-                                     log.CompletionStatus == PlaybackRecordStatus.Missed ? "MISSED" : "ERROR",
-                            is_actual_playout = log.CompletionStatus == PlaybackRecordStatus.Completed
+                            duration = actualDurationSec,
+                            status = rtmsStatus,
+                            is_actual_playout = actuallyAiredFull
                         }
                     }
                 };

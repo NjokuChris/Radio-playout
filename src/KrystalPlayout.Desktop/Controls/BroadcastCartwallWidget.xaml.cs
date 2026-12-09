@@ -770,13 +770,17 @@ public partial class BroadcastCartwallWidget : UserControl
         {
             if (item.IsPlaying)
             {
-                await _client.StopCartAsync(item.Id, item.FadeOutMs);
-                CartwallStatusText.Text = $"Fading out '{vm.Label1}' ({item.FadeOutMs} ms)...";
+                var res = await _client.StopCartWithResultAsync(item.Id, item.FadeOutMs);
+                CartwallStatusText.Text = res.Ok
+                    ? $"Fading out '{vm.Label1}' ({item.FadeOutMs} ms)..."
+                    : $"⚠ Stop failed: {res.Message}";
             }
             else
             {
-                await _client.TriggerCartAsync(item.Id, item.BankNumber);
-                CartwallStatusText.Text = $"Triggered '{vm.Label1}' on {item.OutputRoute}.";
+                var res = await _client.TriggerCartWithResultAsync(item.Id, item.BankNumber);
+                CartwallStatusText.Text = res.Ok
+                    ? $"Triggered '{vm.Label1}' on {item.OutputRoute}."
+                    : $"⚠ Trigger failed: {res.Message}";
             }
         }
         finally
@@ -805,15 +809,15 @@ public partial class BroadcastCartwallWidget : UserControl
             bool isPlaying = _liveActiveCarts.Any(a => a.CartId == item.Id);
             if (isPlaying)
             {
-                await _client.StopCartAsync(item.Id, item.FadeOutMs);
-                CartwallStatusText.Text = $"[{key}] Fading out '{item.Label}'...";
+                var res = await _client.StopCartWithResultAsync(item.Id, item.FadeOutMs);
+                CartwallStatusText.Text = res.Ok ? $"[{key}] Fading out '{item.Label}'..." : $"⚠ [{key}] Stop failed: {res.Message}";
             }
             else
             {
                 if (playOnlyOneAtATime)
-                    await _client.StopAllCartsAsync();
-                await _client.TriggerCartAsync(item.Id, item.BankNumber);
-                CartwallStatusText.Text = $"[{key}] Triggered '{item.Label}' on {item.OutputRoute}.";
+                    await _client.StopAllCartsWithResultAsync();
+                var res = await _client.TriggerCartWithResultAsync(item.Id, item.BankNumber);
+                CartwallStatusText.Text = res.Ok ? $"[{key}] Triggered '{item.Label}' on {item.OutputRoute}." : $"⚠ [{key}] Trigger failed: {res.Message}";
             }
             return true;
         }
@@ -853,8 +857,10 @@ public partial class BroadcastCartwallWidget : UserControl
             var pfl = new MenuItem { Header = "🎧 Cue / Prelisten (PFL Headphones)" };
             pfl.Click += async (_, _) =>
             {
-                await _client.StartPrelistenFileAsync(item.FilePath, item.Label, item.DurationMs);
-                CartwallStatusText.Text = $"🎧 Prelistening '{vm.Label1}' on PFL / Cue headphones.";
+                var res = await _client.StartPrelistenFileWithResultAsync(item.FilePath, item.Label, item.DurationMs);
+                CartwallStatusText.Text = res.Ok
+                    ? $"🎧 Prelistening '{vm.Label1}' on PFL / Cue headphones."
+                    : $"⚠ Prelisten failed: {res.Message}";
             };
             menu.Items.Add(pfl);
 

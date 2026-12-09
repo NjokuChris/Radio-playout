@@ -385,6 +385,18 @@ public sealed record ScheduleDto
     public string Status { get; init; } = "active";
 }
 
+public sealed record ScheduleExceptionDto
+{
+    public string Id { get; init; } = Guid.NewGuid().ToString("N");
+    public string ScheduleId { get; init; } = string.Empty;
+    public string ExceptionDate { get; init; } = string.Empty; // yyyy-MM-dd
+    public string ExceptionType { get; init; } = string.Empty; // shift | override | cancel
+    public string? OriginalTime { get; init; }
+    public string? NewTime { get; init; }
+    public List<string>? HourPointsOverride { get; init; }
+    public string? Reason { get; init; }
+}
+
 public sealed record ScheduleEventDto
 {
     public string Id { get; init; } = Guid.NewGuid().ToString("N");

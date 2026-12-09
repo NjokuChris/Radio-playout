@@ -135,10 +135,24 @@ public partial class BroadcastLibraryWidget : UserControl
             SearchFeedbackText.Visibility = Visibility.Visible;
             return;
         }
-        await _client.InsertMediaAtPositionAsync(_selectedAsset.Id, 0, PlaybackSourceType.LiveAssistManual, addedBy: "LIB_PLAY_NOW");
+        var (ok, msg) = await _client.InsertMediaAtPositionAsync(_selectedAsset.Id, 0, PlaybackSourceType.LiveAssistManual, addedBy: "LIB_PLAY_NOW");
+        if (!ok)
+        {
+            SearchFeedbackText.Text = $"⚠ {msg}";
+            SearchFeedbackText.Visibility = Visibility.Visible;
+            return;
+        }
         var q = await _client.GetQueueAsync();
         var item = q.FirstOrDefault(x => x.MediaId == _selectedAsset.Id);
-        if (item != null) await _client.PlayQueueItemNowAsync(item.Id);
+        if (item != null)
+        {
+            var playRes = await _client.PlayQueueItemNowWithResultAsync(item.Id);
+            if (!playRes.Ok)
+            {
+                SearchFeedbackText.Text = $"⚠ {playRes.Message}";
+                SearchFeedbackText.Visibility = Visibility.Visible;
+            }
+        }
     }
 
     public MediaItemDto? SelectedAsset => _selectedAsset;

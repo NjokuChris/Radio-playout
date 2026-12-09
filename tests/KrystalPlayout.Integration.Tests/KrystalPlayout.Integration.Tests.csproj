@@ -13,6 +13,7 @@
     <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="8.0.10" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\src\KrystalPlayout.Desktop\KrystalPlayout.Desktop.csproj" />
     <ProjectReference Include="..\..\src\KrystalPlayout.Service\KrystalPlayout.Service.csproj" />
     <ProjectReference Include="..\..\src\KrystalPlayout.API\KrystalPlayout.API.csproj" />
     <ProjectReference Include="..\..\src\KrystalPlayout.RTMS\KrystalPlayout.RTMS.csproj" />

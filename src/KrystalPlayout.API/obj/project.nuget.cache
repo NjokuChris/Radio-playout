@@ -1,8 +1,8 @@
 {
   "version": 2,
-  "dgSpecHash": "/EFRyDZp3Bc=",
+  "dgSpecHash": "XMFp/ee5LbA=",
   "success": true,
-  "projectFilePath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.API\\KrystalPlayout.API.csproj",
+  "projectFilePath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.API\\KrystalPlayout.API.csproj",
   "expectedPackageFiles": [
     "C:\\Users\\CHRIS\\.nuget\\packages\\microsoft.data.sqlite\\8.0.10\\microsoft.data.sqlite.8.0.10.nupkg.sha512",
     "C:\\Users\\CHRIS\\.nuget\\packages\\microsoft.data.sqlite.core\\8.0.10\\microsoft.data.sqlite.core.8.0.10.nupkg.sha512",

@@ -251,6 +251,120 @@ public sealed class NaudioBroadcastEngineTests : IDisposable
         Assert.Equal(PlaybackStatus.Playing, engine.Status);
     }
 
+    [Fact]
+    public async Task P03_PreCueSwap_StampsStartedAtUtcAtActualAirTime_NotPreCueTime()
+    {
+        string wav = Path.Combine(_testMediaDir, "precue_ts.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wav, durationMs: 2500, frequencyHz: 440);
+
+        await using var engine = new NaudioBroadcastEngine();
+        await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+
+        var item = new QueueItemDto { Id = "PC-TS-1", MediaId = "M-PC", Title = "PreCue Timestamp", FilePath = wav, DurationMs = 2500 };
+        await engine.PreCueNextItemAsync(item);
+
+        // Wait 400ms after pre-cueing before actually taking the deck on air
+        await Task.Delay(400);
+        DateTime beforePlayUtc = DateTime.UtcNow;
+
+        DateTime? startedEventUtc = null;
+        AudioPlaybackCompletedEventArgs? completedArgs = null;
+        engine.PlaybackStarted += (_, e) => startedEventUtc = e.StartedAtUtc;
+        engine.PlaybackCompleted += (_, e) => completedArgs = e;
+
+        await engine.PlayItemAsync(item, crossfadeFromActive: false);
+        await Task.Delay(120);
+        await engine.StopAsync(0, PlaybackRecordStatus.Interrupted);
+
+        Assert.NotNull(startedEventUtc);
+        Assert.NotNull(completedArgs);
+        // StartedAtUtc MUST be at or after beforePlayUtc (never 400ms earlier at pre-cue time!)
+        Assert.True(completedArgs!.StartedAtUtc >= beforePlayUtc.AddMilliseconds(-50),
+            $"Pre-cued deck stamped stale StartedAtUtc {completedArgs.StartedAtUtc:O} before PlayItemAsync {beforePlayUtc:O}");
+        Assert.True(completedArgs.ActualPlayedDurationMs < 400,
+            $"ActualPlayedDurationMs was inflated by pre-cue delay: {completedArgs.ActualPlayedDurationMs}ms");
+    }
+
+    [Fact]
+    public async Task P04_StopMainDeck_PreservesActiveCartAndPfl_AndStopAllCarts_PreservesMainDeck()
+    {
+        string mainWav = Path.Combine(_testMediaDir, "main_iso.wav");
+        string cartWav = Path.Combine(_testMediaDir, "cart_iso.wav");
+        string pflWav = Path.Combine(_testMediaDir, "pfl_iso.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(mainWav, durationMs: 4000, frequencyHz: 440);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(cartWav, durationMs: 4000, frequencyHz: 660);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(pflWav, durationMs: 4000, frequencyHz: 880);
+
+        await using var engine = new NaudioBroadcastEngine();
+        await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+
+        await engine.PlayItemAsync(new QueueItemDto { Id = "MAIN-ISO", MediaId = "M1", Title = "Main", FilePath = mainWav, DurationMs = 4000 });
+        bool cartStarted = await engine.TriggerCartAsync(new CartWallItemDto { Id = "CART-ISO", Label = "Jingle", FilePath = cartWav, DurationMs = 4000 });
+        await engine.StartPrelistenAsync(new MediaItemDto { Id = "PFL-ISO", Title = "PFL", FilePath = pflWav, DurationMs = 4000 });
+
+        Assert.True(cartStarted);
+        Assert.Equal(PlaybackStatus.Playing, engine.Status);
+        Assert.Single(engine.GetActiveCartPlaybacks());
+        Assert.Equal(PlaybackStatus.Playing, engine.GetPrelistenStatus().Status);
+
+        // 1. StopAllCartsAsync MUST NOT interrupt the main deck or PFL
+        await engine.StopAllCartsAsync();
+        Assert.Empty(engine.GetActiveCartPlaybacks());
+        Assert.Equal(PlaybackStatus.Playing, engine.Status);
+        Assert.Equal("MAIN-ISO", engine.CurrentItem?.Id);
+        Assert.Equal(PlaybackStatus.Playing, engine.GetPrelistenStatus().Status);
+
+        // 2. Re-trigger cart, then StopAsync (main deck) MUST NOT kill active cart or PFL
+        Assert.True(await engine.TriggerCartAsync(new CartWallItemDto { Id = "CART-ISO-2", Label = "Jingle2", FilePath = cartWav, DurationMs = 4000 }));
+        await engine.StopAsync(0, PlaybackRecordStatus.Interrupted);
+        Assert.Equal(PlaybackStatus.Stopped, engine.Status);
+        Assert.Single(engine.GetActiveCartPlaybacks());
+        Assert.Equal(PlaybackStatus.Playing, engine.GetPrelistenStatus().Status);
+    }
+
+    [Fact]
+    public async Task P04_LiveInputAndConcurrentFadeOperations_OperateSafelyWithoutDeadlock()
+    {
+        string wav = Path.Combine(_testMediaDir, "concurrent_audio.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wav, durationMs: 5000, frequencyHz: 440);
+
+        await using var engine = new NaudioBroadcastEngine();
+        await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+
+        await engine.PlayItemAsync(new QueueItemDto { Id = "CONC-1", MediaId = "MC1", Title = "Concurrent", FilePath = wav, DurationMs = 5000 });
+
+        // Live input double-enable & disable must not throw or corrupt state
+        await engine.SetLiveInputAsync(true, null, -12.0);
+        Assert.True(engine.IsLiveInputEnabled);
+        await engine.SetLiveInputAsync(true, null, -15.0);
+        Assert.True(engine.IsLiveInputEnabled);
+        await engine.SetLiveInputAsync(false);
+        Assert.False(engine.IsLiveInputEnabled);
+
+        // Concurrent seek + cart trigger/stop + crossfade stress test (verifies no deadlock or stream race)
+        var tasks = new List<Task>();
+        for (int i = 0; i < 12; i++)
+        {
+            int idx = i;
+            tasks.Add(Task.Run(async () =>
+            {
+                await engine.SeekAsync(idx * 100);
+                var cart = new CartWallItemDto { Id = $"C-{idx % 3}", Label = "Stress", FilePath = wav, DurationMs = 5000 };
+                await engine.TriggerCartAsync(cart);
+                await engine.StopCartAsync(cart.Id, 50);
+            }));
+        }
+
+        var allDone = Task.WhenAll(tasks);
+        Assert.True(await Task.WhenAny(allDone, Task.Delay(5000)) == allDone, "Concurrent audio operations deadlocked!");
+        await allDone;
+
+        // AudioProductionService StopCapture must never deadlock
+        using var prod = new AudioProductionService(_testMediaDir);
+        var st = prod.StopCapture();
+        Assert.False(st.IsRecording);
+    }
+
     public void Dispose()
     {
         try

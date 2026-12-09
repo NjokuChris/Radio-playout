@@ -11,13 +11,29 @@ namespace KrystalPlayout.Data;
 /// schema migrations, role-based user accounts, media library, playlists, schedules, queue, playback logs,
 /// RTMS outbox sync queue, silence incidents, and automated backups.
 /// </summary>
+public sealed record SchemaMigrationDto(int Version, string Name, string AppliedAtUtc, string Notes);
+
 public sealed class PlayoutRepository : IDisposable
 {
+    public const int CurrentSchemaVersion = 3;
+
     private readonly string _dbFilePath;
     private readonly string _connectionString;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
 
+    private const string MediaSelectColumnsSql = @"
+        m.id, m.media_number, m.title, m.artist, m.album, m.category_id, c.name,
+        m.file_path, m.original_filename, m.file_size_bytes, m.format, m.duration_ms,
+        m.cue_in_ms, m.cue_out_ms, m.intro_ms, m.outro_ms, m.track_gain_db, m.is_missing,
+        m.rtms_media_id, m.client_name, m.created_at,
+        c.code, c.color_hex, m.product_name, m.description, m.keywords,
+        m.release_year, m.stop_date_utc, m.fade_in_ms, m.fade_out_ms, m.updated_at,
+        m.play_count, m.last_played_utc,
+        m.checksum_sha256, m.asset_type, m.start_date_utc, m.eom_ms,
+        m.hourly_restrictions_json, m.station_associations_json, m.distribution_status, m.custom_fields_json";
+
     public string DatabaseFilePath => _dbFilePath;
+    public string? LastPreMigrationBackupPath { get; private set; }
 
     public PlayoutRepository(string? dbFilePath = null)
     {
@@ -66,6 +82,26 @@ public sealed class PlayoutRepository : IDisposable
         try
         {
             await using var conn = OpenConnection();
+
+            // Check prior schema state before altering anything so existing studio DBs get an automatic hot backup
+            bool hadExistingSchema = await TableExistsAsync(conn, "media_files", null, cancellationToken);
+            int priorAppliedVersion = 0;
+            if (hadExistingSchema && await TableExistsAsync(conn, "schema_migrations", null, cancellationToken))
+            {
+                await using var verCmd = conn.CreateCommand();
+                verCmd.CommandText = "SELECT COALESCE(MAX(version), 0) FROM schema_migrations;";
+                priorAppliedVersion = Convert.ToInt32(await verCmd.ExecuteScalarAsync(cancellationToken));
+            }
+
+            if (hadExistingSchema && priorAppliedVersion < CurrentSchemaVersion)
+            {
+                string preBackupPath = Path.Combine(
+                    Path.GetDirectoryName(_dbFilePath)!,
+                    "Backups",
+                    $"krystal_playout_pre_migration_v{priorAppliedVersion}_to_v{CurrentSchemaVersion}_{DateTime.UtcNow:yyyyMMdd_HHmmss}.db");
+                LastPreMigrationBackupPath = await BackupDatabaseCoreAsync(conn, preBackupPath, cancellationToken);
+            }
+
             await using var tx = conn.BeginTransaction();
             await using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
@@ -421,49 +457,31 @@ public sealed class PlayoutRepository : IDisposable
                     slot_type TEXT NOT NULL DEFAULT 'Category',
                     crossfade_ms INTEGER NOT NULL DEFAULT 1500
                 );
+
+                CREATE TABLE IF NOT EXISTS schedule_exceptions (
+                    id TEXT PRIMARY KEY,
+                    schedule_id TEXT NOT NULL,
+                    exception_date TEXT NOT NULL,
+                    exception_type TEXT NOT NULL,
+                    original_time TEXT,
+                    new_time TEXT,
+                    hour_points_override_json TEXT,
+                    reason TEXT,
+                    updated_at_utc TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_schedule_exceptions_sched_date
+                    ON schedule_exceptions(schedule_id, exception_date);
+
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    applied_at_utc TEXT NOT NULL,
+                    notes TEXT NOT NULL DEFAULT ''
+                );
             ";
             await cmd.ExecuteNonQueryAsync(cancellationToken);
 
-            // Idempotent additive migrations for existing SQLite databases (preserves all existing data)
-            string[] additiveMediaCols =
-            {
-                "ALTER TABLE media_files ADD COLUMN product_name TEXT NOT NULL DEFAULT '';",
-                "ALTER TABLE media_files ADD COLUMN description TEXT NOT NULL DEFAULT '';",
-                "ALTER TABLE media_files ADD COLUMN keywords TEXT NOT NULL DEFAULT '';",
-                "ALTER TABLE media_files ADD COLUMN release_year INTEGER NULL;",
-                "ALTER TABLE media_files ADD COLUMN stop_date_utc TEXT NULL;",
-                "ALTER TABLE media_files ADD COLUMN fade_in_ms INTEGER NOT NULL DEFAULT 0;",
-                "ALTER TABLE media_files ADD COLUMN fade_out_ms INTEGER NOT NULL DEFAULT 1500;",
-                "ALTER TABLE cart_wall_items ADD COLUMN display_label_2 TEXT NOT NULL DEFAULT '';",
-                "ALTER TABLE cart_wall_items ADD COLUMN display_label_3 TEXT NOT NULL DEFAULT '';",
-                "ALTER TABLE cart_wall_items ADD COLUMN display_label_4 TEXT NOT NULL DEFAULT '';",
-                "ALTER TABLE cart_wall_items ADD COLUMN text_color_hex TEXT NOT NULL DEFAULT '#FFFFFF';",
-                "ALTER TABLE cart_wall_items ADD COLUMN font_size REAL NOT NULL DEFAULT 12.0;",
-                "ALTER TABLE cart_wall_items ADD COLUMN action_type INTEGER NOT NULL DEFAULT 0;",
-                "ALTER TABLE cart_wall_items ADD COLUMN action_target TEXT NOT NULL DEFAULT '';",
-                "ALTER TABLE cart_wall_items ADD COLUMN output_route TEXT NOT NULL DEFAULT 'Main Program';",
-                "ALTER TABLE cart_wall_items ADD COLUMN fade_out_ms INTEGER NOT NULL DEFAULT 250;",
-                "ALTER TABLE media_files ADD COLUMN asset_type INTEGER NOT NULL DEFAULT 0;",
-                "ALTER TABLE media_files ADD COLUMN start_date_utc TEXT NULL;",
-                "ALTER TABLE media_files ADD COLUMN eom_ms INTEGER NOT NULL DEFAULT 0;",
-                "ALTER TABLE media_files ADD COLUMN hourly_restrictions_json TEXT NOT NULL DEFAULT '';",
-                "ALTER TABLE media_files ADD COLUMN station_associations_json TEXT NOT NULL DEFAULT '';",
-                "ALTER TABLE media_files ADD COLUMN distribution_status TEXT NOT NULL DEFAULT 'Local Station Ready';",
-                "ALTER TABLE media_files ADD COLUMN custom_fields_json TEXT NOT NULL DEFAULT '';",
-                "ALTER TABLE media_files ADD COLUMN play_count INTEGER NOT NULL DEFAULT 0;",
-                "ALTER TABLE media_files ADD COLUMN last_played_utc TEXT NULL;"
-            };
-            foreach (string alterSql in additiveMediaCols)
-            {
-                try
-                {
-                    await using var alterCmd = conn.CreateCommand();
-                    alterCmd.Transaction = tx;
-                    alterCmd.CommandText = alterSql;
-                    await alterCmd.ExecuteNonQueryAsync(cancellationToken);
-                }
-                catch (SqliteException) { /* Column already exists */ }
-            }
+            await ApplyVersionedMigrationsAsync(conn, tx, cancellationToken);
 
             await SeedDefaultDataAsync(conn, tx, cancellationToken);
 
@@ -495,6 +513,194 @@ public sealed class PlayoutRepository : IDisposable
 
         // Automatically clean up any legacy duplicate media_files rows (re-pointing references safely)
         try { await DeduplicateMediaLibraryAsync(cancellationToken); } catch { }
+    }
+
+    private static async Task<bool> TableExistsAsync(SqliteConnection conn, string tableName, SqliteTransaction? tx, CancellationToken ct)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = $name;";
+        cmd.Parameters.AddWithValue("$name", tableName);
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct)) > 0;
+    }
+
+    private static async Task<HashSet<string>> GetTableColumnsAsync(SqliteConnection conn, SqliteTransaction tx, string tableName, CancellationToken ct)
+    {
+        var cols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = $"PRAGMA table_info({tableName});";
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            cols.Add(r.GetString(1));
+        }
+        return cols;
+    }
+
+    private static async Task EnsureColumnExistsAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        HashSet<string> existingColumns,
+        string tableName,
+        string columnName,
+        string columnDefinitionSql,
+        CancellationToken ct)
+    {
+        if (existingColumns.Contains(columnName)) return;
+        await using var alterCmd = conn.CreateCommand();
+        alterCmd.Transaction = tx;
+        alterCmd.CommandText = $"ALTER TABLE {tableName} ADD COLUMN {columnName} {columnDefinitionSql};";
+        await alterCmd.ExecuteNonQueryAsync(ct);
+        existingColumns.Add(columnName);
+    }
+
+    private static async Task ApplyVersionedMigrationsAsync(SqliteConnection conn, SqliteTransaction tx, CancellationToken ct)
+    {
+        var applied = new HashSet<int>();
+        await using (var selCmd = conn.CreateCommand())
+        {
+            selCmd.Transaction = tx;
+            selCmd.CommandText = "SELECT version FROM schema_migrations;";
+            await using var r = await selCmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                applied.Add(r.GetInt32(0));
+            }
+        }
+
+        // Migration v1: Baseline extended media_files and cart_wall_items columns (idempotent column checks)
+        if (!applied.Contains(1))
+        {
+            var mediaCols = await GetTableColumnsAsync(conn, tx, "media_files", ct);
+            await EnsureColumnExistsAsync(conn, tx, mediaCols, "media_files", "product_name", "TEXT NOT NULL DEFAULT ''", ct);
+            await EnsureColumnExistsAsync(conn, tx, mediaCols, "media_files", "description", "TEXT NOT NULL DEFAULT ''", ct);
+            await EnsureColumnExistsAsync(conn, tx, mediaCols, "media_files", "keywords", "TEXT NOT NULL DEFAULT ''", ct);
+            await EnsureColumnExistsAsync(conn, tx, mediaCols, "media_files", "release_year", "INTEGER NULL", ct);
+            await EnsureColumnExistsAsync(conn, tx, mediaCols, "media_files", "stop_date_utc", "TEXT NULL", ct);
+            await EnsureColumnExistsAsync(conn, tx, mediaCols, "media_files", "fade_in_ms", "INTEGER NOT NULL DEFAULT 0", ct);
+            await EnsureColumnExistsAsync(conn, tx, mediaCols, "media_files", "fade_out_ms", "INTEGER NOT NULL DEFAULT 1500", ct);
+            await EnsureColumnExistsAsync(conn, tx, mediaCols, "media_files", "asset_type", "INTEGER NOT NULL DEFAULT 0", ct);
+            await EnsureColumnExistsAsync(conn, tx, mediaCols, "media_files", "start_date_utc", "TEXT NULL", ct);
+            await EnsureColumnExistsAsync(conn, tx, mediaCols, "media_files", "eom_ms", "INTEGER NOT NULL DEFAULT 0", ct);
+            await EnsureColumnExistsAsync(conn, tx, mediaCols, "media_files", "hourly_restrictions_json", "TEXT NOT NULL DEFAULT ''", ct);
+            await EnsureColumnExistsAsync(conn, tx, mediaCols, "media_files", "station_associations_json", "TEXT NOT NULL DEFAULT ''", ct);
+            await EnsureColumnExistsAsync(conn, tx, mediaCols, "media_files", "distribution_status", "TEXT NOT NULL DEFAULT 'Local Station Ready'", ct);
+            await EnsureColumnExistsAsync(conn, tx, mediaCols, "media_files", "custom_fields_json", "TEXT NOT NULL DEFAULT ''", ct);
+            await EnsureColumnExistsAsync(conn, tx, mediaCols, "media_files", "play_count", "INTEGER NOT NULL DEFAULT 0", ct);
+            await EnsureColumnExistsAsync(conn, tx, mediaCols, "media_files", "last_played_utc", "TEXT NULL", ct);
+
+            var cartCols = await GetTableColumnsAsync(conn, tx, "cart_wall_items", ct);
+            await EnsureColumnExistsAsync(conn, tx, cartCols, "cart_wall_items", "display_label_2", "TEXT NOT NULL DEFAULT ''", ct);
+            await EnsureColumnExistsAsync(conn, tx, cartCols, "cart_wall_items", "display_label_3", "TEXT NOT NULL DEFAULT ''", ct);
+            await EnsureColumnExistsAsync(conn, tx, cartCols, "cart_wall_items", "display_label_4", "TEXT NOT NULL DEFAULT ''", ct);
+            await EnsureColumnExistsAsync(conn, tx, cartCols, "cart_wall_items", "text_color_hex", "TEXT NOT NULL DEFAULT '#FFFFFF'", ct);
+            await EnsureColumnExistsAsync(conn, tx, cartCols, "cart_wall_items", "font_size", "REAL NOT NULL DEFAULT 12.0", ct);
+            await EnsureColumnExistsAsync(conn, tx, cartCols, "cart_wall_items", "action_type", "INTEGER NOT NULL DEFAULT 0", ct);
+            await EnsureColumnExistsAsync(conn, tx, cartCols, "cart_wall_items", "action_target", "TEXT NOT NULL DEFAULT ''", ct);
+            await EnsureColumnExistsAsync(conn, tx, cartCols, "cart_wall_items", "output_route", "TEXT NOT NULL DEFAULT 'Main Program'", ct);
+            await EnsureColumnExistsAsync(conn, tx, cartCols, "cart_wall_items", "fade_out_ms", "INTEGER NOT NULL DEFAULT 250", ct);
+
+            await RecordSchemaMigrationAsync(conn, tx, 1, "001_baseline_media_and_cartwall_columns", "Ensured extended media_files and cart_wall_items columns.", ct);
+        }
+
+        // Migration v2: Persist Voice Track, Segue, Fade, and Copy metadata on playback_queue
+        if (!applied.Contains(2))
+        {
+            var qCols = await GetTableColumnsAsync(conn, tx, "playback_queue", ct);
+            await EnsureColumnExistsAsync(conn, tx, qCols, "playback_queue", "eom_ms", "INTEGER NULL", ct);
+            await EnsureColumnExistsAsync(conn, tx, qCols, "playback_queue", "fade_in_ms", "INTEGER NULL", ct);
+            await EnsureColumnExistsAsync(conn, tx, qCols, "playback_queue", "fade_out_ms", "INTEGER NULL", ct);
+            await EnsureColumnExistsAsync(conn, tx, qCols, "playback_queue", "is_voice_track", "INTEGER NOT NULL DEFAULT 0", ct);
+            await EnsureColumnExistsAsync(conn, tx, qCols, "playback_queue", "has_saved_voice_track", "INTEGER NOT NULL DEFAULT 0", ct);
+            await EnsureColumnExistsAsync(conn, tx, qCols, "playback_queue", "voice_track_session_id", "TEXT NULL", ct);
+            await EnsureColumnExistsAsync(conn, tx, qCols, "playback_queue", "voice_track_distribution_status", "TEXT NULL", ct);
+            await EnsureColumnExistsAsync(conn, tx, qCols, "playback_queue", "linked_prev_media_id", "TEXT NULL", ct);
+            await EnsureColumnExistsAsync(conn, tx, qCols, "playback_queue", "linked_next_media_id", "TEXT NULL", ct);
+            await EnsureColumnExistsAsync(conn, tx, qCols, "playback_queue", "has_accepted_segue_edit", "INTEGER NOT NULL DEFAULT 0", ct);
+            await EnsureColumnExistsAsync(conn, tx, qCols, "playback_queue", "has_accepted_media_edit", "INTEGER NOT NULL DEFAULT 0", ct);
+            await EnsureColumnExistsAsync(conn, tx, qCols, "playback_queue", "is_copy", "INTEGER NOT NULL DEFAULT 0", ct);
+
+            await RecordSchemaMigrationAsync(conn, tx, 2, "002_playback_queue_vt_and_segue_fidelity", "Added Voice Track, SEG, fade, EOM, and copy persistence columns to playback_queue.", ct);
+        }
+
+        // Migration v3: SQLite performance indexes across logs, schedules, queue, outbox sync, media, rotators & VT
+        if (!applied.Contains(3))
+        {
+            await using var idxCmd = conn.CreateCommand();
+            idxCmd.Transaction = tx;
+            idxCmd.CommandText = @"
+                CREATE INDEX IF NOT EXISTS idx_media_files_file_path ON media_files(file_path);
+                CREATE INDEX IF NOT EXISTS idx_media_files_category ON media_files(category_id);
+                CREATE INDEX IF NOT EXISTS idx_playback_queue_position ON playback_queue(position);
+                CREATE INDEX IF NOT EXISTS idx_playback_queue_media_id ON playback_queue(media_id);
+                CREATE INDEX IF NOT EXISTS idx_playback_logs_started_at ON playback_logs(started_at_utc DESC);
+                CREATE INDEX IF NOT EXISTS idx_playback_logs_media_status ON playback_logs(media_id, completion_status);
+                CREATE INDEX IF NOT EXISTS idx_playback_logs_schedule_event ON playback_logs(schedule_event_id);
+                CREATE INDEX IF NOT EXISTS idx_schedule_events_date_status ON schedule_events(scheduled_date, execution_status);
+                CREATE INDEX IF NOT EXISTS idx_schedule_events_sched_ts ON schedule_events(scheduled_timestamp_utc);
+                CREATE INDEX IF NOT EXISTS idx_schedule_events_media ON schedule_events(media_id);
+                CREATE INDEX IF NOT EXISTS idx_sync_queue_status_retry ON sync_queue(status, next_retry_at_utc);
+                CREATE INDEX IF NOT EXISTS idx_activity_logs_created_at ON activity_logs(created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_rotator_members_rotator ON rotator_members(rotator_media_id, sort_order);
+                CREATE INDEX IF NOT EXISTS idx_rotator_members_member ON rotator_members(member_media_id);
+                CREATE INDEX IF NOT EXISTS idx_vt_versions_session ON voice_track_versions(session_id, version_number);
+            ";
+            await idxCmd.ExecuteNonQueryAsync(ct);
+
+            await RecordSchemaMigrationAsync(conn, tx, 3, "003_operational_performance_indexes", "Added SQLite indexes on playback_logs, schedule_events, playback_queue, sync_queue, activity_logs, media_files, rotators, and VT versions.", ct);
+        }
+
+        await using var userVerCmd = conn.CreateCommand();
+        userVerCmd.Transaction = tx;
+        userVerCmd.CommandText = $"PRAGMA user_version = {CurrentSchemaVersion};";
+        await userVerCmd.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task RecordSchemaMigrationAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        int version,
+        string name,
+        string notes,
+        CancellationToken ct)
+    {
+        await using var ins = conn.CreateCommand();
+        ins.Transaction = tx;
+        ins.CommandText = @"
+            INSERT OR IGNORE INTO schema_migrations (version, name, applied_at_utc, notes)
+            VALUES ($v, $name, $now, $notes);
+        ";
+        ins.Parameters.AddWithValue("$v", version);
+        ins.Parameters.AddWithValue("$name", name);
+        ins.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+        ins.Parameters.AddWithValue("$notes", notes);
+        await ins.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task<List<SchemaMigrationDto>> GetAppliedSchemaMigrationsAsync(CancellationToken ct = default)
+    {
+        await using var conn = OpenConnection();
+        if (!await TableExistsAsync(conn, "schema_migrations", null, ct))
+            return new();
+
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT version, name, applied_at_utc, notes FROM schema_migrations ORDER BY version ASC;";
+        var list = new List<SchemaMigrationDto>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            list.Add(new SchemaMigrationDto(r.GetInt32(0), r.GetString(1), r.GetString(2), r.GetString(3)));
+        }
+        return list;
+    }
+
+    public async Task<int> GetSchemaUserVersionAsync(CancellationToken ct = default)
+    {
+        await using var conn = OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "PRAGMA user_version;";
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
     }
 
     private static async Task SeedDefaultDataAsync(SqliteConnection conn, SqliteTransaction tx, CancellationToken ct)
@@ -633,31 +839,112 @@ public sealed class PlayoutRepository : IDisposable
 
     public static string HashPassword(string password)
     {
-        byte[] bytes = SHA256.HashData(Encoding.UTF8.GetBytes("KrystalPlayoutSalt2026:" + password));
-        return Convert.ToHexString(bytes);
+        byte[] salt = RandomNumberGenerator.GetBytes(16);
+        byte[] hash = Rfc2898DeriveBytes.Pbkdf2(
+            Encoding.UTF8.GetBytes(password),
+            salt,
+            100_000,
+            HashAlgorithmName.SHA256,
+            32);
+        return $"PBKDF2$100000${Convert.ToBase64String(salt)}${Convert.ToBase64String(hash)}";
+    }
+
+    public static bool VerifyPassword(string password, string storedHash)
+    {
+        if (string.IsNullOrWhiteSpace(storedHash)) return false;
+
+        if (storedHash.StartsWith("PBKDF2$", StringComparison.Ordinal))
+        {
+            var parts = storedHash.Split('$');
+            if (parts.Length != 4 || !int.TryParse(parts[1], out int iterations)) return false;
+            try
+            {
+                byte[] salt = Convert.FromBase64String(parts[2]);
+                byte[] expected = Convert.FromBase64String(parts[3]);
+                byte[] actual = Rfc2898DeriveBytes.Pbkdf2(
+                    Encoding.UTF8.GetBytes(password),
+                    salt,
+                    iterations,
+                    HashAlgorithmName.SHA256,
+                    expected.Length);
+                return CryptographicOperations.FixedTimeEquals(actual, expected);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        // Backward-compatible verification for legacy SHA-256 hashes (auto-upgraded to PBKDF2 on login)
+        byte[] legacyActual = SHA256.HashData(Encoding.UTF8.GetBytes("KrystalPlayoutSalt2026:" + password));
+        try
+        {
+            byte[] legacyExpected = Convert.FromHexString(storedHash);
+            return CryptographicOperations.FixedTimeEquals(legacyActual, legacyExpected);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public async Task<(bool Authenticated, string UserId, string DisplayName, UserRole Role)> AuthenticateUserAsync(string username, string password)
     {
-        await using var conn = OpenConnection();
-        await using var cmd = conn.CreateCommand();
-        cmd.CommandText = @"
-            SELECT id, display_name, password_hash, role, is_active
-            FROM user_accounts
-            WHERE LOWER(username) = LOWER($user)
-            LIMIT 1;
-        ";
-        cmd.Parameters.AddWithValue("$user", username);
+        string userId;
+        string displayName;
+        string storedHash;
+        UserRole role;
+        bool isActive;
 
-        await using var reader = await cmd.ExecuteReaderAsync();
-        if (!await reader.ReadAsync()) return (false, string.Empty, string.Empty, UserRole.PresenterDj);
+        await using (var conn = OpenConnection())
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = @"
+                SELECT id, display_name, password_hash, role, is_active
+                FROM user_accounts
+                WHERE LOWER(username) = LOWER($user)
+                LIMIT 1;
+            ";
+            cmd.Parameters.AddWithValue("$user", username);
 
-        bool isActive = reader.GetInt32(4) == 1;
-        string storedHash = reader.GetString(2);
-        if (!isActive || !string.Equals(storedHash, HashPassword(password), StringComparison.OrdinalIgnoreCase))
+            await using var reader = await cmd.ExecuteReaderAsync();
+            if (!await reader.ReadAsync()) return (false, string.Empty, string.Empty, UserRole.PresenterDj);
+
+            userId = reader.GetString(0);
+            displayName = reader.GetString(1);
+            storedHash = reader.GetString(2);
+            role = (UserRole)reader.GetInt32(3);
+            isActive = reader.GetInt32(4) == 1;
+        }
+
+        if (!isActive || !VerifyPassword(password, storedHash))
             return (false, string.Empty, string.Empty, UserRole.PresenterDj);
 
-        return (true, reader.GetString(0), reader.GetString(1), (UserRole)reader.GetInt32(3));
+        // Upgrade legacy SHA-256 hash to PBKDF2 and update last_login_at (on a clean connection after reader closes)
+        try
+        {
+            await _writeLock.WaitAsync();
+            try
+            {
+                await using var updConn = OpenConnection();
+                await using var updCmd = updConn.CreateCommand();
+                bool upgradeHash = !storedHash.StartsWith("PBKDF2$", StringComparison.Ordinal);
+                updCmd.CommandText = upgradeHash
+                    ? "UPDATE user_accounts SET password_hash = $h, last_login_at = $now WHERE id = $id;"
+                    : "UPDATE user_accounts SET last_login_at = $now WHERE id = $id;";
+                if (upgradeHash) updCmd.Parameters.AddWithValue("$h", HashPassword(password));
+                updCmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+                updCmd.Parameters.AddWithValue("$id", userId);
+                await updCmd.ExecuteNonQueryAsync();
+            }
+            finally
+            {
+                _writeLock.Release();
+            }
+        }
+        catch { }
+
+        return (true, userId, displayName, role);
     }
 
     public async Task<string> UpsertMediaItemAsync(MediaItemDto item, CancellationToken ct = default)
@@ -689,14 +976,18 @@ public sealed class PlayoutRepository : IDisposable
                 INSERT INTO media_files (
                     id, media_number, title, artist, album, category_id, file_path, original_filename,
                     file_size_bytes, format, duration_ms, cue_in_ms, cue_out_ms, intro_ms, outro_ms,
-                    track_gain_db, is_missing, rtms_media_id, client_name,
+                    track_gain_db, checksum_sha256, is_missing, rtms_media_id, client_name,
                     product_name, description, keywords, release_year, stop_date_utc, fade_in_ms, fade_out_ms,
+                    asset_type, start_date_utc, eom_ms, hourly_restrictions_json, station_associations_json,
+                    distribution_status, custom_fields_json,
                     created_at, updated_at
                 ) VALUES (
                     $id, $num, $title, $artist, $album, $catId, $path, $orig,
                     $size, $fmt, $dur, $cueIn, $cueOut, $intro, $outro,
-                    $gain, $missing, $rtmsId, $client,
+                    $gain, $checksum, $missing, $rtmsId, $client,
                     $product, $desc, $keywords, $year, $stopDate, $fadeIn, $fadeOut,
+                    $assetType, $startDate, $eomMs, $hourly, $stations,
+                    $distStatus, $customFields,
                     $now, $now
                 )
                 ON CONFLICT(id) DO UPDATE SET
@@ -706,12 +997,16 @@ public sealed class PlayoutRepository : IDisposable
                     album = excluded.album,
                     category_id = excluded.category_id,
                     file_path = excluded.file_path,
+                    original_filename = excluded.original_filename,
                     file_size_bytes = excluded.file_size_bytes,
                     format = excluded.format,
                     duration_ms = excluded.duration_ms,
                     cue_in_ms = excluded.cue_in_ms,
                     cue_out_ms = excluded.cue_out_ms,
+                    intro_ms = excluded.intro_ms,
+                    outro_ms = excluded.outro_ms,
                     track_gain_db = excluded.track_gain_db,
+                    checksum_sha256 = excluded.checksum_sha256,
                     is_missing = excluded.is_missing,
                     rtms_media_id = excluded.rtms_media_id,
                     client_name = excluded.client_name,
@@ -722,6 +1017,13 @@ public sealed class PlayoutRepository : IDisposable
                     stop_date_utc = excluded.stop_date_utc,
                     fade_in_ms = excluded.fade_in_ms,
                     fade_out_ms = excluded.fade_out_ms,
+                    asset_type = excluded.asset_type,
+                    start_date_utc = excluded.start_date_utc,
+                    eom_ms = excluded.eom_ms,
+                    hourly_restrictions_json = excluded.hourly_restrictions_json,
+                    station_associations_json = excluded.station_associations_json,
+                    distribution_status = excluded.distribution_status,
+                    custom_fields_json = excluded.custom_fields_json,
                     updated_at = excluded.updated_at;
             ";
             cmd.Parameters.AddWithValue("$id", effectiveId);
@@ -740,6 +1042,7 @@ public sealed class PlayoutRepository : IDisposable
             cmd.Parameters.AddWithValue("$intro", item.IntroMs);
             cmd.Parameters.AddWithValue("$outro", item.OutroMs);
             cmd.Parameters.AddWithValue("$gain", item.TrackGainDb);
+            cmd.Parameters.AddWithValue("$checksum", item.ChecksumSha256 ?? string.Empty);
             cmd.Parameters.AddWithValue("$missing", item.IsMissing ? 1 : 0);
             cmd.Parameters.AddWithValue("$rtmsId", item.RtmsMediaId.HasValue ? item.RtmsMediaId.Value : DBNull.Value);
             cmd.Parameters.AddWithValue("$client", item.ClientName);
@@ -747,9 +1050,16 @@ public sealed class PlayoutRepository : IDisposable
             cmd.Parameters.AddWithValue("$desc", item.Description ?? string.Empty);
             cmd.Parameters.AddWithValue("$keywords", item.Keywords ?? string.Empty);
             cmd.Parameters.AddWithValue("$year", item.Year.HasValue ? item.Year.Value : DBNull.Value);
-            cmd.Parameters.AddWithValue("$stopDate", item.StopDateUtc.HasValue ? item.StopDateUtc.Value.ToString("O") : DBNull.Value);
+            cmd.Parameters.AddWithValue("$stopDate", item.StopDateUtc.HasValue ? item.StopDateUtc.Value.ToUniversalTime().ToString("O") : DBNull.Value);
             cmd.Parameters.AddWithValue("$fadeIn", item.FadeInMs);
             cmd.Parameters.AddWithValue("$fadeOut", item.FadeOutMs);
+            cmd.Parameters.AddWithValue("$assetType", (int)item.AssetType);
+            cmd.Parameters.AddWithValue("$startDate", item.StartDateUtc.HasValue ? item.StartDateUtc.Value.ToUniversalTime().ToString("O") : DBNull.Value);
+            cmd.Parameters.AddWithValue("$eomMs", Math.Max(0, item.EomMs));
+            cmd.Parameters.AddWithValue("$hourly", item.HourlyRestrictionsJson ?? string.Empty);
+            cmd.Parameters.AddWithValue("$stations", item.StationAssociationsJson ?? string.Empty);
+            cmd.Parameters.AddWithValue("$distStatus", string.IsNullOrWhiteSpace(item.DistributionStatus) ? "Local Station Ready" : item.DistributionStatus);
+            cmd.Parameters.AddWithValue("$customFields", item.CustomFieldsJson ?? string.Empty);
             cmd.Parameters.AddWithValue("$now", nowIso);
             await cmd.ExecuteNonQueryAsync(ct);
             return effectiveId;
@@ -765,14 +1075,8 @@ public sealed class PlayoutRepository : IDisposable
         await using var conn = OpenConnection();
         await using var cmd = conn.CreateCommand();
 
-        var sql = new StringBuilder(@"
-            SELECT m.id, m.media_number, m.title, m.artist, m.album, m.category_id, c.name,
-                   m.file_path, m.original_filename, m.file_size_bytes, m.format, m.duration_ms,
-                   m.cue_in_ms, m.cue_out_ms, m.intro_ms, m.outro_ms, m.track_gain_db, m.is_missing,
-                   m.rtms_media_id, m.client_name, m.created_at,
-                   c.code, c.color_hex, m.product_name, m.description, m.keywords,
-                   m.release_year, m.stop_date_utc, m.fade_in_ms, m.fade_out_ms, m.updated_at,
-                   m.play_count, m.last_played_utc
+        var sql = new StringBuilder($@"
+            SELECT {MediaSelectColumnsSql}
             FROM media_files m
             LEFT JOIN media_categories c ON c.id = m.category_id
             WHERE 1=1
@@ -805,10 +1109,12 @@ public sealed class PlayoutRepository : IDisposable
     private static MediaItemDto ReadMediaItemFromReader(SqliteDataReader r)
     {
         string filePath = r.GetString(7);
-        bool missingOnDisk = !File.Exists(filePath);
+        bool isRotator = filePath.StartsWith("rotator://", StringComparison.OrdinalIgnoreCase);
+        bool missingOnDisk = !isRotator && !File.Exists(filePath);
         DateTime.TryParse(r.IsDBNull(20) ? null : r.GetString(20), out var createdUtc);
-        DateTime? stopDateUtc = !r.IsDBNull(27) && DateTime.TryParse(r.GetString(27), out var sd) ? sd : null;
+        DateTime? stopDateUtc = !r.IsDBNull(27) && DateTime.TryParse(r.GetString(27), out var sd) ? sd.ToUniversalTime() : null;
         DateTime.TryParse(r.IsDBNull(30) ? null : r.GetString(30), out var updatedUtc);
+        DateTime? startDateUtc = r.FieldCount > 35 && !r.IsDBNull(35) && DateTime.TryParse(r.GetString(35), out var stDt) ? stDt.ToUniversalTime() : null;
 
         return new MediaItemDto
         {
@@ -833,7 +1139,15 @@ public sealed class PlayoutRepository : IDisposable
             RtmsMediaId = r.IsDBNull(18) ? null : r.GetInt32(18),
             ClientName = r.GetString(19),
             PlayCount = r.FieldCount > 31 && !r.IsDBNull(31) ? r.GetInt32(31) : 0,
-            LastPlayedUtc = r.FieldCount > 32 && !r.IsDBNull(32) && DateTime.TryParse(r.GetString(32), out var lpDt) ? lpDt : null,
+            LastPlayedUtc = r.FieldCount > 32 && !r.IsDBNull(32) && DateTime.TryParse(r.GetString(32), out var lpDt) ? lpDt.ToUniversalTime() : null,
+            ChecksumSha256 = r.FieldCount > 33 && !r.IsDBNull(33) ? r.GetString(33) : string.Empty,
+            AssetType = (MediaAssetType)(r.FieldCount > 34 && !r.IsDBNull(34) ? r.GetInt32(34) : 0),
+            StartDateUtc = startDateUtc,
+            EomMs = r.FieldCount > 36 && !r.IsDBNull(36) ? r.GetInt64(36) : 0,
+            HourlyRestrictionsJson = r.FieldCount > 37 && !r.IsDBNull(37) ? r.GetString(37) : string.Empty,
+            StationAssociationsJson = r.FieldCount > 38 && !r.IsDBNull(38) ? r.GetString(38) : string.Empty,
+            DistributionStatus = r.FieldCount > 39 && !r.IsDBNull(39) ? r.GetString(39) : "Local Station Ready",
+            CustomFieldsJson = r.FieldCount > 40 && !r.IsDBNull(40) ? r.GetString(40) : string.Empty,
             CreatedAtUtc = createdUtc == default ? DateTime.UtcNow : createdUtc,
             CategoryCode = r.IsDBNull(21) ? "MUS" : r.GetString(21),
             CategoryColorHex = r.IsDBNull(22) ? "#1E88E5" : r.GetString(22),
@@ -848,11 +1162,21 @@ public sealed class PlayoutRepository : IDisposable
         };
     }
 
-
     public async Task<MediaItemDto?> GetMediaByIdAsync(string mediaId, CancellationToken ct = default)
     {
-        var all = await GetMediaLibraryAsync(ct: ct);
-        return all.FirstOrDefault(m => m.Id == mediaId);
+        if (string.IsNullOrWhiteSpace(mediaId)) return null;
+        await using var conn = OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = $@"
+            SELECT {MediaSelectColumnsSql}
+            FROM media_files m
+            LEFT JOIN media_categories c ON c.id = m.category_id
+            WHERE m.id = $id
+            LIMIT 1;
+        ";
+        cmd.Parameters.AddWithValue("$id", mediaId);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        return await r.ReadAsync(ct) ? ReadMediaItemFromReader(r) : null;
     }
 
     /// <summary>
@@ -860,26 +1184,42 @@ public sealed class PlayoutRepository : IDisposable
     /// </summary>
     public async Task<bool> DeleteMediaItemAsync(string mediaId, bool deletePhysicalFile = false, CancellationToken ct = default)
     {
-        var existing = await GetMediaByIdAsync(mediaId, ct);
-        if (existing == null) return false;
+        if (string.IsNullOrWhiteSpace(mediaId)) return false;
 
+        string? filePath = null;
         await _writeLock.WaitAsync(ct);
         try
         {
             await using var conn = OpenConnection();
+            await using var tx = conn.BeginTransaction();
+
+            await using (var selCmd = conn.CreateCommand())
+            {
+                selCmd.Transaction = tx;
+                selCmd.CommandText = "SELECT file_path FROM media_files WHERE id = $id LIMIT 1;";
+                selCmd.Parameters.AddWithValue("$id", mediaId);
+                var obj = await selCmd.ExecuteScalarAsync(ct);
+                if (obj is not string p) return false;
+                filePath = p;
+            }
+
             await using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
             cmd.CommandText = "DELETE FROM media_files WHERE id = $id;";
             cmd.Parameters.AddWithValue("$id", mediaId);
-            await cmd.ExecuteNonQueryAsync(ct);
+            int affected = await cmd.ExecuteNonQueryAsync(ct);
+            if (affected == 0) return false;
+
+            await tx.CommitAsync(ct);
         }
         finally
         {
             _writeLock.Release();
         }
 
-        if (deletePhysicalFile && File.Exists(existing.FilePath))
+        if (deletePhysicalFile && !string.IsNullOrWhiteSpace(filePath) && File.Exists(filePath))
         {
-            File.Delete(existing.FilePath);
+            File.Delete(filePath);
         }
 
         return true;
@@ -965,11 +1305,17 @@ public sealed class PlayoutRepository : IDisposable
                     INSERT INTO playback_queue (
                         id, position, media_id, schedule_event_id, schedule_id, rtms_schedule_id,
                         client_name, contract_number, scheduled_time, source, queue_status,
-                        custom_start_ms, custom_end_ms, crossfade_ms, added_by, created_at
+                        custom_start_ms, custom_end_ms, crossfade_ms, added_by, created_at,
+                        eom_ms, fade_in_ms, fade_out_ms, is_voice_track, has_saved_voice_track,
+                        voice_track_session_id, voice_track_distribution_status, linked_prev_media_id,
+                        linked_next_media_id, has_accepted_segue_edit, has_accepted_media_edit, is_copy
                     ) VALUES (
                         $id, $pos, $mediaId, $evId, $schId, $rtmsId,
                         $client, $contract, $schedTime, $source, $status,
-                        $startMs, $endMs, $cfMs, $addedBy, $now
+                        $startMs, $endMs, $cfMs, $addedBy, $now,
+                        $eomMs, $fadeInMs, $fadeOutMs, $isVt, $hasSavedVt,
+                        $vtSessionId, $vtDist, $prevMedId,
+                        $nextMedId, $accSeg, $accMed, $isCopy
                     );
                 ";
                 cmd.Parameters.AddWithValue("$id", q.Id);
@@ -988,6 +1334,18 @@ public sealed class PlayoutRepository : IDisposable
                 cmd.Parameters.AddWithValue("$cfMs", q.CrossfadeMs);
                 cmd.Parameters.AddWithValue("$addedBy", q.AddedBy);
                 cmd.Parameters.AddWithValue("$now", nowIso);
+                cmd.Parameters.AddWithValue("$eomMs", q.EomMs);
+                cmd.Parameters.AddWithValue("$fadeInMs", q.FadeInMs);
+                cmd.Parameters.AddWithValue("$fadeOutMs", q.FadeOutMs);
+                cmd.Parameters.AddWithValue("$isVt", q.IsVoiceTrack ? 1 : 0);
+                cmd.Parameters.AddWithValue("$hasSavedVt", q.HasSavedVoiceTrack ? 1 : 0);
+                cmd.Parameters.AddWithValue("$vtSessionId", (object?)q.VoiceTrackSessionId ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$vtDist", (object?)q.VoiceTrackDistributionStatus ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$prevMedId", (object?)q.LinkedPrevMediaId ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$nextMedId", (object?)q.LinkedNextMediaId ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$accSeg", q.HasAcceptedSegueEdit ? 1 : 0);
+                cmd.Parameters.AddWithValue("$accMed", q.HasAcceptedMediaEdit ? 1 : 0);
+                cmd.Parameters.AddWithValue("$isCopy", q.IsCopy ? 1 : 0);
                 await cmd.ExecuteNonQueryAsync(ct);
             }
 
@@ -1008,7 +1366,11 @@ public sealed class PlayoutRepository : IDisposable
                    m.duration_ms, q.custom_start_ms, q.custom_end_ms, q.crossfade_ms, m.track_gain_db,
                    q.source, q.schedule_event_id, q.schedule_id, q.rtms_schedule_id,
                    q.client_name, q.contract_number, q.scheduled_time, q.queue_status, q.added_by,
-                   m.play_count, m.last_played_utc
+                   m.play_count, m.last_played_utc,
+                   COALESCE(q.eom_ms, m.eom_ms, 0), COALESCE(q.fade_in_ms, m.fade_in_ms, 0), COALESCE(q.fade_out_ms, m.fade_out_ms, 1500),
+                   m.is_missing, q.is_voice_track, q.has_saved_voice_track, q.voice_track_session_id,
+                   q.voice_track_distribution_status, q.linked_prev_media_id, q.linked_next_media_id,
+                   q.has_accepted_segue_edit, q.has_accepted_media_edit, q.is_copy
             FROM playback_queue q
             INNER JOIN media_files m ON m.id = q.media_id
             LEFT JOIN media_categories c ON c.id = m.category_id
@@ -1019,6 +1381,10 @@ public sealed class PlayoutRepository : IDisposable
         await using var r = await cmd.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct))
         {
+            string filePath = r.GetString(7);
+            bool isRotator = filePath.StartsWith("rotator://", StringComparison.OrdinalIgnoreCase);
+            bool isMissing = r.GetInt32(27) == 1 || (!isRotator && !File.Exists(filePath));
+
             list.Add(new QueueItemDto
             {
                 Id = r.GetString(0),
@@ -1028,7 +1394,7 @@ public sealed class PlayoutRepository : IDisposable
                 Title = r.GetString(4),
                 Artist = r.GetString(5),
                 CategoryName = r.IsDBNull(6) ? "Music" : r.GetString(6),
-                FilePath = r.GetString(7),
+                FilePath = filePath,
                 DurationMs = r.GetInt64(8),
                 CustomStartMs = r.GetInt64(9),
                 CustomEndMs = r.GetInt64(10),
@@ -1044,7 +1410,20 @@ public sealed class PlayoutRepository : IDisposable
                 Status = (PlaybackRecordStatus)r.GetInt32(20),
                 AddedBy = r.GetString(21),
                 PlayCount = !r.IsDBNull(22) ? r.GetInt32(22) : 0,
-                LastPlayedUtc = !r.IsDBNull(23) && DateTime.TryParse(r.GetString(23), out var qLp) ? qLp : null
+                LastPlayedUtc = !r.IsDBNull(23) && DateTime.TryParse(r.GetString(23), out var qLp) ? qLp.ToUniversalTime() : null,
+                EomMs = !r.IsDBNull(24) ? r.GetInt64(24) : 0,
+                FadeInMs = !r.IsDBNull(25) ? r.GetInt32(25) : 0,
+                FadeOutMs = !r.IsDBNull(26) ? r.GetInt32(26) : 1500,
+                IsMissing = isMissing,
+                IsVoiceTrack = !r.IsDBNull(28) && r.GetInt32(28) == 1,
+                HasSavedVoiceTrack = !r.IsDBNull(29) && r.GetInt32(29) == 1,
+                VoiceTrackSessionId = r.IsDBNull(30) ? null : r.GetString(30),
+                VoiceTrackDistributionStatus = r.IsDBNull(31) ? null : r.GetString(31),
+                LinkedPrevMediaId = r.IsDBNull(32) ? null : r.GetString(32),
+                LinkedNextMediaId = r.IsDBNull(33) ? null : r.GetString(33),
+                HasAcceptedSegueEdit = !r.IsDBNull(34) && r.GetInt32(34) == 1,
+                HasAcceptedMediaEdit = !r.IsDBNull(35) && r.GetInt32(35) == 1,
+                IsCopy = !r.IsDBNull(36) && r.GetInt32(36) == 1
             });
         }
         return list;
@@ -1060,6 +1439,29 @@ public sealed class PlayoutRepository : IDisposable
             await using var conn = OpenConnection();
             await using var tx = conn.BeginTransaction();
             string nowIso = DateTime.UtcNow.ToString("O");
+            string startedUtcIso = (log.StartedAtUtc.Kind == DateTimeKind.Utc
+                ? log.StartedAtUtc
+                : log.StartedAtUtc.ToUniversalTime()).ToString("O");
+            string? endedUtcIso = log.EndedAtUtc.HasValue
+                ? (log.EndedAtUtc.Value.Kind == DateTimeKind.Utc
+                    ? log.EndedAtUtc.Value
+                    : log.EndedAtUtc.Value.ToUniversalTime()).ToString("O")
+                : null;
+
+            // Check prior status for this playback log ID so play_count increments at most ONCE per playback event
+            bool wasAlreadyCounted = false;
+            await using (var prevCmd = conn.CreateCommand())
+            {
+                prevCmd.Transaction = tx;
+                prevCmd.CommandText = "SELECT completion_status FROM playback_logs WHERE id = $id LIMIT 1;";
+                prevCmd.Parameters.AddWithValue("$id", log.Id);
+                var prevObj = await prevCmd.ExecuteScalarAsync(ct);
+                if (prevObj != null && prevObj != DBNull.Value)
+                {
+                    var prevStatus = (PlaybackRecordStatus)Convert.ToInt32(prevObj);
+                    wasAlreadyCounted = prevStatus is PlaybackRecordStatus.Completed or PlaybackRecordStatus.PartiallyPlayed;
+                }
+            }
 
             await using (var cmd = conn.CreateCommand())
             {
@@ -1082,7 +1484,7 @@ public sealed class PlayoutRepository : IDisposable
                         completion_status = excluded.completion_status,
                         output_device = excluded.output_device,
                         error_message = excluded.error_message,
-                        synced_to_rtms = excluded.synced_to_rtms;
+                        synced_to_rtms = MAX(playback_logs.synced_to_rtms, excluded.synced_to_rtms);
                 ";
                 cmd.Parameters.AddWithValue("$id", log.Id);
                 cmd.Parameters.AddWithValue("$mediaId", log.MediaId);
@@ -1096,8 +1498,8 @@ public sealed class PlayoutRepository : IDisposable
                 cmd.Parameters.AddWithValue("$client", log.ClientName);
                 cmd.Parameters.AddWithValue("$contract", log.ContractNumber);
                 cmd.Parameters.AddWithValue("$schedTime", log.ScheduledTime);
-                cmd.Parameters.AddWithValue("$startUtc", log.StartedAtUtc.ToString("O"));
-                cmd.Parameters.AddWithValue("$endUtc", log.EndedAtUtc.HasValue ? log.EndedAtUtc.Value.ToString("O") : DBNull.Value);
+                cmd.Parameters.AddWithValue("$startUtc", startedUtcIso);
+                cmd.Parameters.AddWithValue("$endUtc", (object?)endedUtcIso ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("$playedMs", log.PlayedDurationMs);
                 cmd.Parameters.AddWithValue("$expMs", log.ExpectedDurationMs);
                 cmd.Parameters.AddWithValue("$status", (int)log.CompletionStatus);
@@ -1109,25 +1511,32 @@ public sealed class PlayoutRepository : IDisposable
                 await cmd.ExecuteNonQueryAsync(ct);
             }
 
-            // Increment play_count & update last_played_utc on media_files when a track airs
-            if (log.CompletionStatus is PlaybackRecordStatus.Completed or PlaybackRecordStatus.PartiallyPlayed &&
-                !string.IsNullOrWhiteSpace(log.MediaId))
+            // Increment play_count at most ONCE per playback log ID transitioning into Completed or PartiallyPlayed
+            bool isNowCounted = log.CompletionStatus is PlaybackRecordStatus.Completed or PlaybackRecordStatus.PartiallyPlayed;
+            if (!wasAlreadyCounted && isNowCounted && !string.IsNullOrWhiteSpace(log.MediaId))
             {
                 await using var pcCmd = conn.CreateCommand();
                 pcCmd.Transaction = tx;
                 pcCmd.CommandText = @"
                     UPDATE media_files
                     SET play_count = play_count + 1,
-                        last_played_utc = $lp
+                        last_played_utc = CASE
+                            WHEN last_played_utc IS NULL OR last_played_utc < $lp THEN $lp
+                            ELSE last_played_utc
+                        END
                     WHERE id = $mid;
                 ";
-                pcCmd.Parameters.AddWithValue("$lp", log.StartedAtUtc.ToString("O"));
+                pcCmd.Parameters.AddWithValue("$lp", startedUtcIso);
                 pcCmd.Parameters.AddWithValue("$mid", log.MediaId);
                 await pcCmd.ExecuteNonQueryAsync(ct);
             }
 
             // If this is a finalized commercial or RTMS-linked event, atomically write to persistent sync_queue
-            bool isFinalized = log.CompletionStatus is PlaybackRecordStatus.Completed or PlaybackRecordStatus.Failed or PlaybackRecordStatus.Missed;
+            bool isFinalized = log.CompletionStatus is PlaybackRecordStatus.Completed
+                or PlaybackRecordStatus.PartiallyPlayed
+                or PlaybackRecordStatus.Interrupted
+                or PlaybackRecordStatus.Failed
+                or PlaybackRecordStatus.Missed;
             bool isCommercial = log.PlaybackSource == PlaybackSourceType.CommercialBreak ||
                                 log.RtmsScheduleId.HasValue ||
                                 string.Equals(log.MediaCategory, "Advertisements", StringComparison.OrdinalIgnoreCase);
@@ -1183,33 +1592,35 @@ public sealed class PlayoutRepository : IDisposable
         await using var r = await cmd.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct))
         {
-            logs.Add(new PlaybackLogDto
-            {
-                Id = r.GetString(0),
-                MediaId = r.GetString(1),
-                MediaNumber = r.GetString(2),
-                MediaTitle = r.GetString(3),
-                MediaArtist = r.GetString(4),
-                MediaCategory = r.GetString(5),
-                ScheduleId = r.IsDBNull(6) ? null : r.GetString(6),
-                ScheduleEventId = r.IsDBNull(7) ? null : r.GetString(7),
-                RtmsScheduleId = r.IsDBNull(8) ? null : r.GetInt32(8),
-                ClientName = r.GetString(9),
-                ContractNumber = r.GetString(10),
-                ScheduledTime = r.GetString(11),
-                StartedAtUtc = DateTime.Parse(r.GetString(12)).ToUniversalTime(),
-                EndedAtUtc = r.IsDBNull(13) ? null : DateTime.Parse(r.GetString(13)).ToUniversalTime(),
-                PlayedDurationMs = r.GetInt64(14),
-                ExpectedDurationMs = r.GetInt64(15),
-                CompletionStatus = (PlaybackRecordStatus)r.GetInt32(16),
-                PlaybackSource = (PlaybackSourceType)r.GetInt32(17),
-                OutputDevice = r.GetString(18),
-                ErrorMessage = r.IsDBNull(19) ? null : r.GetString(19),
-                SyncedToRtms = r.GetInt32(20) == 1
-            });
+            logs.Add(ReadPlaybackLogFromReader(r));
         }
         return logs;
     }
+
+    private static PlaybackLogDto ReadPlaybackLogFromReader(SqliteDataReader r) => new()
+    {
+        Id = r.GetString(0),
+        MediaId = r.GetString(1),
+        MediaNumber = r.GetString(2),
+        MediaTitle = r.GetString(3),
+        MediaArtist = r.GetString(4),
+        MediaCategory = r.GetString(5),
+        ScheduleId = r.IsDBNull(6) ? null : r.GetString(6),
+        ScheduleEventId = r.IsDBNull(7) ? null : r.GetString(7),
+        RtmsScheduleId = r.IsDBNull(8) ? null : r.GetInt32(8),
+        ClientName = r.GetString(9),
+        ContractNumber = r.GetString(10),
+        ScheduledTime = r.GetString(11),
+        StartedAtUtc = DateTime.Parse(r.GetString(12)).ToUniversalTime(),
+        EndedAtUtc = r.IsDBNull(13) ? null : DateTime.Parse(r.GetString(13)).ToUniversalTime(),
+        PlayedDurationMs = r.GetInt64(14),
+        ExpectedDurationMs = r.GetInt64(15),
+        CompletionStatus = (PlaybackRecordStatus)r.GetInt32(16),
+        PlaybackSource = (PlaybackSourceType)r.GetInt32(17),
+        OutputDevice = r.GetString(18),
+        ErrorMessage = r.IsDBNull(19) ? null : r.GetString(19),
+        SyncedToRtms = r.GetInt32(20) == 1
+    };
 
     public async Task SavePlaylistAsync(PlaylistDto playlist, CancellationToken ct = default)
     {
@@ -1349,6 +1760,134 @@ public sealed class PlayoutRepository : IDisposable
             cmd.CommandText = "DELETE FROM playlists WHERE id = $id;";
             cmd.Parameters.AddWithValue("$id", playlistId);
             await cmd.ExecuteNonQueryAsync(ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
+    public async Task ReplaceScheduleExceptionsAsync(string scheduleId, IReadOnlyList<ScheduleExceptionDto> exceptions, CancellationToken ct = default)
+    {
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            await using var conn = OpenConnection();
+            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
+
+            await using (var delCmd = conn.CreateCommand())
+            {
+                delCmd.Transaction = tx;
+                delCmd.CommandText = "DELETE FROM schedule_exceptions WHERE schedule_id = $sid;";
+                delCmd.Parameters.AddWithValue("$sid", scheduleId);
+                await delCmd.ExecuteNonQueryAsync(ct);
+            }
+
+            string nowIso = DateTime.UtcNow.ToString("O");
+            foreach (var ex in exceptions)
+            {
+                await using var insCmd = conn.CreateCommand();
+                insCmd.Transaction = tx;
+                insCmd.CommandText = @"
+                    INSERT INTO schedule_exceptions (
+                        id, schedule_id, exception_date, exception_type, original_time, new_time,
+                        hour_points_override_json, reason, updated_at_utc
+                    ) VALUES (
+                        $id, $sid, $date, $type, $orig, $new, $override, $reason, $now
+                    );
+                ";
+                insCmd.Parameters.AddWithValue("$id", string.IsNullOrWhiteSpace(ex.Id) ? Guid.NewGuid().ToString("N") : ex.Id);
+                insCmd.Parameters.AddWithValue("$sid", scheduleId);
+                insCmd.Parameters.AddWithValue("$date", ex.ExceptionDate);
+                insCmd.Parameters.AddWithValue("$type", ex.ExceptionType);
+                insCmd.Parameters.AddWithValue("$orig", (object?)ex.OriginalTime ?? DBNull.Value);
+                insCmd.Parameters.AddWithValue("$new", (object?)ex.NewTime ?? DBNull.Value);
+                insCmd.Parameters.AddWithValue("$override", ex.HourPointsOverride != null ? JsonSerializer.Serialize(ex.HourPointsOverride) : DBNull.Value);
+                insCmd.Parameters.AddWithValue("$reason", (object?)ex.Reason ?? DBNull.Value);
+                insCmd.Parameters.AddWithValue("$now", nowIso);
+                await insCmd.ExecuteNonQueryAsync(ct);
+            }
+
+            await tx.CommitAsync(ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
+    public async Task<List<ScheduleExceptionDto>> GetScheduleExceptionsForDateAsync(string dateYyyyMmDd, CancellationToken ct = default)
+    {
+        var list = new List<ScheduleExceptionDto>();
+        await using var conn = OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            SELECT id, schedule_id, exception_date, exception_type, original_time, new_time, hour_points_override_json, reason
+            FROM schedule_exceptions
+            WHERE exception_date = $date
+            ORDER BY updated_at_utc ASC;
+        ";
+        cmd.Parameters.AddWithValue("$date", dateYyyyMmDd);
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            List<string>? overrideHours = null;
+            if (!r.IsDBNull(6))
+            {
+                try { overrideHours = JsonSerializer.Deserialize<List<string>>(r.GetString(6)); } catch { }
+            }
+            list.Add(new ScheduleExceptionDto
+            {
+                Id = r.GetString(0),
+                ScheduleId = r.GetString(1),
+                ExceptionDate = r.GetString(2),
+                ExceptionType = r.GetString(3),
+                OriginalTime = r.IsDBNull(4) ? null : r.GetString(4),
+                NewTime = r.IsDBNull(5) ? null : r.GetString(5),
+                HourPointsOverride = overrideHours,
+                Reason = r.IsDBNull(7) ? null : r.GetString(7)
+            });
+        }
+        return list;
+    }
+
+    public async Task CancelObsoleteScheduledEventsForDateAsync(string scheduleId, string dateYyyyMmDd, IReadOnlySet<string> validTimesHhMm, CancellationToken ct = default)
+    {
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            await using var conn = OpenConnection();
+            await using var selCmd = conn.CreateCommand();
+            selCmd.CommandText = @"
+                SELECT id, scheduled_time FROM schedule_events
+                WHERE schedule_id = $sid AND scheduled_date = $date AND execution_status = 'Scheduled';
+            ";
+            selCmd.Parameters.AddWithValue("$sid", scheduleId);
+            selCmd.Parameters.AddWithValue("$date", dateYyyyMmDd);
+
+            var toCancel = new List<string>();
+            await using (var r = await selCmd.ExecuteReaderAsync(ct))
+            {
+                while (await r.ReadAsync(ct))
+                {
+                    string id = r.GetString(0);
+                    string time = r.GetString(1);
+                    if (!validTimesHhMm.Contains(time))
+                        toCancel.Add(id);
+                }
+            }
+
+            foreach (var id in toCancel)
+            {
+                await using var updCmd = conn.CreateCommand();
+                updCmd.CommandText = @"
+                    UPDATE schedule_events
+                    SET execution_status = 'Skipped', notes = 'Cancelled/shifted by RTMS schedule exception'
+                    WHERE id = $id AND execution_status = 'Scheduled';
+                ";
+                updCmd.Parameters.AddWithValue("$id", id);
+                await updCmd.ExecuteNonQueryAsync(ct);
+            }
         }
         finally
         {
@@ -2118,7 +2657,23 @@ public sealed class PlayoutRepository : IDisposable
         cmd.CommandText = "SELECT value FROM system_settings WHERE key = $k LIMIT 1;";
         cmd.Parameters.AddWithValue("$k", key);
         var res = await cmd.ExecuteScalarAsync(ct);
-        return res?.ToString();
+        string? raw = res?.ToString();
+
+        // Unify ApiAccessKey / ApiKey so either key name resolves the configured local API access key
+        if (string.IsNullOrWhiteSpace(raw) &&
+            (key.Equals("ApiAccessKey", StringComparison.OrdinalIgnoreCase) || key.Equals("ApiKey", StringComparison.OrdinalIgnoreCase)))
+        {
+            string altKey = key.Equals("ApiAccessKey", StringComparison.OrdinalIgnoreCase) ? "ApiKey" : "ApiAccessKey";
+            await using var altCmd = conn.CreateCommand();
+            altCmd.CommandText = "SELECT value FROM system_settings WHERE key = $k LIMIT 1;";
+            altCmd.Parameters.AddWithValue("$k", altKey);
+            raw = (await altCmd.ExecuteScalarAsync(ct))?.ToString();
+        }
+
+        if (raw != null && SecretProtection.IsSensitiveKey(key))
+            return SecretProtection.Unprotect(raw);
+
+        return raw;
     }
 
     public async Task<Dictionary<string, string?>> GetAllSettingsAsync(CancellationToken ct = default)
@@ -2132,36 +2687,51 @@ public sealed class PlayoutRepository : IDisposable
         {
             string k = reader.GetString(0);
             string? v = reader.IsDBNull(1) ? null : reader.GetString(1);
-            dict[k] = v;
+            dict[k] = v != null && SecretProtection.IsSensitiveKey(k) ? SecretProtection.Unprotect(v) : v;
         }
         return dict;
     }
 
     public async Task SetSettingAsync(string key, string value, string updatedBy = "ADMIN", CancellationToken ct = default)
     {
+        string valueToStore = SecretProtection.IsSensitiveKey(key) && !string.IsNullOrEmpty(value)
+            ? SecretProtection.Protect(value)
+            : value;
+
         await _writeLock.WaitAsync(ct);
         try
         {
             await using var conn = OpenConnection();
-            await using var cmd = conn.CreateCommand();
-            cmd.CommandText = @"
-                INSERT INTO system_settings (key, value, category, description, updated_by, updated_at)
-                VALUES ($k, $v, 'General', '', $by, $now)
-                ON CONFLICT(key) DO UPDATE SET
-                    value = excluded.value,
-                    updated_by = excluded.updated_by,
-                    updated_at = excluded.updated_at;
-            ";
-            cmd.Parameters.AddWithValue("$k", key);
-            cmd.Parameters.AddWithValue("$v", value);
-            cmd.Parameters.AddWithValue("$by", updatedBy);
-            cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
-            await cmd.ExecuteNonQueryAsync(ct);
+            await UpsertSettingRowAsync(conn, key, valueToStore, updatedBy, ct);
+
+            // Keep ApiKey and ApiAccessKey synchronized so middleware and UI always agree
+            if (key.Equals("ApiKey", StringComparison.OrdinalIgnoreCase))
+                await UpsertSettingRowAsync(conn, "ApiAccessKey", valueToStore, updatedBy, ct);
+            else if (key.Equals("ApiAccessKey", StringComparison.OrdinalIgnoreCase))
+                await UpsertSettingRowAsync(conn, "ApiKey", valueToStore, updatedBy, ct);
         }
         finally
         {
             _writeLock.Release();
         }
+    }
+
+    private static async Task UpsertSettingRowAsync(SqliteConnection conn, string key, string value, string updatedBy, CancellationToken ct)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            INSERT INTO system_settings (key, value, category, description, updated_by, updated_at)
+            VALUES ($k, $v, 'General', '', $by, $now)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_by = excluded.updated_by,
+                updated_at = excluded.updated_at;
+        ";
+        cmd.Parameters.AddWithValue("$k", key);
+        cmd.Parameters.AddWithValue("$v", value);
+        cmd.Parameters.AddWithValue("$by", updatedBy);
+        cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(ct);
     }
 
 
@@ -2183,11 +2753,20 @@ public sealed class PlayoutRepository : IDisposable
                 cmd.Transaction = tx;
                 cmd.CommandText = @"
                     DELETE FROM playback_queue;
+                    DELETE FROM deleted_playlist_items;
                     DELETE FROM playlist_items;
                     DELETE FROM playlists;
+                    DELETE FROM schedule_exceptions;
                     DELETE FROM schedule_events;
                     DELETE FROM schedules;
+                    DELETE FROM rotator_members;
+                    DELETE FROM voice_track_transitions;
+                    DELETE FROM voice_track_versions;
+                    DELETE FROM voice_track_sessions;
+                    DELETE FROM format_clock_slots;
+                    DELETE FROM format_clocks;
                     DELETE FROM cart_wall_items;
+                    DELETE FROM cartwall_pages WHERE bank_number > 3;
                     DELETE FROM playback_logs;
                     DELETE FROM sync_queue;
                     DELETE FROM silence_incidents;
@@ -2252,24 +2831,29 @@ public sealed class PlayoutRepository : IDisposable
                 "Backups",
                 $"krystal_playout_backup_{DateTime.UtcNow:yyyyMMdd_HHmmss}.db");
 
-            Directory.CreateDirectory(Path.GetDirectoryName(backupFile)!);
-
             await using var sourceConn = OpenConnection();
-            var destBuilder = new SqliteConnectionStringBuilder
-            {
-                DataSource = backupFile,
-                Mode = SqliteOpenMode.ReadWriteCreate,
-                Pooling = false
-            };
-            await using var destConn = new SqliteConnection(destBuilder.ToString());
-            await destConn.OpenAsync(ct);
-            sourceConn.BackupDatabase(destConn);
-            return backupFile;
+            return await BackupDatabaseCoreAsync(sourceConn, backupFile, ct);
         }
         finally
         {
             _writeLock.Release();
         }
+    }
+
+    private static async Task<string> BackupDatabaseCoreAsync(SqliteConnection sourceConn, string backupFile, CancellationToken ct)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(backupFile)!);
+
+        var destBuilder = new SqliteConnectionStringBuilder
+        {
+            DataSource = backupFile,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            Pooling = false
+        };
+        await using var destConn = new SqliteConnection(destBuilder.ToString());
+        await destConn.OpenAsync(ct);
+        sourceConn.BackupDatabase(destConn);
+        return backupFile;
     }
 
     public void Dispose()
@@ -2379,11 +2963,43 @@ public sealed class PlayoutRepository : IDisposable
 
     public async Task<List<PlaybackLogDto>> GetPlaybackLogsByDateAsync(string localDateYyyyMmDd, int limit = 500, CancellationToken ct = default)
     {
-        var all = await GetPlaybackLogsAsync(limit, ct);
-        return all
-            .Where(l => l.StartedAtUtc.ToLocalTime().ToString("yyyy-MM-dd") == localDateYyyyMmDd)
-            .OrderBy(l => l.StartedAtUtc)
-            .ToList();
+        if (!DateTime.TryParseExact(
+                localDateYyyyMmDd?.Trim(),
+                "yyyy-MM-dd",
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None,
+                out var parsedLocalDate))
+        {
+            return new List<PlaybackLogDto>();
+        }
+
+        var localStart = DateTime.SpecifyKind(parsedLocalDate.Date, DateTimeKind.Local);
+        string startUtc = localStart.ToUniversalTime().ToString("O");
+        string endUtc = localStart.AddDays(1).ToUniversalTime().ToString("O");
+
+        await using var conn = OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            SELECT id, media_id, media_number, media_title, media_artist, media_category,
+                   schedule_id, schedule_event_id, rtms_schedule_id, client_name, contract_number,
+                   scheduled_time, started_at_utc, ended_at_utc, played_duration_ms, expected_duration_ms,
+                   completion_status, playback_source, output_device, error_message, synced_to_rtms
+            FROM playback_logs
+            WHERE started_at_utc >= $startUtc AND started_at_utc < $endUtc
+            ORDER BY started_at_utc ASC
+            LIMIT $limit;
+        ";
+        cmd.Parameters.AddWithValue("$startUtc", startUtc);
+        cmd.Parameters.AddWithValue("$endUtc", endUtc);
+        cmd.Parameters.AddWithValue("$limit", Math.Max(1, limit));
+
+        var logs = new List<PlaybackLogDto>();
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            logs.Add(ReadPlaybackLogFromReader(r));
+        }
+        return logs;
     }
 
     // ================= BROADCAST LIBRARY WIDGET: CATEGORIES, PAGED SEARCH, SAFETY DELETE & QUICK EDIT =================
@@ -2512,13 +3128,7 @@ public sealed class PlayoutRepository : IDisposable
         await using (var dataCmd = conn.CreateCommand())
         {
             dataCmd.CommandText = $@"
-                SELECT m.id, m.media_number, m.title, m.artist, m.album, m.category_id, c.name,
-                       m.file_path, m.original_filename, m.file_size_bytes, m.format, m.duration_ms,
-                       m.cue_in_ms, m.cue_out_ms, m.intro_ms, m.outro_ms, m.track_gain_db, m.is_missing,
-                       m.rtms_media_id, m.client_name, m.created_at,
-                       c.code, c.color_hex, m.product_name, m.description, m.keywords,
-                       m.release_year, m.stop_date_utc, m.fade_in_ms, m.fade_out_ms, m.updated_at,
-                       m.play_count, m.last_played_utc
+                SELECT {MediaSelectColumnsSql}
                 FROM media_files m
                 LEFT JOIN media_categories c ON c.id = m.category_id
                 {where}
@@ -2551,44 +3161,58 @@ public sealed class PlayoutRepository : IDisposable
 
     public async Task<MediaDeleteSafetyDto> CheckMediaDeletionSafetyAsync(string mediaId, CancellationToken ct = default)
     {
-        var refs = new List<string>();
-        await using var conn = OpenConnection();
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            await using var conn = OpenConnection();
+            return await CheckMediaDeletionSafetyCoreAsync(conn, null, mediaId, ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
 
-        await using (var cmd = conn.CreateCommand())
+    private static async Task<MediaDeleteSafetyDto> CheckMediaDeletionSafetyCoreAsync(
+        SqliteConnection conn,
+        SqliteTransaction? tx,
+        string mediaId,
+        CancellationToken ct)
+    {
+        var refs = new List<string>();
+
+        static async Task<int> CountAsync(SqliteConnection c, SqliteTransaction? t, string sql, string id, CancellationToken token)
         {
-            cmd.CommandText = "SELECT COUNT(*) FROM playback_queue WHERE media_id = $id;";
-            cmd.Parameters.AddWithValue("$id", mediaId);
-            int c = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
-            if (c > 0) refs.Add($"Active On-Air Queue ({c})");
+            await using var cmd = c.CreateCommand();
+            cmd.Transaction = t;
+            cmd.CommandText = sql;
+            cmd.Parameters.AddWithValue("$id", id);
+            return Convert.ToInt32(await cmd.ExecuteScalarAsync(token));
         }
-        await using (var cmd = conn.CreateCommand())
-        {
-            cmd.CommandText = "SELECT COUNT(*) FROM schedules WHERE media_id = $id AND LOWER(status) = 'active';";
-            cmd.Parameters.AddWithValue("$id", mediaId);
-            int c = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
-            if (c > 0) refs.Add($"Active Broadcast Schedules / RTMS Campaigns ({c})");
-        }
-        await using (var cmd = conn.CreateCommand())
-        {
-            cmd.CommandText = "SELECT COUNT(*) FROM schedule_events WHERE media_id = $id AND execution_status IN (0, 1, 2);";
-            cmd.Parameters.AddWithValue("$id", mediaId);
-            int c = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
-            if (c > 0) refs.Add($"Upcoming Scheduled Events ({c})");
-        }
-        await using (var cmd = conn.CreateCommand())
-        {
-            cmd.CommandText = "SELECT COUNT(*) FROM playlist_items WHERE media_id = $id;";
-            cmd.Parameters.AddWithValue("$id", mediaId);
-            int c = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
-            if (c > 0) refs.Add($"Station Playlists ({c})");
-        }
-        await using (var cmd = conn.CreateCommand())
-        {
-            cmd.CommandText = "SELECT COUNT(*) FROM cart_wall_items WHERE media_id = $id;";
-            cmd.Parameters.AddWithValue("$id", mediaId);
-            int c = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
-            if (c > 0) refs.Add($"Cartwall / Instant Player Slots ({c})");
-        }
+
+        int qCount = await CountAsync(conn, tx, "SELECT COUNT(*) FROM playback_queue WHERE media_id = $id;", mediaId, ct);
+        if (qCount > 0) refs.Add($"Active On-Air Queue ({qCount})");
+
+        int schCount = await CountAsync(conn, tx, "SELECT COUNT(*) FROM schedules WHERE media_id = $id AND LOWER(status) = 'active';", mediaId, ct);
+        if (schCount > 0) refs.Add($"Active Broadcast Schedules / RTMS Campaigns ({schCount})");
+
+        int evCount = await CountAsync(conn, tx, "SELECT COUNT(*) FROM schedule_events WHERE media_id = $id AND execution_status IN (0, 1, 2);", mediaId, ct);
+        if (evCount > 0) refs.Add($"Upcoming Scheduled Events ({evCount})");
+
+        int plCount = await CountAsync(conn, tx, "SELECT COUNT(*) FROM playlist_items WHERE media_id = $id;", mediaId, ct);
+        if (plCount > 0) refs.Add($"Station Playlists ({plCount})");
+
+        int cartCount = await CountAsync(conn, tx, "SELECT COUNT(*) FROM cart_wall_items WHERE media_id = $id;", mediaId, ct);
+        if (cartCount > 0) refs.Add($"Cartwall / Instant Player Slots ({cartCount})");
+
+        int rotCount = await CountAsync(conn, tx, "SELECT COUNT(*) FROM rotator_members WHERE member_media_id = $id OR rotator_media_id = $id;", mediaId, ct);
+        if (rotCount > 0) refs.Add($"Rotator Pool Memberships ({rotCount})");
+
+        int vtSessionCount = await CountAsync(conn, tx, "SELECT COUNT(*) FROM voice_track_sessions WHERE active_media_id = $id OR previous_media_id = $id OR following_media_id = $id;", mediaId, ct);
+        if (vtSessionCount > 0) refs.Add($"Voice Track Sessions ({vtSessionCount})");
+
+        int vtVersionCount = await CountAsync(conn, tx, "SELECT COUNT(*) FROM voice_track_versions WHERE media_id = $id;", mediaId, ct);
+        if (vtVersionCount > 0) refs.Add($"Voice Track Version History ({vtVersionCount})");
 
         if (refs.Count > 0)
         {
@@ -2603,7 +3227,7 @@ public sealed class PlayoutRepository : IDisposable
         return new MediaDeleteSafetyDto
         {
             CanDelete = true,
-            Reason = "Asset has no active queue, schedule, playlist, or cartwall references and can be safely deleted (historical playback logs are preserved)."
+            Reason = "Asset has no active queue, schedule, playlist, cartwall, rotator, or voice-track references and can be safely deleted (historical playback logs are preserved)."
         };
     }
 
@@ -2619,14 +3243,53 @@ public sealed class PlayoutRepository : IDisposable
             return (false, $"Permission denied: role '{role}' is not authorized to permanently delete media assets.");
         }
 
-        var existing = await GetMediaByIdAsync(mediaId, ct);
-        if (existing == null) return (false, "Media asset not found.");
+        MediaItemDto? existing = null;
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            await using var conn = OpenConnection();
+            await using var tx = conn.BeginTransaction();
 
-        var safety = await CheckMediaDeletionSafetyAsync(mediaId, ct);
-        if (!safety.CanDelete) return (false, safety.Reason);
+            await using (var selCmd = conn.CreateCommand())
+            {
+                selCmd.Transaction = tx;
+                selCmd.CommandText = $@"
+                    SELECT {MediaSelectColumnsSql}
+                    FROM media_files m
+                    LEFT JOIN media_categories c ON c.id = m.category_id
+                    WHERE m.id = $id
+                    LIMIT 1;
+                ";
+                selCmd.Parameters.AddWithValue("$id", mediaId);
+                await using var r = await selCmd.ExecuteReaderAsync(ct);
+                if (await r.ReadAsync(ct)) existing = ReadMediaItemFromReader(r);
+            }
 
-        bool deleted = await DeleteMediaItemAsync(mediaId, deletePhysicalFile, ct);
-        if (!deleted) return (false, "Failed to delete media asset from database.");
+            if (existing == null) return (false, "Media asset not found.");
+
+            var safety = await CheckMediaDeletionSafetyCoreAsync(conn, tx, mediaId, ct);
+            if (!safety.CanDelete) return (false, safety.Reason);
+
+            await using (var delCmd = conn.CreateCommand())
+            {
+                delCmd.Transaction = tx;
+                delCmd.CommandText = "DELETE FROM media_files WHERE id = $id;";
+                delCmd.Parameters.AddWithValue("$id", mediaId);
+                int affected = await delCmd.ExecuteNonQueryAsync(ct);
+                if (affected == 0) return (false, "Failed to delete media asset from database.");
+            }
+
+            await tx.CommitAsync(ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+
+        if (deletePhysicalFile && !string.IsNullOrWhiteSpace(existing.FilePath) && File.Exists(existing.FilePath))
+        {
+            File.Delete(existing.FilePath);
+        }
 
         await RecordActivityLogAsync(
             operatedBy,
@@ -2744,30 +3407,8 @@ public sealed class PlayoutRepository : IDisposable
         }
     }
 
-    public async Task<MediaItemDto?> GetMediaExtendedByIdAsync(string mediaId, CancellationToken ct = default)
-    {
-        var baseItem = await GetMediaByIdAsync(mediaId, ct);
-        if (baseItem == null) return null;
-
-        await using var conn = OpenConnection();
-        await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT asset_type, start_date_utc, eom_ms, hourly_restrictions_json, station_associations_json, distribution_status, custom_fields_json FROM media_files WHERE id = $id;";
-        cmd.Parameters.AddWithValue("$id", mediaId);
-        await using var r = await cmd.ExecuteReaderAsync(ct);
-        if (!await r.ReadAsync(ct)) return baseItem;
-
-        DateTime? startUtc = !r.IsDBNull(1) && DateTime.TryParse(r.GetString(1), out var s) ? s : null;
-        return baseItem with
-        {
-            AssetType = (MediaAssetType)(r.IsDBNull(0) ? 0 : r.GetInt32(0)),
-            StartDateUtc = startUtc,
-            EomMs = r.IsDBNull(2) ? 0 : r.GetInt64(2),
-            HourlyRestrictionsJson = r.IsDBNull(3) ? "" : r.GetString(3),
-            StationAssociationsJson = r.IsDBNull(4) ? "" : r.GetString(4),
-            DistributionStatus = r.IsDBNull(5) ? "Local Station Ready" : r.GetString(5),
-            CustomFieldsJson = r.IsDBNull(6) ? "" : r.GetString(6)
-        };
-    }
+    public Task<MediaItemDto?> GetMediaExtendedByIdAsync(string mediaId, CancellationToken ct = default) =>
+        GetMediaByIdAsync(mediaId, ct);
 
     public async Task<List<RotatorMemberDto>> GetRotatorMembersAsync(string rotatorMediaId, CancellationToken ct = default)
     {

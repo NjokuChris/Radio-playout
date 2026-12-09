@@ -44,6 +44,7 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
     private WaveInEvent? _liveInputDevice;
     private BufferedWaveProvider? _liveInputBuffer;
     private ISampleProvider? _liveInputSampleProvider;
+    private double _liveInputDuckDb;
 
     private AudioDeviceDto? _primaryDevice;
     private AudioDeviceDto? _backupDevice;
@@ -404,42 +405,63 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
             newDeck = new ActiveDeckChannel(playbackEventId, item, waveStream, MasterSampleRate, MasterChannels);
         }
 
-        int crossfadeDuration = customCrossfadeMs ?? (item.FadeOutMs > 0 ? item.FadeOutMs : (item.CrossfadeMs > 0 ? item.CrossfadeMs : DefaultCrossfadeMs));
-
+        int outgoingFadeMs = 0;
         ActiveDeckChannel? interruptedDeck = null;
+        ActiveDeckChannel? completedFadingDeck = null;
 
         lock (_stateLock)
         {
             if (_activeDeck != null)
             {
-                if (crossfadeFromActive && Status == PlaybackStatus.Playing && crossfadeDuration > 0)
+                outgoingFadeMs = customCrossfadeMs ?? (_activeDeck.Item.FadeOutMs > 0
+                    ? _activeDeck.Item.FadeOutMs
+                    : (_activeDeck.Item.CrossfadeMs > 0 ? _activeDeck.Item.CrossfadeMs : DefaultCrossfadeMs));
+
+                if (crossfadeFromActive && (Status == PlaybackStatus.Playing || Status == PlaybackStatus.Crossfading) && outgoingFadeMs > 0)
                 {
-                    // Complete any previous fading deck first
+                    // Complete any previous fading deck OUTSIDE _stateLock after removing it from mixer
                     if (_fadingOutDeck != null)
                     {
+                        _fadingOutDeck.ForceStop();
                         _masterMixer.RemoveMixerInput(_fadingOutDeck.SampleProvider);
-                        FinalizeDeck(_fadingOutDeck, PlaybackRecordStatus.Completed);
+                        completedFadingDeck = _fadingOutDeck;
                         _fadingOutDeck = null;
                     }
 
-                    _activeDeck.BeginFadeOut(crossfadeDuration);
+                    _activeDeck.BeginFadeOut(outgoingFadeMs);
                     _fadingOutDeck = _activeDeck;
-                    newDeck.BeginFadeIn(Math.Min(crossfadeDuration / 2, 800));
+                    if (item.FadeInMs <= 0)
+                    {
+                        newDeck.BeginFadeIn(Math.Min(outgoingFadeMs / 2, 800));
+                    }
                     Status = PlaybackStatus.Crossfading;
                 }
                 else
                 {
                     interruptedDeck = _activeDeck;
+                    _activeDeck.ForceStop();
                     _masterMixer.RemoveMixerInput(_activeDeck.SampleProvider);
                 }
             }
 
+            // Stamp actual air-time UTC right when the deck goes live on _masterMixer (critical for pre-cued decks!)
+            startedAtUtc = DateTime.UtcNow;
+            newDeck.MarkStartedNow(startedAtUtc);
+            if (IsLiveInputEnabled)
+            {
+                newDeck.SetDuckGainDb(_liveInputDuckDb);
+            }
             _activeDeck = newDeck;
             _masterMixer.AddMixerInput(newDeck.SampleProvider);
             if (Status != PlaybackStatus.Crossfading)
             {
                 Status = PlaybackStatus.Playing;
             }
+        }
+
+        if (completedFadingDeck != null)
+        {
+            FinalizeDeck(completedFadingDeck, PlaybackRecordStatus.Completed);
         }
 
         if (interruptedDeck != null)
@@ -497,13 +519,13 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
             await Task.Delay(Math.Min(waitMs, 2000), cancellationToken);
         }
 
-        List<ActiveCartChannel> cartsToDispose = new();
-
         lock (_stateLock)
         {
+            // Decoupled Main Deck Stop: stop only main & fading decks without killing independent Cartwall or PFL channels
             if (_fadingOutDeck != null)
             {
                 _fadingOutDeck.ForceStop();
+                _masterMixer.RemoveMixerInput(_fadingOutDeck.SampleProvider);
                 fadingToFinalize = _fadingOutDeck;
                 _fadingOutDeck = null;
             }
@@ -511,32 +533,12 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
             if (_activeDeck != null)
             {
                 _activeDeck.ForceStop();
+                _masterMixer.RemoveMixerInput(_activeDeck.SampleProvider);
                 deckToFinalize = _activeDeck;
                 _activeDeck = null;
             }
 
-            foreach (var kvp in _activeCarts.ToArray())
-            {
-                if (_activeCarts.TryRemove(kvp.Key, out var cart))
-                {
-                    cart.ForceStop();
-                    cartsToDispose.Add(cart);
-                }
-            }
-
-            // Clear all inputs from master mixer BEFORE disposing underlying streams so WASAPI silences immediately
-            _masterMixer.RemoveAllMixerInputs();
-            if (IsLiveInputEnabled && _liveInputSampleProvider != null)
-            {
-                _masterMixer.AddMixerInput(_liveInputSampleProvider);
-            }
-
             Status = PlaybackStatus.Stopped;
-        }
-
-        foreach (var cart in cartsToDispose)
-        {
-            try { cart.Dispose(); } catch { }
         }
 
         if (fadingToFinalize != null)
@@ -549,7 +551,13 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
             FinalizeDeck(deckToFinalize, reason);
         }
 
-        PositionChanged?.Invoke(this, new AudioPositionChangedEventArgs(string.Empty, 0, 0, 0, -96.0, -96.0));
+        PositionChanged?.Invoke(this, new AudioPositionChangedEventArgs(
+            string.Empty,
+            0,
+            0,
+            0,
+            _activeCarts.IsEmpty && !IsLiveInputEnabled ? -96.0 : _masterBus.LeftPeakDb,
+            _activeCarts.IsEmpty && !IsLiveInputEnabled ? -96.0 : _masterBus.RightPeakDb));
     }
 
     public Task SeekAsync(long positionMs, CancellationToken cancellationToken = default)
@@ -661,14 +669,14 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
                 }
             }
 
-            // Re-sync master mixer strictly to active main decks + live input so no orphaned cart stream can survive
-            _masterMixer.RemoveAllMixerInputs();
-            if (_activeDeck != null && !_activeDeck.IsFinished)
-                _masterMixer.AddMixerInput(_activeDeck.SampleProvider);
-            if (_fadingOutDeck != null && !_fadingOutDeck.IsFinished)
-                _masterMixer.AddMixerInput(_fadingOutDeck.SampleProvider);
-            if (IsLiveInputEnabled && _liveInputSampleProvider != null)
-                _masterMixer.AddMixerInput(_liveInputSampleProvider);
+            // Never clear _masterMixer when a main deck is playing (would cause an audible on-air dropout!).
+            // Only clear stray inputs if no main/fading deck is active.
+            if (_activeDeck == null && _fadingOutDeck == null)
+            {
+                _masterMixer.RemoveAllMixerInputs();
+                if (IsLiveInputEnabled && _liveInputSampleProvider != null)
+                    _masterMixer.AddMixerInput(_liveInputSampleProvider);
+            }
         }
 
         foreach (var cart in cartsToDispose)
@@ -712,6 +720,7 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
 
     public Task SetLiveInputAsync(bool enabled, string? inputDeviceId = null, double duckMainDeckDb = -12.0, CancellationToken cancellationToken = default)
     {
+        WaveInEvent? oldDevice = null;
         lock (_stateLock)
         {
             if (!enabled)
@@ -721,42 +730,90 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
                     _masterMixer.RemoveMixerInput(_liveInputSampleProvider);
                     _liveInputSampleProvider = null;
                 }
-                _liveInputDevice?.StopRecording();
-                _liveInputDevice?.Dispose();
+                oldDevice = _liveInputDevice;
                 _liveInputDevice = null;
                 _liveInputBuffer = null;
                 IsLiveInputEnabled = false;
+                _liveInputDuckDb = 0.0;
+                // Restore ducking on main decks only (never duck _masterBus)
+                _activeDeck?.SetDuckGainDb(0.0);
+                _fadingOutDeck?.SetDuckGainDb(0.0);
                 _masterBus.DuckingDb = 0.0;
-                return Task.CompletedTask;
             }
-
-            IsLiveInputEnabled = true;
-            _masterBus.DuckingDb = Math.Clamp(duckMainDeckDb, -40.0, 0.0);
-
-            try
+            else
             {
-                if (WaveInEvent.DeviceCount > 0)
+                // Guard double-enable: cleanly detach prior mic device before opening a new one
+                if (_liveInputSampleProvider != null)
                 {
-                    var waveIn = new WaveInEvent
+                    _masterMixer.RemoveMixerInput(_liveInputSampleProvider);
+                    _liveInputSampleProvider = null;
+                }
+                oldDevice = _liveInputDevice;
+                _liveInputDevice = null;
+                _liveInputBuffer = null;
+
+                IsLiveInputEnabled = true;
+                _liveInputDuckDb = Math.Clamp(duckMainDeckDb, -40.0, 0.0);
+                // Duck ONLY music/program decks — NEVER _masterBus, which would duck the presenter's own live mic!
+                _masterBus.DuckingDb = 0.0;
+                _activeDeck?.SetDuckGainDb(_liveInputDuckDb);
+                _fadingOutDeck?.SetDuckGainDb(_liveInputDuckDb);
+
+                try
+                {
+                    int deviceCount = WaveInEvent.DeviceCount;
+                    if (deviceCount > 0)
                     {
-                        WaveFormat = new WaveFormat(MasterSampleRate, 16, MasterChannels),
-                        BufferMilliseconds = 50
-                    };
-                    _liveInputBuffer = new BufferedWaveProvider(waveIn.WaveFormat)
-                    {
-                        DiscardOnBufferOverflow = true
-                    };
-                    waveIn.DataAvailable += (_, e) => _liveInputBuffer?.AddSamples(e.Buffer, 0, e.BytesRecorded);
-                    _liveInputSampleProvider = _liveInputBuffer.ToSampleProvider();
-                    _masterMixer.AddMixerInput(_liveInputSampleProvider);
-                    waveIn.StartRecording();
-                    _liveInputDevice = waveIn;
+                        int deviceNumber = 0;
+                        if (!string.IsNullOrWhiteSpace(inputDeviceId))
+                        {
+                            if (int.TryParse(inputDeviceId, out int parsed) && parsed >= 0 && parsed < deviceCount)
+                            {
+                                deviceNumber = parsed;
+                            }
+                            else
+                            {
+                                for (int i = 0; i < deviceCount; i++)
+                                {
+                                    var caps = WaveInEvent.GetCapabilities(i);
+                                    if (!string.IsNullOrWhiteSpace(caps.ProductName) &&
+                                        inputDeviceId.Contains(caps.ProductName, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        deviceNumber = i;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+
+                        var waveIn = new WaveInEvent
+                        {
+                            DeviceNumber = deviceNumber,
+                            WaveFormat = new WaveFormat(MasterSampleRate, 16, MasterChannels),
+                            BufferMilliseconds = 50
+                        };
+                        _liveInputBuffer = new BufferedWaveProvider(waveIn.WaveFormat)
+                        {
+                            DiscardOnBufferOverflow = true
+                        };
+                        waveIn.DataAvailable += (_, e) => _liveInputBuffer?.AddSamples(e.Buffer, 0, e.BytesRecorded);
+                        _liveInputSampleProvider = _liveInputBuffer.ToSampleProvider();
+                        _masterMixer.AddMixerInput(_liveInputSampleProvider);
+                        waveIn.StartRecording();
+                        _liveInputDevice = waveIn;
+                    }
+                }
+                catch
+                {
+                    // Even if no physical mic is plugged in, keep LiveInput state & deck ducking active for operator workflow
                 }
             }
-            catch
-            {
-                // Even if no physical mic is plugged in, keep LiveInput state & ducking active for operator workflow
-            }
+        }
+
+        if (oldDevice != null)
+        {
+            try { oldDevice.StopRecording(); } catch { }
+            try { oldDevice.Dispose(); } catch { }
         }
         return Task.CompletedTask;
     }
@@ -1342,9 +1399,13 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
         _liveInputDevice?.Dispose();
         _activeDeck?.Dispose();
         _fadingOutDeck?.Dispose();
+        _preCuedDeck?.Dispose();
+        _preCuedDeck = null;
         _prelistenDeck?.Dispose();
         foreach (var cart in _activeCarts.Values) cart.Dispose();
         _activeCarts.Clear();
+        _engineLoopCts?.Dispose();
+        _engineLoopCts = null;
     }
 }
 

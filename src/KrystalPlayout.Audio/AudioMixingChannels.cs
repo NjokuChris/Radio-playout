@@ -6,6 +6,7 @@ namespace KrystalPlayout.Audio;
 
 internal sealed class ActiveDeckChannel : IDisposable
 {
+    private readonly object _streamLock = new();
     private readonly WaveStream _sourceStream;
     private readonly DeckGainAndEnvelopeSampleProvider _envelopeProvider;
     private readonly long _startOffsetMs;
@@ -13,7 +14,7 @@ internal sealed class ActiveDeckChannel : IDisposable
 
     public string PlaybackEventId { get; }
     public QueueItemDto Item { get; }
-    public DateTime StartedAtUtc { get; }
+    public DateTime StartedAtUtc { get; private set; }
     public ISampleProvider SampleProvider => _envelopeProvider;
     public long EomPositionMs { get; }
     public bool CrossfadeEventRaised { get; set; }
@@ -26,7 +27,17 @@ internal sealed class ActiveDeckChannel : IDisposable
 
     public bool IsFinished => _envelopeProvider.IsFinished || CurrentStreamMs >= _endPositionMs;
 
-    private long CurrentStreamMs => (long)_sourceStream.CurrentTime.TotalMilliseconds;
+    private long CurrentStreamMs
+    {
+        get
+        {
+            lock (_streamLock)
+            {
+                try { return (long)_sourceStream.CurrentTime.TotalMilliseconds; }
+                catch { return _endPositionMs; }
+            }
+        }
+    }
 
     public long ElapsedMs => Math.Max(0, CurrentStreamMs - _startOffsetMs);
     public long EffectiveDurationMs => Math.Max(1, _endPositionMs - _startOffsetMs);
@@ -69,6 +80,7 @@ internal sealed class ActiveDeckChannel : IDisposable
         }
     }
 
+    public void MarkStartedNow(DateTime utcNow) => StartedAtUtc = utcNow;
     public void BeginFadeIn(int durationMs) => _envelopeProvider.BeginFadeIn(durationMs);
     public void BeginFadeOut(int durationMs) => _envelopeProvider.BeginFadeOut(durationMs);
     public void SetDuckGainDb(double duckDb) => _envelopeProvider.SetDuckGainDb(duckDb);
@@ -76,7 +88,10 @@ internal sealed class ActiveDeckChannel : IDisposable
     public void SeekToMs(long positionMs)
     {
         long target = Math.Clamp(_startOffsetMs + positionMs, _startOffsetMs, _endPositionMs);
-        _sourceStream.CurrentTime = TimeSpan.FromMilliseconds(target);
+        lock (_streamLock)
+        {
+            _sourceStream.CurrentTime = TimeSpan.FromMilliseconds(target);
+        }
     }
 
     internal static ISampleProvider NormalizeFormat(ISampleProvider input, int targetSampleRate, int targetChannels)
@@ -171,6 +186,7 @@ internal sealed class DeckGainAndEnvelopeSampleProvider : ISampleProvider
     private readonly Func<bool> _hasReachedEndBoundary;
     private readonly WaveStream? _loopStream;
 
+    private readonly object _fadeLock = new();
     private float _duckMultiplier = 1.0f;
     private int _fadeTotalSamples;
     private int _fadeCurrentSample;
@@ -211,20 +227,26 @@ internal sealed class DeckGainAndEnvelopeSampleProvider : ISampleProvider
 
     public void BeginFadeIn(int durationMs)
     {
-        _fadeTotalSamples = Math.Max(1, (WaveFormat.SampleRate * WaveFormat.Channels * durationMs) / 1000);
-        _fadeCurrentSample = 0;
-        _fadeStartMultiplier = 0.0f;
-        _fadeEndMultiplier = 1.0f;
-        _isFadingOutToComplete = false;
+        lock (_fadeLock)
+        {
+            _fadeTotalSamples = Math.Max(1, (WaveFormat.SampleRate * WaveFormat.Channels * durationMs) / 1000);
+            _fadeCurrentSample = 0;
+            _fadeStartMultiplier = 0.0f;
+            _fadeEndMultiplier = 1.0f;
+            _isFadingOutToComplete = false;
+        }
     }
 
     public void BeginFadeOut(int durationMs)
     {
-        _fadeTotalSamples = Math.Max(1, (WaveFormat.SampleRate * WaveFormat.Channels * durationMs) / 1000);
-        _fadeCurrentSample = 0;
-        _fadeStartMultiplier = 1.0f;
-        _fadeEndMultiplier = 0.0f;
-        _isFadingOutToComplete = true;
+        lock (_fadeLock)
+        {
+            _fadeTotalSamples = Math.Max(1, (WaveFormat.SampleRate * WaveFormat.Channels * durationMs) / 1000);
+            _fadeCurrentSample = 0;
+            _fadeStartMultiplier = 1.0f;
+            _fadeEndMultiplier = 0.0f;
+            _isFadingOutToComplete = true;
+        }
     }
 
     public int Read(float[] buffer, int offset, int count)
@@ -261,21 +283,35 @@ internal sealed class DeckGainAndEnvelopeSampleProvider : ISampleProvider
             return 0;
         }
 
+        int fadeTotal;
+        int fadeCurrent;
+        float fadeStart;
+        float fadeEnd;
+        bool fadeOutComplete;
+        lock (_fadeLock)
+        {
+            fadeTotal = _fadeTotalSamples;
+            fadeCurrent = _fadeCurrentSample;
+            fadeStart = _fadeStartMultiplier;
+            fadeEnd = _fadeEndMultiplier;
+            fadeOutComplete = _isFadingOutToComplete;
+        }
+
         for (int i = 0; i < read; i++)
         {
             float env = 1.0f;
-            if (_fadeTotalSamples > 0)
+            if (fadeTotal > 0)
             {
-                if (_fadeCurrentSample < _fadeTotalSamples)
+                if (fadeCurrent < fadeTotal)
                 {
-                    float t = (float)_fadeCurrentSample / _fadeTotalSamples;
-                    env = _fadeStartMultiplier + (_fadeEndMultiplier - _fadeStartMultiplier) * t;
-                    _fadeCurrentSample++;
+                    float t = (float)fadeCurrent / fadeTotal;
+                    env = fadeStart + (fadeEnd - fadeStart) * t;
+                    fadeCurrent++;
                 }
                 else
                 {
-                    env = _fadeEndMultiplier;
-                    if (_isFadingOutToComplete)
+                    env = fadeEnd;
+                    if (fadeOutComplete)
                     {
                         IsFinished = true;
                     }
@@ -283,6 +319,18 @@ internal sealed class DeckGainAndEnvelopeSampleProvider : ISampleProvider
             }
 
             buffer[offset + i] = Math.Clamp(buffer[offset + i] * _baseGain * _duckMultiplier * env, -1.0f, 1.0f);
+        }
+
+        if (fadeTotal > 0)
+        {
+            lock (_fadeLock)
+            {
+                // Only advance if a new fade hasn't reset _fadeCurrentSample concurrently
+                if (_fadeTotalSamples == fadeTotal && _isFadingOutToComplete == fadeOutComplete)
+                {
+                    _fadeCurrentSample = fadeCurrent;
+                }
+            }
         }
 
         return read;

@@ -12,6 +12,7 @@
           "KrystalPlayout.Audio": "1.0.0",
           "KrystalPlayout.Core": "1.0.0",
           "KrystalPlayout.Data": "1.0.0",
+          "KrystalPlayout.Desktop": "1.0.0",
           "KrystalPlayout.RTMS": "1.0.0",
           "KrystalPlayout.Scheduler": "1.0.0",
           "KrystalPlayout.Service": "1.0.0",
@@ -1158,6 +1159,20 @@
           }
         }
       },
+      "KrystalPlayout.Desktop/1.0.0": {
+        "dependencies": {
+          "KrystalPlayout.Core": "1.0.0",
+          "KrystalPlayout.Shared": "1.0.0",
+          "Microsoft.AspNetCore.SignalR.Client": "8.0.10",
+          "Microsoft.Extensions.DependencyInjection": "8.0.1"
+        },
+        "runtime": {
+          "KrystalPlayout.Desktop.dll": {
+            "assemblyVersion": "1.0.0",
+            "fileVersion": "1.0.0.0"
+          }
+        }
+      },
       "KrystalPlayout.RTMS/1.0.0": {
         "dependencies": {
           "KrystalPlayout.Core": "1.0.0",
@@ -1776,6 +1791,11 @@
       "sha512": ""
     },
     "KrystalPlayout.Data/1.0.0": {
+      "type": "project",
+      "serviceable": false,
+      "sha512": ""
+    },
+    "KrystalPlayout.Desktop/1.0.0": {
       "type": "project",
       "serviceable": false,
       "sha512": ""

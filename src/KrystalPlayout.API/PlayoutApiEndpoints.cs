@@ -68,13 +68,14 @@ public static class PlayoutApiEndpoints
         api.MapGet("/telemetry", (PlayoutOrchestrator orchestrator) =>
             Results.Ok(orchestrator.GetCurrentTelemetry()));
 
-        // Authentication & Role Check
-        api.MapPost("/auth/login", async (LoginRequest req, PlayoutRepository repo) =>
+        // Authentication & Role Check (issues server-verified Bearer session token)
+        api.MapPost("/auth/login", async (LoginRequest req, PlayoutRepository repo, SessionTokenService sessions) =>
         {
             var (authenticated, userId, displayName, role) = await repo.AuthenticateUserAsync(req.Username, req.Password);
             if (!authenticated) return Results.Unauthorized();
+            var session = sessions.IssueSession(userId, req.Username, displayName, role);
             await repo.RecordActivityLogAsync(req.Username, role.ToString(), "USER_LOGIN", $"Studio operator '{displayName}' logged in.");
-            return Results.Ok(new { UserId = userId, Username = req.Username, DisplayName = displayName, Role = role.ToString() });
+            return Results.Ok(new { Token = session.Token, UserId = userId, Username = req.Username, DisplayName = displayName, Role = role.ToString() });
         });
 
         // Playout Transport & Mode Control
@@ -107,11 +108,10 @@ public static class PlayoutApiEndpoints
         api.MapPost("/playout/stop", async (int? fadeOutMs, IAudioEngine engine, PlayoutOrchestrator orchestrator, PlayoutRepository repo) =>
         {
             orchestrator.NotifyOperatorStopped();
+            // Stop only the main on-air deck; independent Cartwall and PFL/Cue buses remain isolated
             await engine.StopAsync(fadeOutMs ?? 0, PlaybackRecordStatus.Interrupted);
-            await engine.StopAllCartsAsync(fadeOutMs ?? 0);
-            await engine.StopPrelistenAsync();
             orchestrator.PublishTelemetryNow();
-            await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", "PLAYOUT_STOP", "Stop", "Transport");
+            await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", "PLAYOUT_STOP", "Stop Main Deck", "Transport");
             return Results.Ok(orchestrator.GetCurrentTelemetry());
         });
 
@@ -413,7 +413,9 @@ public static class PlayoutApiEndpoints
 
         api.MapGet("/schedules/events", async (string? date, BroadcastScheduleEvaluator evaluator) =>
         {
-            DateTime target = string.IsNullOrWhiteSpace(date) ? DateTime.Now : DateTime.Parse(date);
+            DateTime target = DateTime.Now;
+            if (!string.IsNullOrWhiteSpace(date) && !DateTime.TryParse(date, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out target))
+                return Results.BadRequest(new { Ok = false, Message = $"Invalid date format '{date}'. Expected yyyy-MM-dd." });
             return Results.Ok(await evaluator.MaterializeDailyScheduleEventsAsync(target));
         });
 
@@ -649,7 +651,10 @@ public static class PlayoutApiEndpoints
         api.MapPost("/voice-tracker/save", async (SaveVoiceTrackRequestDto req, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
         {
             var result = await repo.SaveVoiceTrackSessionAsync(req);
-            if (result.Ok && result.SavedMedia != null && result.Session != null)
+            if (!result.Ok)
+                return Results.BadRequest(result);
+
+            if (result.SavedMedia != null && result.Session != null)
             {
                 await orchestrator.UpdateQueueItemVoiceTrackMediaAsync(req.PlaylistEntryId, result.SavedMedia, result.Session);
                 orchestrator.NotifyDomainChanged("voicetracks", req.PlaylistEntryId, $"Saved VT '{result.Session.Title}'");
@@ -658,9 +663,9 @@ public static class PlayoutApiEndpoints
             return Results.Ok(result);
         });
 
-        api.MapPost("/voice-tracker/distribution", async (VoiceTrackDistributionRequest req, PlayoutRepository repo) =>
+        api.MapPost("/voice-tracker/distribution", async (HttpContext ctx, SessionTokenService sessions, VoiceTrackDistributionRequest req, PlayoutRepository repo) =>
         {
-            var role = req.Role.HasValue ? (UserRole)req.Role.Value : UserRole.Administrator;
+            var role = sessions.ResolveEffectiveRole(ctx, req.Role);
             var (ok, msg) = await repo.UpdateVoiceTrackDistributionAsync(
                 req.SessionId,
                 req.DestinationStation,
@@ -668,7 +673,9 @@ public static class PlayoutApiEndpoints
                 req.Reason ?? string.Empty,
                 req.OperatedBy ?? "STUDIO_OP",
                 role);
-            return Results.Ok(new { Ok = ok, Message = msg });
+            return ok
+                ? Results.Ok(new { Ok = true, Message = msg })
+                : Results.Json(new { Ok = false, Message = msg }, statusCode: StatusCodes.Status403Forbidden);
         });
 
         api.MapPost("/voice-tracker/log-event", async (VoiceTrackLogEventRequest req, PlayoutRepository repo) =>
@@ -677,9 +684,13 @@ public static class PlayoutApiEndpoints
             return Results.Ok(new { Ok = true });
         });
 
-        api.MapPost("/admin/shutdown", async (IAudioEngine engine, PlayoutOrchestrator orchestrator, PlayoutRepository repo, IHostApplicationLifetime lifetime) =>
+        api.MapPost("/admin/shutdown", async (HttpContext ctx, SessionTokenService sessions, IAudioEngine engine, PlayoutOrchestrator orchestrator, PlayoutRepository repo, IHostApplicationLifetime lifetime) =>
         {
-            await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", "SERVICE_EXIT", "Exit", "Service");
+            var role = sessions.ResolveEffectiveRole(ctx, null);
+            if (role is not (UserRole.Administrator or UserRole.StationManager or UserRole.TechnicalOperator))
+                return Results.Json(new { Ok = false, Message = "Forbidden: Administrator, StationManager, or TechnicalOperator role required." }, statusCode: StatusCodes.Status403Forbidden);
+
+            await repo.RecordActivityLogAsync("STUDIO_OP", role.ToString(), "SERVICE_EXIT", "Exit", "Service");
             orchestrator.NotifyOperatorStopped();
             await engine.StopAsync(0, PlaybackRecordStatus.Interrupted);
             await engine.StopAllCartsAsync(0);
@@ -688,8 +699,12 @@ public static class PlayoutApiEndpoints
             return Results.Ok(new { Message = "Shutting down KrystalPlayoutService" });
         });
 
-        api.MapPost("/admin/clear-demo-records", async (PlayoutOrchestrator orchestrator) =>
+        api.MapPost("/admin/clear-demo-records", async (HttpContext ctx, SessionTokenService sessions, PlayoutOrchestrator orchestrator) =>
         {
+            var role = sessions.ResolveEffectiveRole(ctx, null);
+            if (role is not (UserRole.Administrator or UserRole.StationManager))
+                return Results.Json(new { Ok = false, Message = "Forbidden: Administrator or StationManager role required." }, statusCode: StatusCodes.Status403Forbidden);
+
             await orchestrator.ClearAllOperationalAndDemoRecordsAsync();
             return Results.Ok(new { Message = "All demo and operational records purged." });
         });
@@ -697,6 +712,15 @@ public static class PlayoutApiEndpoints
         api.MapGet("/settings", async (PlayoutRepository repo) =>
         {
             var all = await repo.GetAllSettingsAsync();
+            // P0.6: Never expose plaintext secrets over GET /api/v1/settings
+            bool hasRtmsKey = all.TryGetValue("RtmsApiKey", out var rk) && !string.IsNullOrWhiteSpace(rk);
+            bool hasApiKey = (all.TryGetValue("ApiAccessKey", out var ak) && !string.IsNullOrWhiteSpace(ak)) ||
+                             (all.TryGetValue("ApiKey", out var k) && !string.IsNullOrWhiteSpace(k));
+            all["RtmsApiKey"] = hasRtmsKey ? "********" : string.Empty;
+            all["ApiKey"] = hasApiKey ? "********" : string.Empty;
+            all["ApiAccessKey"] = hasApiKey ? "********" : string.Empty;
+            all["_HasRtmsApiKey"] = hasRtmsKey ? "true" : "false";
+            all["_HasApiAccessKey"] = hasApiKey ? "true" : "false";
             all["_DatabasePath"] = repo.DatabaseFilePath;
             return Results.Ok(all);
         });
@@ -706,6 +730,7 @@ public static class PlayoutApiEndpoints
             foreach (var kvp in settings)
             {
                 if (kvp.Key.StartsWith('_')) continue; // skip read-only diagnostic metadata keys
+                if (SecretProtection.IsSensitiveKey(kvp.Key) && kvp.Value == "********") continue; // preserve existing secret
                 await repo.SetSettingAsync(kvp.Key, kvp.Value, "STUDIO_ADMIN");
             }
 
@@ -756,9 +781,12 @@ public static class PlayoutApiEndpoints
         // ================= RTMS AUTHENTICATION & AD SCHEDULING MANAGEMENT =================
         api.MapPost("/rtms/login", async (RtmsLoginRequest req, RtmsIntegrationAdapter rtms, PlayoutOrchestrator orchestrator, BroadcastScheduleEvaluator evaluator) =>
         {
+            if (string.IsNullOrWhiteSpace(req.BaseUrl) || string.IsNullOrWhiteSpace(req.Email) || string.IsNullOrWhiteSpace(req.Password))
+                return Results.BadRequest(new { Ok = false, Message = "RTMS URL, email, and password are required." });
+
             bool authOk = await rtms.AuthenticateWithRtmsAsync(req.BaseUrl, req.Email, req.Password);
             if (!authOk)
-                return Results.Ok(new { Ok = false, Message = rtms.LastStatusMessage });
+                return Results.Json(new { Ok = false, Message = rtms.LastStatusMessage }, statusCode: StatusCodes.Status401Unauthorized);
 
             var sync = await rtms.SynchronizeAsync();
             await evaluator.MaterializeDailyScheduleEventsAsync(DateTime.Now);
@@ -772,7 +800,7 @@ public static class PlayoutApiEndpoints
         {
             string? conflict = await evaluator.CheckPriorityOneConflictAsync(schedule);
             if (!string.IsNullOrWhiteSpace(conflict))
-                return Results.Ok(new { Ok = false, Message = conflict });
+                return Results.Conflict(new { Ok = false, Message = conflict });
 
             await repo.UpsertScheduleAsync(schedule);
             await evaluator.MaterializeDailyScheduleEventsAsync(DateTime.Now);
@@ -800,11 +828,14 @@ public static class PlayoutApiEndpoints
             var events = await repo.GetScheduleEventsForDateAsync(DateTime.Now.ToString("yyyy-MM-dd"));
             var ev = events.FirstOrDefault(e => e.Id == eventId);
             if (ev == null || string.IsNullOrWhiteSpace(ev.MediaId))
-                return Results.Ok(new { Ok = false, Message = "Scheduled event or audio spot not found." });
+                return Results.NotFound(new { Ok = false, Message = "Scheduled event or audio spot not found." });
+
+            if (ev.ExecutionStatus is PlaybackRecordStatus.Queued or PlaybackRecordStatus.Started or PlaybackRecordStatus.Completed)
+                return Results.Conflict(new { Ok = false, Message = $"Scheduled event '{ev.EventName}' ({ev.ScheduledTime}) is already {ev.ExecutionStatus}." });
 
             var media = await repo.GetMediaByIdAsync(ev.MediaId);
             if (media == null || media.IsMissing || !File.Exists(media.FilePath))
-                return Results.Ok(new { Ok = false, Message = "Commercial audio file is missing on disk." });
+                return Results.BadRequest(new { Ok = false, Message = "Commercial audio file is missing on disk." });
 
             var sch = (await repo.GetSchedulesAsync()).FirstOrDefault(s => s.Id == ev.ScheduleId);
             var qItem = new QueueItemDto
@@ -975,7 +1006,9 @@ public static class PlayoutApiEndpoints
             }
 
             await repo.RecordActivityLogAsync(src, "HardwareGPIO", "GPIO_TRIGGER", $"{cmd} ({req.Target ?? "-"}) -> {msg}", "GPIO", cmd);
-            return Results.Ok(new GpioTriggerResponseDto(ok, cmd, msg, DateTime.UtcNow));
+            return ok
+                ? Results.Ok(new GpioTriggerResponseDto(ok, cmd, msg, DateTime.UtcNow))
+                : Results.BadRequest(new GpioTriggerResponseDto(ok, cmd, msg, DateTime.UtcNow));
         });
     }
 }

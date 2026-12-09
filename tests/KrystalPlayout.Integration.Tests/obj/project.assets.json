@@ -1745,6 +1745,25 @@
           "bin/placeholder/KrystalPlayout.Data.dll": {}
         }
       },
+      "KrystalPlayout.Desktop/1.0.0": {
+        "type": "project",
+        "framework": ".NETCoreApp,Version=v8.0",
+        "dependencies": {
+          "KrystalPlayout.Core": "1.0.0",
+          "KrystalPlayout.Shared": "1.0.0",
+          "Microsoft.AspNetCore.SignalR.Client": "8.0.10",
+          "Microsoft.Extensions.DependencyInjection": "8.0.1"
+        },
+        "compile": {
+          "bin/placeholder/KrystalPlayout.Desktop.dll": {}
+        },
+        "runtime": {
+          "bin/placeholder/KrystalPlayout.Desktop.dll": {}
+        },
+        "frameworkReferences": [
+          "Microsoft.WindowsDesktop.App"
+        ]
+      },
       "KrystalPlayout.RTMS/1.0.0": {
         "type": "project",
         "framework": ".NETCoreApp,Version=v8.0",
@@ -4045,6 +4064,11 @@
       "path": "../../src/KrystalPlayout.Data/KrystalPlayout.Data.csproj",
       "msbuildProject": "../../src/KrystalPlayout.Data/KrystalPlayout.Data.csproj"
     },
+    "KrystalPlayout.Desktop/1.0.0": {
+      "type": "project",
+      "path": "../../src/KrystalPlayout.Desktop/KrystalPlayout.Desktop.csproj",
+      "msbuildProject": "../../src/KrystalPlayout.Desktop/KrystalPlayout.Desktop.csproj"
+    },
     "KrystalPlayout.RTMS/1.0.0": {
       "type": "project",
       "path": "../../src/KrystalPlayout.RTMS/KrystalPlayout.RTMS.csproj",
@@ -4072,6 +4096,7 @@
       "KrystalPlayout.Audio >= 1.0.0",
       "KrystalPlayout.Core >= 1.0.0",
       "KrystalPlayout.Data >= 1.0.0",
+      "KrystalPlayout.Desktop >= 1.0.0",
       "KrystalPlayout.RTMS >= 1.0.0",
       "KrystalPlayout.Scheduler >= 1.0.0",
       "KrystalPlayout.Service >= 1.0.0",
@@ -4118,6 +4143,9 @@
             },
             "c:\\projects\\radio_playout\\src\\KrystalPlayout.Data\\KrystalPlayout.Data.csproj": {
               "projectPath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Data\\KrystalPlayout.Data.csproj"
+            },
+            "c:\\projects\\radio_playout\\src\\KrystalPlayout.Desktop\\KrystalPlayout.Desktop.csproj": {
+              "projectPath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Desktop\\KrystalPlayout.Desktop.csproj"
             },
             "c:\\projects\\radio_playout\\src\\KrystalPlayout.RTMS\\KrystalPlayout.RTMS.csproj": {
               "projectPath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.RTMS\\KrystalPlayout.RTMS.csproj"

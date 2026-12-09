@@ -874,6 +874,9 @@ public sealed class PlayoutOrchestrator : IDisposable
             _audioEngine.IsLiveInputEnabled,
             ct);
 
+        var podToQueueFront = new List<QueueItemDto>();
+        bool startedImmediateInTick = false;
+
         foreach (var action in dueActions)
         {
             if (action.Media != null)
@@ -907,20 +910,22 @@ public sealed class PlayoutOrchestrator : IDisposable
 
                 await _repository.UpdateScheduleEventStatusAsync(action.Event.Id, PlaybackRecordStatus.Queued, null, "Queued by broadcast scheduler", ct);
 
-                bool playImmediately = OperatingMode == OperatingMode.Automated &&
+                bool playImmediately = !startedImmediateInTick &&
+                    OperatingMode == OperatingMode.Automated &&
                     !_audioEngine.IsLiveInputEnabled &&
                     (action.Event.InterruptPolicy is ScheduleInterruptPolicy.HardTimeInterrupt or ScheduleInterruptPolicy.SoftCrossfadeAtScheduledTime ||
                      _audioEngine.Status == PlaybackStatus.Stopped);
 
                 if (playImmediately)
                 {
+                    startedImmediateInTick = true;
                     bool crossfade = action.Event.InterruptPolicy == ScheduleInterruptPolicy.SoftCrossfadeAtScheduledTime;
                     await _audioEngine.PlayItemAsync(scheduledQueueItem, crossfadeFromActive: crossfade, cancellationToken: ct);
                 }
                 else
                 {
-                    // Insert at top of queue so it airs immediately after current track (or presents to Live Assist operator)
-                    await EnqueueItemInternalAsync(scheduledQueueItem, insertNext: true, ct);
+                    // Collect in exact Priority ASC order; batch-insert at index 0 after loop so pod order is preserved
+                    podToQueueFront.Add(scheduledQueueItem);
                 }
             }
             else if (action.Playlist != null)
@@ -928,6 +933,27 @@ public sealed class PlayoutOrchestrator : IDisposable
                 await _repository.UpdateScheduleEventStatusAsync(action.Event.Id, PlaybackRecordStatus.Completed, null, $"Loaded scheduled playlist '{action.Playlist.Name}'", ct);
                 await LoadPlaylistIntoQueueAsync(action.Playlist.Id, replaceExisting: false, ct);
             }
+        }
+
+        if (podToQueueFront.Count > 0)
+        {
+            List<QueueItemDto> snapshot;
+            await _queueLock.WaitAsync(ct);
+            try
+            {
+                _queue.InsertRange(0, podToQueueFront);
+                ReindexQueuePositions();
+                await _repository.SaveQueueAsync(_queue, ct);
+                snapshot = _queue.ToList();
+            }
+            finally
+            {
+                _queueLock.Release();
+            }
+
+            QueueUpdated?.Invoke(this, snapshot);
+            BroadcastTelemetry();
+            _ = PreCueHeadOfQueueAsync();
         }
 
         // Only auto-start playback inside the periodic scheduler tick if the operator has already started automated playout
@@ -1218,72 +1244,102 @@ public sealed class PlayoutOrchestrator : IDisposable
 
     private async void OnEngineOutputDeviceStateChanged(object? sender, AudioDeviceStateChangedEventArgs e)
     {
-        if (e.SwitchedToBackup)
+        try
         {
-            _activeAlerts["AUDIO_FAILOVER"] = $"Audio failover active: switched from '{e.PreviousDevice}' to '{e.CurrentDevice}' ({e.Reason})";
-        }
-        else
-        {
-            _activeAlerts.TryRemove("AUDIO_FAILOVER", out _);
-        }
+            if (e.SwitchedToBackup)
+            {
+                _activeAlerts["AUDIO_FAILOVER"] = $"Audio failover active: switched from '{e.PreviousDevice}' to '{e.CurrentDevice}' ({e.Reason})";
+            }
+            else
+            {
+                _activeAlerts.TryRemove("AUDIO_FAILOVER", out _);
+            }
 
-        await _repository.RecordActivityLogAsync("SYSTEM", "AudioEngine", "AUDIO_DEVICE_CHANGE",
-            $"Device changed from '{e.PreviousDevice}' to '{e.CurrentDevice}'. Failover={e.SwitchedToBackup}. Reason: {e.Reason}");
-        BroadcastTelemetry();
+            await _repository.RecordActivityLogAsync("SYSTEM", "AudioEngine", "AUDIO_DEVICE_CHANGE",
+                $"Device changed from '{e.PreviousDevice}' to '{e.CurrentDevice}'. Failover={e.SwitchedToBackup}. Reason: {e.Reason}");
+            BroadcastTelemetry();
+        }
+        catch (Exception ex)
+        {
+            try { await _repository.RecordErrorLogAsync("ERROR", "PlayoutOrchestrator", "OnEngineOutputDeviceStateChanged failed", ex.ToString()); } catch { }
+        }
     }
 
     private async void OnEngineSilenceDetected(object? sender, SilenceDetectedEventArgs e)
     {
-        string alertMsg = $"SILENCE DETECTED ({e.CurrentSilenceDurationSec:F1}s at {e.LevelDb:F1} dBFS).";
-        _activeAlerts["SILENCE_ALERT"] = alertMsg;
-
-        string recoveryAction = "Alert raised on studio dashboard.";
-        if (AutoFallbackOnSilence && OperatingMode == OperatingMode.Automated && !_audioEngine.IsLiveInputEnabled)
+        try
         {
-            recoveryAction = "Triggered automatic fallback recovery to next valid track/emergency playlist.";
+            string alertMsg = $"SILENCE DETECTED ({e.CurrentSilenceDurationSec:F1}s at {e.LevelDb:F1} dBFS).";
+            _activeAlerts["SILENCE_ALERT"] = alertMsg;
+
+            string recoveryAction = "Alert raised on studio dashboard.";
+            if (AutoFallbackOnSilence && OperatingMode == OperatingMode.Automated && !_audioEngine.IsLiveInputEnabled)
+            {
+                recoveryAction = "Triggered automatic fallback recovery to next valid track/emergency playlist.";
+            }
+
+            _activeSilenceIncident = new SilenceIncidentDto
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                DetectedAtUtc = e.DetectedAtUtc,
+                DurationMs = (long)(e.CurrentSilenceDurationSec * 1000),
+                ThresholdDb = e.ThresholdDb,
+                OperatingMode = OperatingMode,
+                ActiveMediaId = _audioEngine.CurrentItem?.MediaId,
+                RecoveryActionTaken = recoveryAction
+            };
+
+            await _repository.RecordSilenceIncidentAsync(_activeSilenceIncident);
+
+            if (AutoFallbackOnSilence && OperatingMode == OperatingMode.Automated && !_audioEngine.IsLiveInputEnabled)
+            {
+                await PlayNextFromQueueAsync(crossfade: false);
+            }
+
+            BroadcastTelemetry();
         }
-
-        _activeSilenceIncident = new SilenceIncidentDto
+        catch (Exception ex)
         {
-            Id = Guid.NewGuid().ToString("N"),
-            DetectedAtUtc = e.DetectedAtUtc,
-            DurationMs = (long)(e.CurrentSilenceDurationSec * 1000),
-            ThresholdDb = e.ThresholdDb,
-            OperatingMode = OperatingMode,
-            ActiveMediaId = _audioEngine.CurrentItem?.MediaId,
-            RecoveryActionTaken = recoveryAction
-        };
-
-        await _repository.RecordSilenceIncidentAsync(_activeSilenceIncident);
-
-        if (AutoFallbackOnSilence && OperatingMode == OperatingMode.Automated && !_audioEngine.IsLiveInputEnabled)
-        {
-            await PlayNextFromQueueAsync(crossfade: false);
+            try { await _repository.RecordErrorLogAsync("ERROR", "PlayoutOrchestrator", "OnEngineSilenceDetected failed", ex.ToString()); } catch { }
         }
-
-        BroadcastTelemetry();
     }
 
     private async void OnEngineSilenceResolved(object? sender, EventArgs e)
     {
-        _activeAlerts.TryRemove("SILENCE_ALERT", out _);
-        if (_activeSilenceIncident != null)
+        try
         {
-            var resolved = _activeSilenceIncident with
+            _activeAlerts.TryRemove("SILENCE_ALERT", out _);
+            if (_activeSilenceIncident != null)
             {
-                ResolvedAtUtc = DateTime.UtcNow,
-                DurationMs = (long)(DateTime.UtcNow - _activeSilenceIncident.DetectedAtUtc).TotalMilliseconds
-            };
-            _activeSilenceIncident = null;
-            await _repository.RecordSilenceIncidentAsync(resolved);
+                var resolved = _activeSilenceIncident with
+                {
+                    ResolvedAtUtc = DateTime.UtcNow,
+                    DurationMs = (long)(DateTime.UtcNow - _activeSilenceIncident.DetectedAtUtc).TotalMilliseconds
+                };
+                _activeSilenceIncident = null;
+                await _repository.RecordSilenceIncidentAsync(resolved);
+            }
+            BroadcastTelemetry();
         }
-        BroadcastTelemetry();
+        catch (Exception ex)
+        {
+            try { await _repository.RecordErrorLogAsync("ERROR", "PlayoutOrchestrator", "OnEngineSilenceResolved failed", ex.ToString()); } catch { }
+        }
     }
 
     public PlaybackTelemetryDto GetCurrentTelemetry()
     {
         var current = _audioEngine.CurrentItem;
-        var next = _queue.FirstOrDefault();
+        QueueItemDto? next = null;
+        if (_queueLock.Wait(0))
+        {
+            try { next = _queue.FirstOrDefault(); }
+            finally { _queueLock.Release(); }
+        }
+        else
+        {
+            try { next = _queue.Count > 0 ? _queue[0] : null; } catch { }
+        }
         long total = _audioEngine.TotalDurationMs;
         long elapsed = _audioEngine.ElapsedMs;
         double progress = total > 0 ? Math.Clamp((double)elapsed * 100.0 / total, 0.0, 100.0) : 0.0;
@@ -1333,6 +1389,13 @@ public sealed class PlayoutOrchestrator : IDisposable
 
     public void Dispose()
     {
+        _audioEngine.PlaybackStarted -= OnEnginePlaybackStarted;
+        _audioEngine.PlaybackCompleted -= OnEnginePlaybackCompleted;
+        _audioEngine.PositionChanged -= OnEnginePositionChanged;
+        _audioEngine.CrossfadePointReached -= OnEngineCrossfadePointReached;
+        _audioEngine.OutputDeviceStateChanged -= OnEngineOutputDeviceStateChanged;
+        _audioEngine.SilenceDetected -= OnEngineSilenceDetected;
+        _audioEngine.SilenceResolved -= OnEngineSilenceResolved;
         _queueLock.Dispose();
     }
 }

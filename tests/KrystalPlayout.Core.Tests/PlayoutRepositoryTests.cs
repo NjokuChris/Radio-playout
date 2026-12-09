@@ -416,6 +416,320 @@ public sealed class PlayoutRepositoryTests : IDisposable
         Assert.Single(saveV2.Session.Versions, v => !v.IsActive && v.VersionNumber == 1);
     }
 
+    [Fact]
+    public async Task P13_ExtendedMediaUpsertAndSingleRowLookup_PersistAllColumns_AcrossRepoRestart()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string audioFile = Path.Combine(_tempDir, "ext_master.wav");
+        await File.WriteAllBytesAsync(audioFile, new byte[] { 10, 20, 30, 40 });
+
+        var startUtc = new DateTime(2026, 5, 1, 6, 0, 0, DateTimeKind.Utc);
+        var stopUtc = new DateTime(2026, 12, 31, 23, 59, 0, DateTimeKind.Utc);
+
+        var extended = new MediaItemDto
+        {
+            Id = "MED-EXT-P13",
+            MediaNumber = "MUS-P13",
+            Title = "Broadcast Master",
+            Artist = "Krystal Symphony",
+            Album = "Session One",
+            CategoryId = 1,
+            FilePath = audioFile,
+            OriginalFilename = "original_symphony.wav",
+            FileSizeBytes = 4096,
+            Format = "WAV",
+            DurationMs = 210_000,
+            CueInMs = 500,
+            CueOutMs = 205_000,
+            IntroMs = 4500,
+            OutroMs = 6200,
+            EomMs = 203_500,
+            FadeInMs = 150,
+            FadeOutMs = 1800,
+            TrackGainDb = -1.5,
+            ChecksumSha256 = "abc123sha256digest",
+            AssetType = MediaAssetType.StandardAudio,
+            StartDateUtc = startUtc,
+            StopDateUtc = stopUtc,
+            HourlyRestrictionsJson = "{\"hours\":[6,7,8]}",
+            StationAssociationsJson = "[\"Krystal 99.5 FM\"]",
+            DistributionStatus = "Network Distributed",
+            CustomFieldsJson = "{\"label\":\"Krystal\"}",
+            ProductName = "Promo Alpha",
+            Description = "P1.3 full metadata roundtrip",
+            Keywords = "broadcast,p13",
+            Year = 2026
+        };
+
+        await _repo.UpsertMediaItemAsync(extended);
+
+        // Record a verified completion so PlayCount == 1, then update metadata via ON CONFLICT
+        await _repo.RecordPlaybackLogAsync(new PlaybackLogDto
+        {
+            Id = "LOG-EXT-1",
+            MediaId = "MED-EXT-P13",
+            MediaTitle = "Broadcast Master",
+            StartedAtUtc = DateTime.UtcNow.AddMinutes(-5),
+            EndedAtUtc = DateTime.UtcNow,
+            CompletionStatus = PlaybackRecordStatus.Completed
+        }, enqueueRtmsSyncIfCommercial: false);
+
+        await _repo.UpsertMediaItemAsync(extended with
+        {
+            IntroMs = 5200,
+            OutroMs = 7400,
+            OriginalFilename = "updated_symphony.wav"
+        });
+
+        // Reopen fresh repository against the same SQLite DB file (restart simulation)
+        using var restartedRepo = new PlayoutRepository(_repo.DatabaseFilePath);
+        await restartedRepo.InitializeDatabaseAsync();
+
+        var single = await restartedRepo.GetMediaByIdAsync("MED-EXT-P13");
+        var list = await restartedRepo.GetMediaLibraryAsync();
+        var fromList = list.Single(m => m.Id == "MED-EXT-P13");
+
+        foreach (var item in new[] { single!, fromList })
+        {
+            Assert.Equal("updated_symphony.wav", item.OriginalFilename);
+            Assert.Equal(5200, item.IntroMs);
+            Assert.Equal(7400, item.OutroMs);
+            Assert.Equal(203_500, item.EomMs);
+            Assert.Equal("abc123sha256digest", item.ChecksumSha256);
+            Assert.Equal(MediaAssetType.StandardAudio, item.AssetType);
+            Assert.Equal(startUtc, item.StartDateUtc);
+            Assert.Equal(stopUtc, item.StopDateUtc);
+            Assert.Equal("{\"hours\":[6,7,8]}", item.HourlyRestrictionsJson);
+            Assert.Equal("[\"Krystal 99.5 FM\"]", item.StationAssociationsJson);
+            Assert.Equal("Network Distributed", item.DistributionStatus);
+            Assert.Equal("{\"label\":\"Krystal\"}", item.CustomFieldsJson);
+            Assert.Equal(1, item.PlayCount);
+        }
+    }
+
+    [Fact]
+    public async Task P13_QueueVoiceTrackSegueAndMissing_PersistAcrossRestart()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string validWav = Path.Combine(_tempDir, "valid_q.wav");
+        await File.WriteAllBytesAsync(validWav, new byte[] { 1, 2, 3, 4 });
+
+        await _repo.UpsertMediaItemAsync(new MediaItemDto
+        {
+            Id = "M-Q-VALID", MediaNumber = "MUS-Q1", Title = "Valid Track", FilePath = validWav, DurationMs = 60_000, FadeInMs = 200, FadeOutMs = 1200, EomMs = 58_000
+        });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto
+        {
+            Id = "M-Q-MISS", MediaNumber = "MUS-Q2", Title = "Missing Track", FilePath = Path.Combine(_tempDir, "gone.wav"), DurationMs = 30_000, IsMissing = true
+        });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto
+        {
+            Id = "M-Q-ROT", MediaNumber = "ROT-Q3", Title = "Sweeper Rotator", FilePath = "rotator://M-Q-ROT", AssetType = MediaAssetType.Rotator, DurationMs = 5000
+        });
+
+        await _repo.SaveQueueAsync(new[]
+        {
+            new QueueItemDto
+            {
+                Id = "QI-1", Position = 1, MediaId = "M-Q-VALID", Title = "Voice Track Slot", FilePath = validWav,
+                DurationMs = 60_000, EomMs = 55_100, FadeInMs = 0, FadeOutMs = 0, CrossfadeMs = 950,
+                IsVoiceTrack = true, HasSavedVoiceTrack = true, VoiceTrackSessionId = "VTS-99",
+                VoiceTrackDistributionStatus = "Distributed", LinkedPrevMediaId = "PREV-A", LinkedNextMediaId = "NEXT-B",
+                HasAcceptedSegueEdit = true, HasAcceptedMediaEdit = true, IsCopy = true
+            },
+            new QueueItemDto { Id = "QI-2", Position = 2, MediaId = "M-Q-MISS", Title = "Missing Track", FilePath = Path.Combine(_tempDir, "gone.wav"), DurationMs = 30_000 },
+            new QueueItemDto { Id = "QI-3", Position = 3, MediaId = "M-Q-ROT", Title = "Sweeper Rotator", FilePath = "rotator://M-Q-ROT", DurationMs = 5000 }
+        });
+
+        using var restartedRepo = new PlayoutRepository(_repo.DatabaseFilePath);
+        await restartedRepo.InitializeDatabaseAsync();
+        var queue = await restartedRepo.GetQueueAsync();
+
+        Assert.Equal(3, queue.Count);
+        var vt = queue[0];
+        Assert.Equal(55_100, vt.EomMs);
+        Assert.Equal(0, vt.FadeInMs);
+        Assert.Equal(0, vt.FadeOutMs);
+        Assert.True(vt.IsVoiceTrack);
+        Assert.True(vt.HasSavedVoiceTrack);
+        Assert.Equal("VTS-99", vt.VoiceTrackSessionId);
+        Assert.Equal("Distributed", vt.VoiceTrackDistributionStatus);
+        Assert.Equal("PREV-A", vt.LinkedPrevMediaId);
+        Assert.Equal("NEXT-B", vt.LinkedNextMediaId);
+        Assert.True(vt.HasAcceptedSegueEdit);
+        Assert.True(vt.HasAcceptedMediaEdit);
+        Assert.True(vt.IsCopy);
+        Assert.False(vt.IsMissing);
+
+        Assert.True(queue[1].IsMissing);
+        Assert.False(queue[2].IsMissing);
+    }
+
+    [Fact]
+    public async Task P13_CheckMediaDeletionSafety_ProtectsRotatorsVoiceTracksAndConcurrentDeletes()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string wav1 = Path.Combine(_tempDir, "rot_member.wav");
+        string wav2 = Path.Combine(_tempDir, "vt_prev.wav");
+        string wavVt = Path.Combine(_tempDir, "vt_take.wav");
+        await File.WriteAllBytesAsync(wav1, new byte[128]);
+        await File.WriteAllBytesAsync(wav2, new byte[128]);
+        await File.WriteAllBytesAsync(wavVt, new byte[128]);
+
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "ROT-PARENT", Title = "Rotator Pool", AssetType = MediaAssetType.Rotator, FilePath = "rotator://ROT-PARENT" });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "ROT-MEM-1", Title = "Rotator Member 1", FilePath = wav1 });
+        await _repo.SaveRotatorMembersAsync("ROT-PARENT", new[] { new RotatorMemberDto { Id = "RM-1", RotatorMediaId = "ROT-PARENT", MemberMediaId = "ROT-MEM-1", SortOrder = 1, IsEnabled = true } });
+
+        var rotMemberSafety = await _repo.CheckMediaDeletionSafetyAsync("ROT-MEM-1");
+        Assert.False(rotMemberSafety.CanDelete);
+        Assert.Contains(rotMemberSafety.ActiveReferences, r => r.Contains("Rotator Pool"));
+
+        var (delRotOk, _) = await _repo.SafeDeleteMediaAssetAsync("ROT-MEM-1", false, "admin", UserRole.Administrator);
+        Assert.False(delRotOk);
+
+        // Voice track session & version reference protection
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "VT-PREV-M", Title = "Prev Track", FilePath = wav2 });
+        var vtSave = await _repo.SaveVoiceTrackSessionAsync(new SaveVoiceTrackRequestDto
+        {
+            PlaylistEntryId = "Q-VT-SAFE",
+            StationName = "Krystal 99.5 FM",
+            Title = "VT Ref Test",
+            StagingFilePath = wavVt,
+            DurationMs = 5000,
+            PreviousMediaId = "VT-PREV-M"
+        });
+        Assert.True(vtSave.Ok);
+
+        var vtPrevSafety = await _repo.CheckMediaDeletionSafetyAsync("VT-PREV-M");
+        Assert.False(vtPrevSafety.CanDelete);
+        Assert.Contains(vtPrevSafety.ActiveReferences, r => r.Contains("Voice Track Sessions"));
+
+        var vtActiveSafety = await _repo.CheckMediaDeletionSafetyAsync(vtSave.Session!.ActiveMediaId!);
+        Assert.False(vtActiveSafety.CanDelete);
+        Assert.Contains(vtActiveSafety.ActiveReferences, r => r.Contains("Voice Track Version History"));
+
+        // Removing rotator membership frees ROT-MEM-1 for safe concurrent deletion
+        await _repo.SaveRotatorMembersAsync("ROT-PARENT", Array.Empty<RotatorMemberDto>());
+        var (freedOk, _) = await _repo.SafeDeleteMediaAssetAsync("ROT-MEM-1", false, "admin", UserRole.Administrator);
+        Assert.True(freedOk);
+    }
+
+    [Fact]
+    public async Task P13_PlayCountIncrementsAtMostOncePerPlaybackLog_AndDateRangeQueriesExceed500Rows()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string wav = Path.Combine(_tempDir, "pc_test.wav");
+        await File.WriteAllBytesAsync(wav, new byte[] { 1, 2, 3, 4 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MED-PC", Title = "Play Count Track", FilePath = wav, DurationMs = 10_000 });
+
+        var t0 = DateTime.UtcNow.AddMinutes(-2);
+        // 1. Started must NOT increment play_count
+        await _repo.RecordPlaybackLogAsync(new PlaybackLogDto
+        {
+            Id = "PL-ID-1", MediaId = "MED-PC", MediaTitle = "Play Count Track", StartedAtUtc = t0, CompletionStatus = PlaybackRecordStatus.Started
+        }, false);
+        Assert.Equal(0, (await _repo.GetMediaByIdAsync("MED-PC"))!.PlayCount);
+
+        // 2. Transition Started -> Completed increments play_count to 1
+        await _repo.RecordPlaybackLogAsync(new PlaybackLogDto
+        {
+            Id = "PL-ID-1", MediaId = "MED-PC", MediaTitle = "Play Count Track", StartedAtUtc = t0, EndedAtUtc = t0.AddSeconds(10), CompletionStatus = PlaybackRecordStatus.Completed
+        }, false);
+        Assert.Equal(1, (await _repo.GetMediaByIdAsync("MED-PC"))!.PlayCount);
+
+        // 3. Replaying/updating same log ID must NOT double-increment
+        await _repo.RecordPlaybackLogAsync(new PlaybackLogDto
+        {
+            Id = "PL-ID-1", MediaId = "MED-PC", MediaTitle = "Play Count Track", StartedAtUtc = t0, EndedAtUtc = t0.AddSeconds(10), CompletionStatus = PlaybackRecordStatus.Completed, SyncedToRtms = true
+        }, false);
+        await _repo.RecordPlaybackLogAsync(new PlaybackLogDto
+        {
+            Id = "PL-ID-1", MediaId = "MED-PC", MediaTitle = "Play Count Track", StartedAtUtc = t0, EndedAtUtc = t0.AddSeconds(10), CompletionStatus = PlaybackRecordStatus.PartiallyPlayed
+        }, false);
+        Assert.Equal(1, (await _repo.GetMediaByIdAsync("MED-PC"))!.PlayCount);
+
+        // 4. Distinct second playback event increments to 2
+        await _repo.RecordPlaybackLogAsync(new PlaybackLogDto
+        {
+            Id = "PL-ID-2", MediaId = "MED-PC", MediaTitle = "Play Count Track", StartedAtUtc = DateTime.UtcNow, CompletionStatus = PlaybackRecordStatus.Completed
+        }, false);
+        Assert.Equal(2, (await _repo.GetMediaByIdAsync("MED-PC"))!.PlayCount);
+
+        // 5. Historical date-range query across > 550 newer rows
+        var historicalLocalDay = DateTime.Now.Date.AddDays(-45);
+        var histUtc = DateTime.SpecifyKind(historicalLocalDay.AddHours(10), DateTimeKind.Local).ToUniversalTime();
+        await _repo.RecordPlaybackLogAsync(new PlaybackLogDto
+        {
+            Id = "PL-HIST-OLD", MediaId = "MED-PC", MediaTitle = "Historical Broadcast", StartedAtUtc = histUtc, CompletionStatus = PlaybackRecordStatus.Completed
+        }, false);
+
+        for (int i = 0; i < 550; i++)
+        {
+            await _repo.RecordPlaybackLogAsync(new PlaybackLogDto
+            {
+                Id = $"PL-NEW-{i}", MediaId = "MED-PC", MediaTitle = "Recent Log", StartedAtUtc = DateTime.UtcNow.AddSeconds(i), CompletionStatus = PlaybackRecordStatus.Completed
+            }, false);
+        }
+
+        var oldDayLogs = await _repo.GetPlaybackLogsByDateAsync(historicalLocalDay.ToString("yyyy-MM-dd"), limit: 100);
+        Assert.Contains(oldDayLogs, l => l.Id == "PL-HIST-OLD");
+    }
+
+    [Fact]
+    public async Task P13_LegacyV0Schema_CreatesPreMigrationBackup_AppliesV1ToV3_AndPurgesAllOperationalTables()
+    {
+        string legacyDb = Path.Combine(_tempDir, "legacy_v0_studio.db");
+        string dummyWav = Path.Combine(_tempDir, "legacy_song.wav");
+        await File.WriteAllBytesAsync(dummyWav, new byte[] { 1, 2, 3, 4 });
+
+        // Construct a minimal legacy v0 SQLite schema lacking v2 queue columns, v3 indexes, and schema_migrations
+        var cs = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = legacyDb, Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadWriteCreate }.ToString();
+        await using (var raw = new Microsoft.Data.Sqlite.SqliteConnection(cs))
+        {
+            await raw.OpenAsync();
+            await using var cmd = raw.CreateCommand();
+            cmd.CommandText = @"
+                CREATE TABLE media_categories (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, code TEXT NOT NULL UNIQUE, color_hex TEXT NOT NULL DEFAULT '#1E88E5', default_fade_in_ms INTEGER NOT NULL DEFAULT 0, default_fade_out_ms INTEGER NOT NULL DEFAULT 1500, is_system INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);
+                CREATE TABLE media_files (id TEXT PRIMARY KEY, media_number TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL DEFAULT '', album TEXT NOT NULL DEFAULT '', category_id INTEGER NOT NULL, file_path TEXT NOT NULL, original_filename TEXT NOT NULL DEFAULT '', file_size_bytes INTEGER NOT NULL DEFAULT 0, format TEXT NOT NULL DEFAULT 'WAV', duration_ms INTEGER NOT NULL DEFAULT 0, cue_in_ms INTEGER NOT NULL DEFAULT 0, cue_out_ms INTEGER NOT NULL DEFAULT 0, intro_ms INTEGER NOT NULL DEFAULT 0, outro_ms INTEGER NOT NULL DEFAULT 0, track_gain_db REAL NOT NULL DEFAULT 0.0, checksum_sha256 TEXT NOT NULL DEFAULT '', is_missing INTEGER NOT NULL DEFAULT 0, rtms_media_id INTEGER NULL, client_name TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                CREATE TABLE cart_wall_items (id TEXT PRIMARY KEY, bank_number INTEGER NOT NULL DEFAULT 1, slot_index INTEGER NOT NULL, label TEXT NOT NULL, color_hex TEXT NOT NULL DEFAULT '#1E88E5', shortcut_key TEXT NOT NULL DEFAULT '', media_id TEXT NULL, playback_behavior INTEGER NOT NULL DEFAULT 0, volume_db REAL NOT NULL DEFAULT 0.0, updated_at TEXT NOT NULL);
+                CREATE TABLE playback_queue (id TEXT PRIMARY KEY, position INTEGER NOT NULL, media_id TEXT NOT NULL, schedule_event_id TEXT NULL, schedule_id TEXT NULL, rtms_schedule_id INTEGER NULL, client_name TEXT NOT NULL DEFAULT '', contract_number TEXT NOT NULL DEFAULT '', scheduled_time TEXT NOT NULL DEFAULT '', source INTEGER NOT NULL DEFAULT 0, queue_status INTEGER NOT NULL DEFAULT 1, custom_start_ms INTEGER NOT NULL DEFAULT 0, custom_end_ms INTEGER NOT NULL DEFAULT 0, crossfade_ms INTEGER NOT NULL DEFAULT 1500, added_by TEXT NOT NULL DEFAULT 'SYSTEM', created_at TEXT NOT NULL);
+                INSERT INTO media_categories (id, name, code, created_at) VALUES (1, 'Music', 'MUS', '2026-01-01T00:00:00Z');
+                INSERT INTO media_files (id, media_number, title, artist, category_id, file_path, duration_ms, created_at, updated_at) VALUES ('LEG-1', 'MUS-001', 'Legacy Preservation Song', 'Classic Artist', 1, $wav, 120000, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                INSERT INTO playback_queue (id, position, media_id, created_at) VALUES ('LEG-Q1', 1, 'LEG-1', '2026-01-01T00:00:00Z');
+            ";
+            cmd.Parameters.AddWithValue("$wav", dummyWav);
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        using var migratedRepo = new PlayoutRepository(legacyDb);
+        await migratedRepo.InitializeDatabaseAsync();
+
+        // 1. Pre-migration hot backup must exist on disk
+        Assert.False(string.IsNullOrWhiteSpace(migratedRepo.LastPreMigrationBackupPath));
+        Assert.True(File.Exists(migratedRepo.LastPreMigrationBackupPath));
+
+        // 2. Migrations v1..v3 recorded and PRAGMA user_version == 3
+        var migrations = await migratedRepo.GetAppliedSchemaMigrationsAsync();
+        Assert.Equal(new[] { 1, 2, 3 }, migrations.Select(m => m.Version).ToArray());
+        Assert.Equal(3, await migratedRepo.GetSchemaUserVersionAsync());
+
+        // 3. Legacy data & queue row preserved cleanly
+        var legacyMedia = await migratedRepo.GetMediaByIdAsync("LEG-1");
+        Assert.NotNull(legacyMedia);
+        Assert.Equal("Legacy Preservation Song", legacyMedia!.Title);
+        var legacyQueue = await migratedRepo.GetQueueAsync();
+        Assert.Single(legacyQueue);
+        Assert.Equal("LEG-1", legacyQueue[0].MediaId);
+
+        // 4. Operational purge clears queue, media, clocks, VT, deleted history while keeping users & migrations
+        await migratedRepo.PurgeAllOperationalAndDemoRecordsAsync();
+        Assert.Empty(await migratedRepo.GetMediaLibraryAsync());
+        Assert.Empty(await migratedRepo.GetQueueAsync());
+        Assert.Equal(3, (await migratedRepo.GetAppliedSchemaMigrationsAsync()).Count);
+        var (adminOk, _, _, _) = await migratedRepo.AuthenticateUserAsync("admin", "KrystalAdmin!2026");
+        Assert.True(adminOk);
+    }
+
     public void Dispose()
     {
         _repo.Dispose();

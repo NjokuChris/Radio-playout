@@ -1152,11 +1152,11 @@
   "project": {
     "version": "1.0.0",
     "restore": {
-      "projectUniqueName": "C:\\projects\\radio_playout\\src\\KrystalPlayout.API\\KrystalPlayout.API.csproj",
+      "projectUniqueName": "c:\\projects\\radio_playout\\src\\KrystalPlayout.API\\KrystalPlayout.API.csproj",
       "projectName": "KrystalPlayout.API",
-      "projectPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.API\\KrystalPlayout.API.csproj",
+      "projectPath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.API\\KrystalPlayout.API.csproj",
       "packagesPath": "C:\\Users\\CHRIS\\.nuget\\packages\\",
-      "outputPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.API\\obj\\",
+      "outputPath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.API\\obj\\",
       "projectStyle": "PackageReference",
       "configFilePaths": [
         "C:\\Users\\CHRIS\\AppData\\Roaming\\NuGet\\NuGet.Config"
@@ -1171,20 +1171,20 @@
         "net8.0": {
           "targetAlias": "net8.0",
           "projectReferences": {
-            "C:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj": {
-              "projectPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj"
+            "c:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj": {
+              "projectPath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj"
             },
-            "C:\\projects\\radio_playout\\src\\KrystalPlayout.Data\\KrystalPlayout.Data.csproj": {
-              "projectPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Data\\KrystalPlayout.Data.csproj"
+            "c:\\projects\\radio_playout\\src\\KrystalPlayout.Data\\KrystalPlayout.Data.csproj": {
+              "projectPath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Data\\KrystalPlayout.Data.csproj"
             },
-            "C:\\projects\\radio_playout\\src\\KrystalPlayout.RTMS\\KrystalPlayout.RTMS.csproj": {
-              "projectPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.RTMS\\KrystalPlayout.RTMS.csproj"
+            "c:\\projects\\radio_playout\\src\\KrystalPlayout.RTMS\\KrystalPlayout.RTMS.csproj": {
+              "projectPath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.RTMS\\KrystalPlayout.RTMS.csproj"
             },
-            "C:\\projects\\radio_playout\\src\\KrystalPlayout.Scheduler\\KrystalPlayout.Scheduler.csproj": {
-              "projectPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Scheduler\\KrystalPlayout.Scheduler.csproj"
+            "c:\\projects\\radio_playout\\src\\KrystalPlayout.Scheduler\\KrystalPlayout.Scheduler.csproj": {
+              "projectPath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Scheduler\\KrystalPlayout.Scheduler.csproj"
             },
-            "C:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj": {
-              "projectPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj"
+            "c:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj": {
+              "projectPath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj"
             }
           }
         }

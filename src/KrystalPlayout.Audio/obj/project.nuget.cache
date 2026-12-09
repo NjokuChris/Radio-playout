@@ -1,8 +1,8 @@
 {
   "version": 2,
-  "dgSpecHash": "TeoLD40JjWo=",
+  "dgSpecHash": "LavBOB5xX2s=",
   "success": true,
-  "projectFilePath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Audio\\KrystalPlayout.Audio.csproj",
+  "projectFilePath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Audio\\KrystalPlayout.Audio.csproj",
   "expectedPackageFiles": [
     "C:\\Users\\CHRIS\\.nuget\\packages\\microsoft.extensions.dependencyinjection.abstractions\\8.0.2\\microsoft.extensions.dependencyinjection.abstractions.8.0.2.nupkg.sha512",
     "C:\\Users\\CHRIS\\.nuget\\packages\\microsoft.extensions.logging.abstractions\\8.0.2\\microsoft.extensions.logging.abstractions.8.0.2.nupkg.sha512",

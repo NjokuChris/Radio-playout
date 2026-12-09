@@ -233,14 +233,30 @@ public sealed class AudioProductionService : IAudioProductionService
 
     public RecorderStatusDto StopCapture()
     {
+        WaveInEvent? waveInToStop;
+        WaveFileWriter? writerToDispose;
+        FileStream? streamToDispose;
+        RecorderStatusDto status;
+
         lock (_lock)
         {
-            StopInternal();
-            return GetStatus();
+            (waveInToStop, writerToDispose, streamToDispose) = DetachCaptureResourcesUnderLock();
+            status = GetStatus();
         }
+
+        // Stop/dispose WaveInEvent OUTSIDE _lock to prevent NAudio DataAvailable/RecordingStopped callback deadlock
+        DisposeDetachedCaptureResources(waveInToStop, writerToDispose, streamToDispose);
+        return status;
     }
 
     private void StopInternal()
+    {
+        var (waveIn, writer, stream) = DetachCaptureResourcesUnderLock();
+        // When invoked from an internal error path already holding _lock, dispose asynchronously off-lock
+        _ = Task.Run(() => DisposeDetachedCaptureResources(waveIn, writer, stream));
+    }
+
+    private (WaveInEvent? WaveIn, WaveFileWriter? Writer, FileStream? Stream) DetachCaptureResourcesUnderLock()
     {
         _isArmed = false;
         _isRecording = false;
@@ -248,23 +264,36 @@ public sealed class AudioProductionService : IAudioProductionService
         _rightPeakDb = -96.0;
         _isClipping = false;
 
-        if (_waveIn != null)
+        var waveIn = _waveIn;
+        _waveIn = null;
+        var writer = _writer;
+        _writer = null;
+        var stream = _sharedFileStream;
+        _sharedFileStream = null;
+
+        if (waveIn != null)
         {
-            try { _waveIn.DataAvailable -= OnWaveInDataAvailable; } catch { }
-            try { _waveIn.RecordingStopped -= OnWaveInStopped; } catch { }
-            try { _waveIn.StopRecording(); } catch { }
-            try { _waveIn.Dispose(); } catch { }
-            _waveIn = null;
+            try { waveIn.DataAvailable -= OnWaveInDataAvailable; } catch { }
+            try { waveIn.RecordingStopped -= OnWaveInStopped; } catch { }
         }
-        if (_writer != null)
+
+        return (waveIn, writer, stream);
+    }
+
+    private static void DisposeDetachedCaptureResources(WaveInEvent? waveIn, WaveFileWriter? writer, FileStream? stream)
+    {
+        if (waveIn != null)
         {
-            try { _writer.Flush(); _writer.Dispose(); } catch { }
-            _writer = null;
+            try { waveIn.StopRecording(); } catch { }
+            try { waveIn.Dispose(); } catch { }
         }
-        if (_sharedFileStream != null)
+        if (writer != null)
         {
-            try { _sharedFileStream.Dispose(); } catch { }
-            _sharedFileStream = null;
+            try { writer.Flush(); writer.Dispose(); } catch { }
+        }
+        if (stream != null)
+        {
+            try { stream.Dispose(); } catch { }
         }
     }
 

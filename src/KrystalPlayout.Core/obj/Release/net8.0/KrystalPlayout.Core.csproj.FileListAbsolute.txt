@@ -29,3 +29,6 @@ C:\projects\radio_playout\artifacts\StudioApp13\KrystalPlayout.Core.pdb
 C:\projects\radio_playout\artifacts\StudioApp14\KrystalPlayout.Core.deps.json
 C:\projects\radio_playout\artifacts\StudioApp14\KrystalPlayout.Core.dll
 C:\projects\radio_playout\artifacts\StudioApp14\KrystalPlayout.Core.pdb
+C:\projects\radio_playout\artifacts\StudioApp15\KrystalPlayout.Core.deps.json
+C:\projects\radio_playout\artifacts\StudioApp15\KrystalPlayout.Core.dll
+C:\projects\radio_playout\artifacts\StudioApp15\KrystalPlayout.Core.pdb

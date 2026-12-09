@@ -33,6 +33,10 @@ public sealed class BroadcastScheduleEvaluator
         string dayOfWeek3 = stationLocalNow.ToString("ddd", CultureInfo.InvariantCulture); // Mon, Tue, etc.
 
         var schedules = await _repository.GetSchedulesAsync(ct);
+        var exceptionsBySchedule = (await _repository.GetScheduleExceptionsForDateAsync(targetDate, ct))
+            .GroupBy(e => e.ScheduleId, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
+
         foreach (var sch in schedules)
         {
             if (!string.Equals(sch.Status, "active", StringComparison.OrdinalIgnoreCase))
@@ -44,9 +48,60 @@ public sealed class BroadcastScheduleEvaluator
             if (sch.DaysOfWeek.Count > 0 && !sch.DaysOfWeek.Any(d => d.StartsWith(dayOfWeek3, StringComparison.OrdinalIgnoreCase)))
                 continue;
 
-            foreach (var hp in sch.HourPoints)
+            // Compute effective hour points for targetDate by layering per-date RTMS exceptions without mutating master schedule
+            List<string> effectiveHours = new(sch.HourPoints);
+            if (exceptionsBySchedule.TryGetValue(sch.Id, out var dayExceptions) && dayExceptions.Count > 0)
             {
-                string normTime = NormalizeTimeHhMm(hp);
+                foreach (var ex in dayExceptions)
+                {
+                    if (ex.HourPointsOverride != null)
+                    {
+                        effectiveHours = new List<string>(ex.HourPointsOverride);
+                    }
+                    else
+                    {
+                        string exType = (ex.ExceptionType ?? string.Empty).Trim().ToLowerInvariant();
+                        if (exType is "cancel" or "cancelled" or "deleted")
+                        {
+                            if (!string.IsNullOrWhiteSpace(ex.OriginalTime))
+                            {
+                                string normOrig = NormalizeTimeHhMm(ex.OriginalTime);
+                                effectiveHours.RemoveAll(h => string.Equals(NormalizeTimeHhMm(h), normOrig, StringComparison.Ordinal));
+                            }
+                            else
+                            {
+                                effectiveHours.Clear();
+                            }
+                        }
+                        else if (exType is "shift" or "moved" or "override" && !string.IsNullOrWhiteSpace(ex.NewTime))
+                        {
+                            if (!string.IsNullOrWhiteSpace(ex.OriginalTime))
+                            {
+                                string normOrig = NormalizeTimeHhMm(ex.OriginalTime);
+                                effectiveHours.RemoveAll(h => string.Equals(NormalizeTimeHhMm(h), normOrig, StringComparison.Ordinal));
+                            }
+                            string normNew = NormalizeTimeHhMm(ex.NewTime);
+                            if (TimeSpan.TryParseExact(normNew, @"hh\:mm", CultureInfo.InvariantCulture, out _) &&
+                                !effectiveHours.Any(h => string.Equals(NormalizeTimeHhMm(h), normNew, StringComparison.Ordinal)))
+                            {
+                                effectiveHours.Add(normNew);
+                            }
+                        }
+                    }
+                }
+            }
+
+            var validTimes = new HashSet<string>(
+                effectiveHours.Select(NormalizeTimeHhMm).Where(t => TimeSpan.TryParseExact(t, @"hh\:mm", CultureInfo.InvariantCulture, out _)),
+                StringComparer.Ordinal);
+
+            if (exceptionsBySchedule.ContainsKey(sch.Id))
+            {
+                await _repository.CancelObsoleteScheduledEventsForDateAsync(sch.Id, targetDate, validTimes, ct);
+            }
+
+            foreach (var normTime in validTimes)
+            {
                 if (!TimeSpan.TryParseExact(normTime, @"hh\:mm", CultureInfo.InvariantCulture, out var tod))
                     continue;
 
@@ -98,6 +153,9 @@ public sealed class BroadcastScheduleEvaluator
                 continue;
 
             if (!schedulesById.TryGetValue(ev.ScheduleId, out var schedule))
+                continue;
+
+            if (!string.Equals(schedule.Status, "active", StringComparison.OrdinalIgnoreCase))
                 continue;
 
             if (!TimeSpan.TryParseExact(NormalizeTimeHhMm(ev.ScheduledTime), @"hh\:mm", CultureInfo.InvariantCulture, out var tod))

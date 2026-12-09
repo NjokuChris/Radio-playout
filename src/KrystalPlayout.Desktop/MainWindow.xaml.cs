@@ -93,6 +93,14 @@ public partial class MainWindow : Window
         _client.PlaybackLogged += OnPlaybackLogged;
         _client.DomainStateChanged += OnDomainStateChanged;
         _client.ConnectionStateChanged += OnConnectionStateChanged;
+        _client.ApiErrorOccurred += msg => Dispatcher.BeginInvoke(() =>
+        {
+            if (FooterStatusText != null)
+            {
+                FooterStatusText.Text = $"⚠ {msg}";
+                FooterStatusText.Foreground = new SolidColorBrush(Color.FromRgb(248, 113, 113));
+            }
+        });
 
         _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         _clockTimer.Tick += (_, _) =>
@@ -3771,17 +3779,35 @@ public partial class MainWindow : Window
 
     private async void SyncRtmsNow_Click(object sender, RoutedEventArgs e)
     {
-        await _client.TriggerRtmsSyncAsync();
+        var syncRes = await _client.TriggerRtmsSyncWithResultAsync();
+        if (!syncRes.Ok || syncRes.Data == null)
+        {
+            FooterStatusText.Text = $"⚠ RTMS sync failed: {syncRes.Message}";
+            FooterStatusText.Foreground = new SolidColorBrush(Color.FromRgb(248, 113, 113));
+            return;
+        }
         SchedulesDataGrid.ItemsSource = await _client.GetSchedulesAsync();
-        ScheduleEventsDataGrid.ItemsSource = await _client.GetScheduleEventsAsync();
+        var events = await _client.GetScheduleEventsAsync();
+        ScheduleEventsDataGrid.ItemsSource = events;
+        RtmsTodayAdEventsGrid.ItemsSource = events;
         PlaybackLogsDataGrid.ItemsSource = await _client.GetPlaybackLogsAsync(200);
+        FooterStatusText.Text = syncRes.Data.Success
+            ? $"✔ {syncRes.Data.StatusMessage}"
+            : $"⚠ {syncRes.Data.StatusMessage}";
+        FooterStatusText.Foreground = syncRes.Data.Success
+            ? new SolidColorBrush(Color.FromRgb(74, 222, 128))
+            : new SolidColorBrush(Color.FromRgb(251, 191, 36));
     }
 
     private async void CreateQuickSchedule_Click(object sender, RoutedEventArgs e)
     {
         var mediaList = await _client.GetMediaAsync();
         var commercial = mediaList.FirstOrDefault(m => m.CategoryName == "Advertisements") ?? mediaList.FirstOrDefault();
-        if (commercial == null) return;
+        if (commercial == null)
+        {
+            FooterStatusText.Text = "⚠ No media assets available to schedule.";
+            return;
+        }
 
         string nextMinute = DateTime.Now.AddMinutes(1).ToString("HH:mm");
         var schedule = new ScheduleDto
@@ -3800,9 +3826,15 @@ public partial class MainWindow : Window
             InterruptPolicy = ScheduleInterruptPolicy.SoftCrossfadeAtScheduledTime
         };
 
-        await _client.SaveScheduleAsync(schedule);
+        var saveRes = await _client.SaveScheduleWithResultAsync(schedule);
+        if (!saveRes.Ok)
+        {
+            FooterStatusText.Text = $"⚠ {saveRes.Message}";
+            return;
+        }
         SchedulesDataGrid.ItemsSource = await _client.GetSchedulesAsync();
         ScheduleEventsDataGrid.ItemsSource = await _client.GetScheduleEventsAsync();
+        FooterStatusText.Text = $"✔ {saveRes.Message}";
     }
 
     private async Task RefreshActivityLogsAsync()
@@ -3892,8 +3924,9 @@ public partial class MainWindow : Window
     {
         if (AudioDevicesDataGrid.SelectedItem is AudioDeviceDto dev)
         {
-            await _client.SwitchAudioDeviceAsync(dev);
+            var res = await _client.SwitchAudioDeviceWithResultAsync(dev);
             AudioDevicesDataGrid.ItemsSource = await _client.GetAudioDevicesAsync();
+            FooterStatusText.Text = res.Ok ? $"✔ {res.Message}" : $"⚠ Audio switch failed: {res.Message}";
         }
     }
 
@@ -3901,7 +3934,9 @@ public partial class MainWindow : Window
     {
         if (AudioDevicesDataGrid.SelectedItem is AudioDeviceDto dev)
         {
-            await _client.SwitchMonitorDeviceAsync(dev);
+            var res = await _client.SwitchMonitorDeviceWithResultAsync(dev);
+            AudioDevicesDataGrid.ItemsSource = await _client.GetAudioDevicesAsync();
+            FooterStatusText.Text = res.Ok ? $"✔ {res.Message}" : $"⚠ Monitor switch failed: {res.Message}";
         }
     }
 
@@ -4171,7 +4206,14 @@ public partial class MainWindow : Window
             ["RtmsAutoSyncEnabled"] = (SettingRtmsAutoSyncCheck.IsChecked == true).ToString().ToLowerInvariant()
         };
 
-        await _client.SaveSystemSettingsAsync(dict);
+        var saveRes = await _client.SaveSystemSettingsWithResultAsync(dict);
+        if (!saveRes.Ok)
+        {
+            SettingsSavedFeedbackText.Text = $"⚠ Save failed: {saveRes.Message}";
+            SettingsSavedFeedbackText.Foreground = new SolidColorBrush(Color.FromRgb(248, 113, 113));
+            FooterStatusText.Text = SettingsSavedFeedbackText.Text;
+            return;
+        }
         StationIdentityText.Text = dict["StationName"].ToUpperInvariant();
 
         // Apply desktop process priority immediately
@@ -4188,6 +4230,7 @@ public partial class MainWindow : Window
         catch { }
 
         SettingsSavedFeedbackText.Text = $"✔ Settings saved & applied at {DateTime.Now:HH:mm:ss}";
+        SettingsSavedFeedbackText.Foreground = new SolidColorBrush(Color.FromRgb(74, 222, 128));
     }
 
     private async void ClearAllDemoRecords_Click(object sender, RoutedEventArgs e)
@@ -4200,7 +4243,13 @@ public partial class MainWindow : Window
 
         if (confirm == MessageBoxResult.Yes)
         {
-            await _client.ClearAllDemoRecordsAsync();
+            var clearRes = await _client.ClearAllDemoRecordsWithResultAsync();
+            if (!clearRes.Ok)
+            {
+                SettingsSavedFeedbackText.Text = $"⚠ Clear failed: {clearRes.Message}";
+                FooterStatusText.Text = SettingsSavedFeedbackText.Text;
+                return;
+            }
             await RefreshAllTabsAsync();
             SettingsSavedFeedbackText.Text = $"✔ All demo records cleared at {DateTime.Now:HH:mm:ss}";
         }
@@ -4429,7 +4478,8 @@ public partial class MainWindow : Window
 
     private async Task RunFormatClockGenerationAsync(bool replaceQueue)
     {
-        if (FormatClockCombo.SelectedItem is not FormatClockDto clock)
+        var clock = FormatClockCombo.SelectedItem as FormatClockDto;
+        if (clock == null)
         {
             await LoadTier2DataAsync();
             clock = FormatClockCombo.SelectedItem as FormatClockDto;
@@ -4449,7 +4499,7 @@ public partial class MainWindow : Window
         await AdvancedPlaylistWidget.RefreshAsync();
     }
 
-    private async void SaveNowPlayingConfig_Click(object sender, RoutedEventArgs e)
+    private async Task<bool> SaveNowPlayingConfigInternalAsync()
     {
         var cfg = new NowPlayingExportConfigDto
         {
@@ -4461,14 +4511,20 @@ public partial class MainWindow : Window
             WebhookEnabled = SettingNpWebhookCheck.IsChecked == true,
             WebhookUrl = SettingNpWebhookUrlBox.Text.Trim()
         };
-        var saved = await _client.SaveNowPlayingConfigAsync(cfg);
-        NowPlayingStatusText.Text = saved != null ? "✔ Saved Now-Playing Export settings." : "⚠ Save failed.";
+        var res = await _client.SaveNowPlayingConfigWithResultAsync(cfg);
+        NowPlayingStatusText.Text = res.Ok ? "✔ Saved Now-Playing Export settings." : $"⚠ Save failed: {res.Message}";
         FooterStatusText.Text = NowPlayingStatusText.Text;
+        return res.Ok;
+    }
+
+    private async void SaveNowPlayingConfig_Click(object sender, RoutedEventArgs e)
+    {
+        await SaveNowPlayingConfigInternalAsync();
     }
 
     private async void TestNowPlayingExport_Click(object sender, RoutedEventArgs e)
     {
-        SaveNowPlayingConfig_Click(sender, e);
+        if (!await SaveNowPlayingConfigInternalAsync()) return;
         var (ok, msg) = await _client.TestNowPlayingExportAsync();
         NowPlayingStatusText.Text = ok ? $"✔ {msg}" : $"⚠ {msg}";
         FooterStatusText.Text = NowPlayingStatusText.Text;
@@ -4478,16 +4534,16 @@ public partial class MainWindow : Window
     private async void RunDatabaseBackupNow_Click(object sender, RoutedEventArgs e)
     {
         MaintenanceStatusSummaryText.Text = "Running SQLite WAL online backup...";
-        var status = await _client.RunDatabaseBackupNowAsync();
-        MaintenanceStatusSummaryText.Text = status != null ? $"✔ {status.Summary}" : "⚠ Backup failed.";
+        var res = await _client.RunDatabaseBackupNowWithResultAsync();
+        MaintenanceStatusSummaryText.Text = res.Ok && res.Data != null ? $"✔ {res.Data.Summary}" : $"⚠ Backup failed: {res.Message}";
         FooterStatusText.Text = MaintenanceStatusSummaryText.Text;
     }
 
     private async void RunMediaIntegrityScan_Click(object sender, RoutedEventArgs e)
     {
         MaintenanceStatusSummaryText.Text = "Scanning media library files on disk...";
-        var status = await _client.RunMediaIntegrityScanAsync();
-        MaintenanceStatusSummaryText.Text = status != null ? $"✔ {status.Summary}" : "⚠ Integrity scan failed.";
+        var res = await _client.RunMediaIntegrityScanWithResultAsync();
+        MaintenanceStatusSummaryText.Text = res.Ok && res.Data != null ? $"✔ {res.Data.Summary}" : $"⚠ Integrity scan failed: {res.Message}";
         FooterStatusText.Text = MaintenanceStatusSummaryText.Text;
         await AdvancedLibraryWidget.RefreshAsync();
     }
@@ -4498,8 +4554,8 @@ public partial class MainWindow : Window
         string[] parts = rawTag.Split(':', 2);
         string cmd = parts[0];
         string? target = parts.Length > 1 ? parts[1] : null;
-        var res = await _client.TriggerGpioCommandAsync(cmd, target);
-        GpioTestStatusText.Text = res != null ? (res.Ok ? $"✔ {res.Message}" : $"⚠ {res.Message}") : "⚠ GPIO trigger failed.";
+        var res = await _client.TriggerGpioCommandWithResultAsync(cmd, target);
+        GpioTestStatusText.Text = res.Data != null ? (res.Ok && res.Data.Ok ? $"✔ {res.Data.Message}" : $"⚠ {res.Data.Message}") : $"⚠ GPIO failed: {res.Message}";
         FooterStatusText.Text = GpioTestStatusText.Text;
     }
 
@@ -4674,17 +4730,31 @@ public partial class MainWindow : Window
     {
         if (SchedulesDataGrid.SelectedItem is not ScheduleDto sch) return;
         if (MessageBox.Show($"Delete ad campaign '{sch.Name}'?", "Confirm Delete", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
-        await _client.DeleteScheduleAsync(sch.Id);
+        var res = await _client.DeleteScheduleWithResultAsync(sch.Id);
+        if (!res.Ok)
+        {
+            RtmsDedicatedStatusText.Text = $"⚠ Delete failed: {res.Message}";
+            FooterStatusText.Text = RtmsDedicatedStatusText.Text;
+            return;
+        }
         await RefreshRtmsAdsViewAsync();
-        FooterStatusText.Text = $"Deleted ad campaign '{sch.Name}'.";
+        RtmsDedicatedStatusText.Text = $"✔ Deleted ad campaign '{sch.Name}'.";
+        FooterStatusText.Text = RtmsDedicatedStatusText.Text;
     }
 
     private async void MaterializeTodayAds_Click(object sender, RoutedEventArgs e)
     {
-        var events = await _client.MaterializeTodayScheduleEventsAsync();
-        RtmsTodayAdEventsGrid.ItemsSource = events;
-        ScheduleEventsDataGrid.ItemsSource = events;
-        RtmsDedicatedStatusText.Text = $"✔ Materialized {events.Count} scheduled ad slot(s) for today.";
+        var res = await _client.MaterializeTodayScheduleEventsWithResultAsync();
+        if (!res.Ok || res.Data == null)
+        {
+            RtmsDedicatedStatusText.Text = $"⚠ Failed to materialize ad slots: {res.Message}";
+            FooterStatusText.Text = RtmsDedicatedStatusText.Text;
+            return;
+        }
+        RtmsTodayAdEventsGrid.ItemsSource = res.Data;
+        ScheduleEventsDataGrid.ItemsSource = res.Data;
+        RtmsDedicatedStatusText.Text = $"✔ Materialized {res.Data.Count} scheduled ad slot(s) for today.";
+        FooterStatusText.Text = RtmsDedicatedStatusText.Text;
     }
 
     private async void FireSelectedAdEventNext_Click(object sender, RoutedEventArgs e)
@@ -4731,14 +4801,14 @@ public partial class MainWindow : Window
         else
         {
             var choice = MessageBox.Show(
-                "Do you want to STOP audio playback and shut down the Krystal Playout Background Service as well?\n\n" +
-                "• Click YES to stop all audio playback and exit completely.\n" +
-                "• Click NO to keep 24/7 On-Air Broadcast Playback running in the background while the Studio window is closed.\n" +
+                "Close Krystal Playout Studio UI?\n\n" +
+                "• Click NO (Recommended) to close ONLY this window while 24/7 On-Air Broadcast Playback continues uninterrupted in the background service.\n" +
+                "• Click YES to STOP all on-air audio and shut down the Background Service.\n" +
                 "• Click CANCEL to stay in Krystal Playout Studio.",
                 "Exit Krystal Playout Studio",
                 MessageBoxButton.YesNoCancel,
-                MessageBoxImage.Question,
-                MessageBoxResult.Yes);
+                MessageBoxImage.Warning,
+                MessageBoxResult.No);
 
             if (choice == MessageBoxResult.Cancel)
             {

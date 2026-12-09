@@ -47,20 +47,50 @@ public static class Program
         builder.Services.AddSingleton<NowPlayingExporter>();
         builder.Services.AddSingleton<PlayoutOrchestrator>();
         builder.Services.AddSingleton<BroadcastMaintenanceService>();
+        builder.Services.AddSingleton<SessionTokenService>();
         builder.Services.AddHttpClient<RtmsIntegrationAdapter>(client =>
         {
-            client.Timeout = TimeSpan.FromSeconds(3);
+            client.Timeout = TimeSpan.FromSeconds(60);
         });
         builder.Services.AddSignalR();
         builder.Services.AddHostedService<KrystalPlayoutBackgroundWorker>();
 
         var app = builder.Build();
 
-        // Tier 3: Enterprise API Key Security Middleware (protects remote/LAN clients when ApiAccessKey is configured)
+        // P1.1: Global exception handler ensures structured JSON 500 responses instead of unformatted stack traces
+        app.UseExceptionHandler(errorApp =>
+        {
+            errorApp.Run(async context =>
+            {
+                var feature = context.Features.Get<Microsoft.AspNetCore.Diagnostics.IExceptionHandlerPathFeature>();
+                var ex = feature?.Error;
+                try
+                {
+                    var repo = context.RequestServices.GetService<PlayoutRepository>();
+                    if (repo != null && ex != null)
+                        await repo.RecordErrorLogAsync("ERROR", "HttpApi", ex.Message, ex.ToString());
+                }
+                catch { }
+
+                context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+                context.Response.ContentType = "application/json";
+                await context.Response.WriteAsJsonAsync(new
+                {
+                    Ok = false,
+                    Message = ex != null ? $"Internal server error: {ex.Message}" : "Internal server error."
+                });
+            });
+        });
+
+        // P0.6: Enterprise API Key Security Middleware — protects BOTH /api/v1/* AND SignalR /hubs/playout
         app.Use(async (context, next) =>
         {
-            if (context.Request.Path.StartsWithSegments("/api/v1") &&
-                !context.Request.Path.StartsWithSegments("/api/v1/health"))
+            bool isProtectedApi = context.Request.Path.StartsWithSegments("/api/v1") &&
+                                  !context.Request.Path.StartsWithSegments("/api/v1/health") &&
+                                  !context.Request.Path.StartsWithSegments("/api/v1/auth/login");
+            bool isProtectedHub = context.Request.Path.StartsWithSegments("/hubs/playout");
+
+            if (isProtectedApi || isProtectedHub)
             {
                 var repo = context.RequestServices.GetRequiredService<PlayoutRepository>();
                 string? configuredKey = await repo.GetSettingAsync("ApiAccessKey");
@@ -74,10 +104,25 @@ public static class Program
                     if (requireKey)
                     {
                         string? provided = context.Request.Headers["X-Krystal-Api-Key"].FirstOrDefault();
-                        if (!string.Equals(provided, configuredKey, StringComparison.Ordinal))
+                        if (string.IsNullOrEmpty(provided) && isProtectedHub)
+                        {
+                            provided = context.Request.Query["api_key"].FirstOrDefault()
+                                       ?? context.Request.Query["access_token"].FirstOrDefault();
+                        }
+
+                        bool keyMatches = false;
+                        if (!string.IsNullOrEmpty(provided))
+                        {
+                            byte[] a = System.Text.Encoding.UTF8.GetBytes(provided);
+                            byte[] b = System.Text.Encoding.UTF8.GetBytes(configuredKey);
+                            keyMatches = a.Length == b.Length &&
+                                         System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(a, b);
+                        }
+
+                        if (!keyMatches)
                         {
                             context.Response.StatusCode = 401;
-                            await context.Response.WriteAsJsonAsync(new { Ok = false, Message = "Unauthorized: valid X-Krystal-Api-Key header required." });
+                            await context.Response.WriteAsJsonAsync(new { Ok = false, Message = "Unauthorized: valid X-Krystal-Api-Key required." });
                             return;
                         }
                     }
