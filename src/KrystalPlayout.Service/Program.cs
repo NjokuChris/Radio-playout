@@ -40,6 +40,7 @@ public static class Program
 
         string? customDbPath = builder.Configuration["KrystalPlayout:DatabasePath"];
         builder.Services.AddSingleton(_ => new PlayoutRepository(customDbPath));
+        builder.Services.AddSingleton<StationClock>();
         builder.Services.AddSingleton<IAudioEngine, NaudioBroadcastEngine>();
         builder.Services.AddSingleton<IAudioProductionService, AudioProductionService>();
         builder.Services.AddSingleton<BroadcastScheduleEvaluator>();
@@ -257,7 +258,7 @@ public sealed class KrystalPlayoutBackgroundWorker : BackgroundService
         {
             try
             {
-                await _orchestrator.ExecuteSchedulerTickAsync(DateTime.Now, stoppingToken);
+                await _orchestrator.ExecuteSchedulerTickAsync(_orchestrator.StationClock.Now, stoppingToken);
 
                 rtmsTickCounter++;
                 if (rtmsTickCounter >= 30) // Every ~30 seconds sync with Krystal RTMS & check maintenance schedules

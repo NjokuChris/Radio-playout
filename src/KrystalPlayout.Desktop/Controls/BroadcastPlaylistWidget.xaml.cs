@@ -44,14 +44,13 @@ public sealed record OpenedPlaylistTab(string Id, string Title, string DateYyyyM
 
 public partial class BroadcastPlaylistWidget : UserControl
 {
-    private StudioServiceClient? _client;
-    private PlaybackTelemetryDto? _latestTelemetry;
-    private List<QueueItemDto> _liveQueue = new();
+    private StudioStateStore? _store;
+    private string? _lastTelemetryTrackEventId;
+    private PlaybackStatus? _lastTelemetryStatus;
     private List<PlaylistGridRow> _rows = new();
     private readonly List<OpenedPlaylistTab> _openedTabs = new();
     private string _activeTabId = "__LIVE__";
     private int _selectedHour = DateTime.Now.Hour;
-    private UserRole _currentRole = UserRole.Administrator;
     private Point _dragStartPoint;
     private PlaylistGridRow? _dragRow;
 
@@ -59,50 +58,110 @@ public partial class BroadcastPlaylistWidget : UserControl
     public event Func<string[], Task>? ExternalFilesDropped;
     public event Func<string, Task>? CueMediaRequested;
 
+    private StudioServiceClient? Client => _store?.Client;
+    private IReadOnlyList<QueueItemDto> LiveQueue => _store?.LiveQueue ?? Array.Empty<QueueItemDto>();
+    private PlaybackTelemetryDto? LatestTelemetry => _store?.Telemetry;
+    private UserRole CurrentRole => _store?.CurrentRole ?? UserRole.Administrator;
+
     public BroadcastPlaylistWidget()
     {
         InitializeComponent();
         _openedTabs.Add(new OpenedPlaylistTab("__LIVE__", "Today (On-Air)", DateTime.Now.ToString("yyyy-MM-dd"), "LIVE ACTIVE", false));
     }
 
-    public void AttachServiceClient(StudioServiceClient client, string stationName, UserRole role = UserRole.Administrator)
+    public void AttachStateStore(StudioStateStore store)
     {
-        _client = client;
-        _currentRole = role;
+        if (_store != null)
+        {
+            _store.TelemetryChanged -= OnStoreTelemetryChanged;
+            _store.QueueChanged -= OnStoreQueueChanged;
+            _store.MediaLibraryChanged -= OnStoreMediaLibraryChanged;
+            _store.LogsChanged -= OnStoreLogsChanged;
+            _store.PlaylistsChanged -= OnStorePlaylistsChanged;
+            _store.SelectedLibraryAssetChanged -= OnStoreSelectedLibraryAssetChanged;
+        }
+
+        _store = store;
+        _store.TelemetryChanged += OnStoreTelemetryChanged;
+        _store.QueueChanged += OnStoreQueueChanged;
+        _store.MediaLibraryChanged += OnStoreMediaLibraryChanged;
+        _store.LogsChanged += OnStoreLogsChanged;
+        _store.PlaylistsChanged += OnStorePlaylistsChanged;
+        _store.SelectedLibraryAssetChanged += OnStoreSelectedLibraryAssetChanged;
+
         RebuildOpenedTabs();
-        _ = RefreshAsync();
-    }
-
-    public void UpdateStationIdentity(string stationName)
-    {
-        // Station identity is shown in the main studio top bar.
-    }
-
-    public void OnLiveTelemetryUpdated(PlaybackTelemetryDto telemetry)
-    {
-        bool trackChanged = !string.Equals(_latestTelemetry?.ActivePlaybackEventId, telemetry.ActivePlaybackEventId, StringComparison.Ordinal) ||
-                            _latestTelemetry?.Status != telemetry.Status;
-        _latestTelemetry = telemetry;
-        if (trackChanged && _activeTabId == "__LIVE__")
+        ApplySelectedExternalAsset(_store.SelectedLibraryAsset);
+        if (_store.Telemetry != null)
         {
-            _ = RefreshAsync();
+            _lastTelemetryTrackEventId = _store.Telemetry.ActivePlaybackEventId;
+            _lastTelemetryStatus = _store.Telemetry.Status;
         }
+        _ = RebuildRowsForActiveTabAsync();
     }
 
-    public void OnLiveQueueUpdated(List<QueueItemDto> queue)
-    {
-        _liveQueue = queue;
-        if (_activeTabId == "__LIVE__")
+    private void OnStoreTelemetryChanged(PlaybackTelemetryDto telemetry) =>
+        Dispatcher.BeginInvoke(() =>
         {
-            _ = RebuildRowsForActiveTabAsync();
-        }
-    }
+            bool trackChanged = !string.Equals(_lastTelemetryTrackEventId, telemetry.ActivePlaybackEventId, StringComparison.Ordinal) ||
+                                _lastTelemetryStatus != telemetry.Status;
+            _lastTelemetryTrackEventId = telemetry.ActivePlaybackEventId;
+            _lastTelemetryStatus = telemetry.Status;
+            if (trackChanged && _activeTabId == "__LIVE__")
+                _ = RebuildRowsForActiveTabAsync();
+        });
 
-    private MediaItemDto? _externalSelectedAsset;
+    private void OnStoreQueueChanged(IReadOnlyList<QueueItemDto> queue) =>
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_activeTabId == "__LIVE__")
+                _ = RebuildRowsForActiveTabAsync();
+        });
 
-    public void SetExternalSelectedAsset(MediaItemDto? asset)
+    private void OnStoreMediaLibraryChanged(IReadOnlyList<MediaItemDto> media) =>
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_activeTabId == "__LIVE__")
+                _ = RebuildRowsForActiveTabAsync();
+        });
+
+    private void OnStoreLogsChanged(IReadOnlyList<PlaybackLogDto> playback, IReadOnlyList<ActivityLogDto> activity) =>
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_activeTabId == "__LIVE__")
+                _ = RebuildRowsForActiveTabAsync();
+        });
+
+    private void OnStorePlaylistsChanged(IReadOnlyList<PlaylistDto> playlists) =>
+        Dispatcher.BeginInvoke(() =>
+        {
+            bool updatedOpenSavedTab = false;
+            for (int i = 0; i < _openedTabs.Count; i++)
+            {
+                var tab = _openedTabs[i];
+                if (tab.SavedPlaylist != null)
+                {
+                    var latest = playlists.FirstOrDefault(p => p.Id == tab.SavedPlaylist.Id);
+                    if (latest != null && !ReferenceEquals(latest, tab.SavedPlaylist))
+                    {
+                        _openedTabs[i] = tab with { Title = latest.Name, SavedPlaylist = latest };
+                        updatedOpenSavedTab = true;
+                    }
+                }
+            }
+
+            if (updatedOpenSavedTab)
+            {
+                RebuildOpenedTabs();
+                if (ActiveTab.SavedPlaylist != null)
+                    _ = RebuildRowsForActiveTabAsync();
+            }
+        });
+
+    private void OnStoreSelectedLibraryAssetChanged(MediaItemDto? asset) =>
+        Dispatcher.BeginInvoke(() => ApplySelectedExternalAsset(asset));
+
+    private void ApplySelectedExternalAsset(MediaItemDto? asset)
     {
-        _externalSelectedAsset = asset;
         if (asset == null)
         {
             InsertExternalLibraryAssetBtn.Visibility = Visibility.Collapsed;
@@ -117,13 +176,14 @@ public partial class BroadcastPlaylistWidget : UserControl
 
     private async void InsertExternalLibraryAssetBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (_client == null || _externalSelectedAsset == null) return;
+        if (_store == null || _store.SelectedLibraryAsset == null) return;
+        var selectedAsset = _store.SelectedLibraryAsset;
         if (ActiveTab.IsReadOnly)
         {
             WidgetStatusText.Text = "⚠ Switch to Today (On-Air) tab to insert into the live playlist.";
             return;
         }
-        if (_externalSelectedAsset.IsMissing || !System.IO.File.Exists(_externalSelectedAsset.FilePath))
+        if (selectedAsset.IsMissing || !System.IO.File.Exists(selectedAsset.FilePath))
         {
             WidgetStatusText.Text = "⚠ Cannot insert: media file is missing or unavailable.";
             return;
@@ -134,23 +194,25 @@ public partial class BroadcastPlaylistWidget : UserControl
             ? selectedRow.QueueIndex.Value
             : 0;
 
-        var (ok, msg) = await _client.InsertMediaAtPositionAsync(
-            _externalSelectedAsset.Id,
+        var (ok, msg) = await _store.Client.InsertMediaAtPositionAsync(
+            selectedAsset.Id,
             targetIdx,
             PlaybackSourceType.LiveAssistManual,
             addedBy: "LIBRARY_INSERT");
         WidgetStatusText.Text = ok ? $"✔ {msg}" : $"⚠ {msg}";
-        if (ok) await RefreshAsync();
+        if (ok) await _store.RefreshQueueAsync();
     }
 
     public async Task RefreshAsync()
     {
-        if (_client == null) return;
+        if (_store == null) return;
         try
         {
-            _latestTelemetry = await _client.GetTelemetryAsync();
-            _liveQueue = await _client.GetQueueAsync();
-            await RebuildRowsForActiveTabAsync();
+            await Task.WhenAll(
+                _store.RefreshQueueAsync(),
+                _store.RefreshMediaAsync(),
+                _store.RefreshLogsAsync(),
+                _store.RefreshPlaylistsAsync());
         }
         catch (Exception ex)
         {
@@ -207,21 +269,22 @@ public partial class BroadcastPlaylistWidget : UserControl
 
     private async Task RebuildRowsForActiveTabAsync()
     {
-        if (_client == null) return;
+        if (_store == null) return;
         var tab = ActiveTab;
 
         var built = new List<PlaylistGridRow>();
+        var mediaStats = _store.MediaLibrary.ToDictionary(m => m.Id, m => m, StringComparer.OrdinalIgnoreCase);
 
         if (tab.Id == "__LIVE__")
         {
-            var mediaStats = (await _client.GetMediaAsync()).ToDictionary(m => m.Id, m => m, StringComparer.OrdinalIgnoreCase);
+            var telemetry = LatestTelemetry;
+            var queue = LiveQueue;
 
-            // 1. Historical verified playback logs for today (since 00:00 midnight)
-            var todayLogs = await _client.GetPlaybackLogsByDateAsync(tab.DateYyyyMmDd, 400);
-            foreach (var log in todayLogs)
+            // 1. Historical verified playback logs for today (from shared StudioStateStore cache — zero redundant REST calls)
+            foreach (var log in _store.TodayPlaybackLogs)
             {
                 if (log.CompletionStatus == PlaybackRecordStatus.Started &&
-                    string.Equals(log.Id, _latestTelemetry?.ActivePlaybackEventId, StringComparison.Ordinal))
+                    string.Equals(log.Id, telemetry?.ActivePlaybackEventId, StringComparison.Ordinal))
                     continue; // currently playing row is shown below
 
                 var localStart = log.StartedAtUtc.ToLocalTime();
@@ -255,9 +318,9 @@ public partial class BroadcastPlaylistWidget : UserControl
             }
 
             // 2. Currently Playing item (authoritative from service telemetry)
-            if (_latestTelemetry?.NowPlaying != null && _latestTelemetry.Status != PlaybackStatus.Stopped)
+            if (telemetry?.NowPlaying != null && telemetry.Status != PlaybackStatus.Stopped)
             {
-                var np = _latestTelemetry.NowPlaying;
+                var np = telemetry.NowPlaying;
                 mediaStats.TryGetValue(np.MediaId, out var npMedia);
                 built.Add(new PlaylistGridRow
                 {
@@ -267,8 +330,8 @@ public partial class BroadcastPlaylistWidget : UserControl
                     TimeDisplay = DateTime.Now.ToString("HH:mm:ss"),
                     PlaceDisplay = "AIR",
                     StatusSymbol = "▶",
-                    StatusText = _latestTelemetry.Status == PlaybackStatus.Paused ? "PAUSED" : "PLAYING",
-                    StatusTooltip = $"On Air • Elapsed {TimeSpan.FromMilliseconds(_latestTelemetry.ElapsedMs):mm\\:ss} / Remaining -{TimeSpan.FromMilliseconds(_latestTelemetry.RemainingMs):mm\\:ss}",
+                    StatusText = telemetry.Status == PlaybackStatus.Paused ? "PAUSED" : "PLAYING",
+                    StatusTooltip = $"On Air • Elapsed {TimeSpan.FromMilliseconds(telemetry.ElapsedMs):mm\\:ss} / Remaining -{TimeSpan.FromMilliseconds(telemetry.RemainingMs):mm\\:ss}",
                     StatusColor = new SolidColorBrush(Color.FromRgb(74, 222, 128)),
                     Title = np.Title,
                     Artist = np.Artist,
@@ -285,9 +348,9 @@ public partial class BroadcastPlaylistWidget : UserControl
             }
 
             // 3. Future queued/scheduled items
-            for (int i = 0; i < _liveQueue.Count; i++)
+            for (int i = 0; i < queue.Count; i++)
             {
-                var q = _liveQueue[i];
+                var q = queue[i];
                 bool isNext = i == 0;
                 int hourBucket = ParseHourBucket(q.DisplayTime, DateTime.Now.Hour);
                 bool unplayable = q.IsMissing || !string.IsNullOrWhiteSpace(q.UnplayableReason);
@@ -331,6 +394,7 @@ public partial class BroadcastPlaylistWidget : UserControl
             int pos = 1;
             foreach (var pi in tab.SavedPlaylist.Items.OrderBy(x => x.Position))
             {
+                mediaStats.TryGetValue(pi.MediaId, out var sMedia);
                 built.Add(new PlaylistGridRow
                 {
                     Id = pi.Id,
@@ -345,19 +409,64 @@ public partial class BroadcastPlaylistWidget : UserControl
                     Title = pi.Title,
                     Artist = pi.Artist,
                     DurationMs = pi.DurationMs,
+                    PlayCount = sMedia?.PlayCount ?? 0,
+                    LastPlayedDisplay = sMedia?.LastPlayedDisplay ?? "Never",
                     MediaAssetDisplay = ShortCat(pi.CategoryName),
                     IndicatorDisplay = pi.CrossfadeMs != 1500 ? "✎ Fade" : ""
+                });
+            }
+        }
+        else if (DateTime.TryParseExact(tab.DateYyyyMmDd, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var tabDate) && tabDate.Date > DateTime.Today)
+        {
+            // Future schedule date tab (materialized RTMS/local scheduled events for that date)
+            var events = await _store.Client.GetScheduleEventsAsync(tab.DateYyyyMmDd);
+            var scheduleMap = _store.Schedules.ToDictionary(s => s.Id, s => s, StringComparer.OrdinalIgnoreCase);
+            int pos = 1;
+            foreach (var ev in events.OrderBy(x => x.ScheduledTime).ThenBy(x => x.Priority))
+            {
+                MediaItemDto? evMedia = null;
+                if (!string.IsNullOrWhiteSpace(ev.MediaId))
+                    mediaStats.TryGetValue(ev.MediaId, out evMedia);
+
+                scheduleMap.TryGetValue(ev.ScheduleId, out var parentSched);
+                bool isRtms = parentSched?.RtmsScheduleId.HasValue == true || !string.IsNullOrWhiteSpace(parentSched?.ContractNumber);
+                built.Add(new PlaylistGridRow
+                {
+                    Id = ev.Id,
+                    MediaId = ev.MediaId ?? string.Empty,
+                    HourBucket = ParseHourBucket(ev.ScheduledTime, _selectedHour),
+                    TimeDisplay = ev.ScheduledTime.Length == 5 ? $"{ev.ScheduledTime}:00" : ev.ScheduledTime,
+                    PlaceDisplay = $"#{pos++}",
+                    StatusSymbol = isRtms ? "🔒" : "📅",
+                    StatusText = ev.ExecutionStatus.ToString().ToUpperInvariant(),
+                    StatusTooltip = isRtms
+                        ? $"RTMS Scheduled ({parentSched?.ClientName} / {parentSched?.ContractNumber}) • Priority {ev.Priority}"
+                        : $"Scheduled Event • Priority {ev.Priority}",
+                    StatusColor = isRtms
+                        ? new SolidColorBrush(Color.FromRgb(192, 132, 252))
+                        : new SolidColorBrush(Color.FromRgb(96, 165, 250)),
+                    Title = !string.IsNullOrWhiteSpace(evMedia?.Title)
+                        ? evMedia.Title
+                        : (!string.IsNullOrWhiteSpace(ev.EventName) ? ev.EventName : (string.IsNullOrWhiteSpace(ev.Notes) ? ev.EventType : ev.Notes)),
+                    Artist = !string.IsNullOrWhiteSpace(parentSched?.ClientName) ? parentSched.ClientName : (evMedia?.Artist ?? "Scheduler"),
+                    DurationMs = evMedia?.DurationMs ?? 0,
+                    PlayCount = evMedia?.PlayCount ?? 0,
+                    LastPlayedDisplay = evMedia?.LastPlayedDisplay ?? "Scheduled",
+                    MediaAssetDisplay = evMedia != null ? $"{ShortCat(evMedia.CategoryName)}-{evMedia.MediaNumber}" : "SCH",
+                    IndicatorDisplay = isRtms ? "RTMS" : "LOCAL",
+                    IsRtmsLocked = isRtms
                 });
             }
         }
         else
         {
             // Opened historical date log tab (read-only verified playback history)
-            var histLogs = await _client.GetPlaybackLogsByDateAsync(tab.DateYyyyMmDd, 500);
+            var histLogs = await _store.Client.GetPlaybackLogsByDateAsync(tab.DateYyyyMmDd, 500);
             foreach (var log in histLogs)
             {
                 var localStart = log.StartedAtUtc.ToLocalTime();
                 var (sym, txt, col) = FormatHistoricalStatus(log.CompletionStatus);
+                mediaStats.TryGetValue(log.MediaId, out var histMedia);
                 built.Add(new PlaylistGridRow
                 {
                     Id = log.Id,
@@ -372,6 +481,8 @@ public partial class BroadcastPlaylistWidget : UserControl
                     Title = log.MediaTitle,
                     Artist = log.MediaArtist,
                     DurationMs = log.ExpectedDurationMs > 0 ? log.ExpectedDurationMs : log.PlayedDurationMs,
+                    PlayCount = histMedia?.PlayCount ?? 0,
+                    LastPlayedDisplay = histMedia?.LastPlayedDisplay ?? localStart.ToString("dd MMM HH:mm"),
                     MediaAssetDisplay = $"{ShortCat(log.MediaCategory)}-{log.MediaNumber}",
                     IndicatorDisplay = log.SyncedToRtms ? "✓ RTMS" : "",
                     IsHistorical = true,
@@ -460,7 +571,7 @@ public partial class BroadcastPlaylistWidget : UserControl
         CopyBtn.IsEnabled = canEditLive && eligibleFuture.Count >= 1 && eligibleFuture.All(r => !r.IsRtmsLocked);
         ClearBtn.IsEnabled = selected.Count > 0;
         InsertBtn.IsEnabled = canEditLive;
-        InsertVtBtn.IsEnabled = canEditLive && _currentRole != UserRole.TechnicalOperator;
+        InsertVtBtn.IsEnabled = canEditLive && CurrentRole != UserRole.TechnicalOperator;
 
         // Phase 6 contextual editor enablement
         EditVtBtn.IsEnabled = selected.Count == 1 && selected[0].IsVoiceTrack;
@@ -484,25 +595,32 @@ public partial class BroadcastPlaylistWidget : UserControl
         UpdateToolbarButtonStates();
     }
 
-    private void PlaylistGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    internal async Task CueSelectedRowAsync()
     {
-        if (PlaylistGrid.SelectedItem is PlaylistGridRow row && row.SourceQueueItem != null && !row.IsHistorical && !row.IsCurrentPlaying && _client != null)
+        if (_store != null &&
+            PlaylistGrid.SelectedItem is PlaylistGridRow row &&
+            !row.IsMissingOrUnplayable &&
+            !string.IsNullOrWhiteSpace(row.MediaId) &&
+            CueMediaRequested != null)
         {
-            _ = _client.StartPrelistenAsync(row.MediaId);
-            WidgetStatusText.Text = $"Auditioning '{row.Title}' in PFL / Cue deck.";
+            await CueMediaRequested.Invoke(row.MediaId);
+            WidgetStatusText.Text = $"🎧 Auditioning '{row.Title}' in PFL / Cue deck.";
         }
     }
+
+    private async void PlaylistGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e) =>
+        await CueSelectedRowAsync();
 
     private async void RefreshWidgetBtn_Click(object sender, RoutedEventArgs e) => await RefreshAsync();
 
     // ================= PHASE 1.3: NOW =================
-    private void NowBtn_Click(object sender, RoutedEventArgs e)
+    internal async Task FocusNowAsync()
     {
         if (_activeTabId != "__LIVE__")
         {
             _activeTabId = "__LIVE__";
             RebuildOpenedTabs();
-            _ = RebuildRowsForActiveTabAsync();
+            await RebuildRowsForActiveTabAsync();
         }
 
         var target = _rows.FirstOrDefault(r => r.IsCurrentPlaying) ?? _rows.FirstOrDefault(r => r.IsNextToPlay);
@@ -522,49 +640,52 @@ public partial class BroadcastPlaylistWidget : UserControl
         }
     }
 
+    private async void NowBtn_Click(object sender, RoutedEventArgs e) =>
+        await FocusNowAsync();
+
     // ================= PHASE 1.4: JUMP =================
     private async void JumpBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (_client == null) return;
+        if (_store == null) return;
         var row = PlaylistGrid.SelectedItems.OfType<PlaylistGridRow>().FirstOrDefault();
         if (row?.SourceQueueItem == null || !row.QueueIndex.HasValue)
         {
             WidgetStatusText.Text = "Select an eligible future queued item to Jump.";
             return;
         }
-        var (ok, msg) = await _client.JumpQueueItemAsync(row.Id);
+        var (ok, msg) = await _store.Client.JumpQueueItemAsync(row.Id);
         WidgetStatusText.Text = ok ? $"✔ {msg}" : $"⚠ {msg}";
-        if (ok) await RefreshAsync();
+        if (ok) await _store.RefreshQueueAsync();
     }
 
     // ================= PHASE 1.5: MOVE =================
     private async void MoveBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (_client == null) return;
+        if (_store == null) return;
         var rows = PlaylistGrid.SelectedItems.OfType<PlaylistGridRow>().Where(r => r.QueueIndex.HasValue).ToList();
         if (rows.Count == 0) return;
 
-        int? targetPos = PromptPositionDialog("Move Playlist Item(s)", $"Enter destination queue position (1–{Math.Max(1, _liveQueue.Count)}):", 1);
+        int? targetPos = PromptPositionDialog("Move Playlist Item(s)", $"Enter destination queue position (1–{Math.Max(1, LiveQueue.Count)}):", 1);
         if (!targetPos.HasValue) return;
 
-        var (ok, msg) = await _client.MoveQueueItemsAsync(rows.Select(r => r.Id).ToList(), targetPos.Value - 1);
+        var (ok, msg) = await _store.Client.MoveQueueItemsAsync(rows.Select(r => r.Id).ToList(), targetPos.Value - 1);
         WidgetStatusText.Text = ok ? $"✔ {msg}" : $"⚠ {msg}";
-        if (ok) await RefreshAsync();
+        if (ok) await _store.RefreshQueueAsync();
     }
 
     // ================= PHASE 1.6: COPY =================
     private async void CopyBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (_client == null) return;
+        if (_store == null) return;
         var rows = PlaylistGrid.SelectedItems.OfType<PlaylistGridRow>().Where(r => r.QueueIndex.HasValue).ToList();
         if (rows.Count == 0) return;
 
-        int? targetPos = PromptPositionDialog("Copy Playlist Item(s)", $"Insert {rows.Count} copied item(s) at position (1–{_liveQueue.Count + 1}):", _liveQueue.Count + 1);
+        int? targetPos = PromptPositionDialog("Copy Playlist Item(s)", $"Insert {rows.Count} copied item(s) at position (1–{LiveQueue.Count + 1}):", LiveQueue.Count + 1);
         if (!targetPos.HasValue) return;
 
-        var (ok, msg) = await _client.CopyQueueItemsAsync(rows.Select(r => r.Id).ToList(), targetPos.Value - 1);
+        var (ok, msg) = await _store.Client.CopyQueueItemsAsync(rows.Select(r => r.Id).ToList(), targetPos.Value - 1);
         WidgetStatusText.Text = ok ? $"✔ {msg}" : $"⚠ {msg}";
-        if (ok) await RefreshAsync();
+        if (ok) await _store.RefreshQueueAsync();
     }
 
     // ================= PHASE 1.7: CLEAR =================
@@ -577,23 +698,25 @@ public partial class BroadcastPlaylistWidget : UserControl
     // ================= PHASE 1.8: INSERT =================
     private async void InsertBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (_client == null) return;
-        int defaultIdx = (PlaylistGrid.SelectedItem is PlaylistGridRow r && r.QueueIndex.HasValue) ? r.QueueIndex.Value : _liveQueue.Count;
+        if (_store == null) return;
+        int defaultIdx = (PlaylistGrid.SelectedItem is PlaylistGridRow r && r.QueueIndex.HasValue) ? r.QueueIndex.Value : LiveQueue.Count;
         await ShowMediaInsertDialogAsync(isVoiceTrack: false, defaultIdx);
     }
 
     // ================= PHASE 1.9: INSERT VT =================
     private async void InsertVtBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (_client == null) return;
-        int defaultIdx = (PlaylistGrid.SelectedItem is PlaylistGridRow r && r.QueueIndex.HasValue) ? r.QueueIndex.Value : _liveQueue.Count;
+        if (_store == null) return;
+        int defaultIdx = (PlaylistGrid.SelectedItem is PlaylistGridRow r && r.QueueIndex.HasValue) ? r.QueueIndex.Value : LiveQueue.Count;
         await ShowMediaInsertDialogAsync(isVoiceTrack: true, defaultIdx);
     }
 
     private async Task ShowMediaInsertDialogAsync(bool isVoiceTrack, int defaultTargetIndex)
     {
-        if (_client == null) return;
-        var mediaList = await _client.GetMediaAsync();
+        if (_store == null) return;
+        var mediaList = _store.MediaLibrary.Count > 0
+            ? _store.MediaLibrary.ToList()
+            : await _store.Client.GetMediaAsync();
 
         var win = new Window
         {
@@ -648,7 +771,7 @@ public partial class BroadcastPlaylistWidget : UserControl
         var posCombo = new ComboBox { Width = 220, SelectedIndex = 0 };
         posCombo.Items.Add($"Selected Position (#{defaultTargetIndex + 1})");
         posCombo.Items.Add("Next-to-Play (#1)");
-        posCombo.Items.Add($"End of Playlist (#{_liveQueue.Count + 1})");
+        posCombo.Items.Add("End of Playlist");
         posPanel.Children.Add(posCombo);
         Grid.SetRow(posPanel, 2);
 
@@ -664,17 +787,18 @@ public partial class BroadcastPlaylistWidget : UserControl
 
         async Task InsertChosenAsync(MediaItemDto chosen, bool closeAfter)
         {
+            var currentQueue = LiveQueue;
             int targetIdx = posCombo.SelectedIndex switch
             {
                 1 => 0,
-                2 => _liveQueue.Count,
-                _ => Math.Clamp(defaultTargetIndex, 0, _liveQueue.Count)
+                2 => currentQueue.Count,
+                _ => Math.Clamp(defaultTargetIndex, 0, currentQueue.Count)
             };
 
-            string? prevMediaId = isVoiceTrack && targetIdx > 0 && targetIdx - 1 < _liveQueue.Count ? _liveQueue[targetIdx - 1].MediaId : null;
-            string? nextMediaId = isVoiceTrack && targetIdx < _liveQueue.Count ? _liveQueue[targetIdx].MediaId : null;
+            string? prevMediaId = isVoiceTrack && targetIdx > 0 && targetIdx - 1 < currentQueue.Count ? currentQueue[targetIdx - 1].MediaId : null;
+            string? nextMediaId = isVoiceTrack && targetIdx < currentQueue.Count ? currentQueue[targetIdx].MediaId : null;
 
-            var (ok, msg) = await _client.InsertMediaAtPositionAsync(
+            var (ok, msg) = await _store!.Client.InsertMediaAtPositionAsync(
                 chosen.Id,
                 targetIdx,
                 PlaybackSourceType.LiveAssistManual,
@@ -687,7 +811,7 @@ public partial class BroadcastPlaylistWidget : UserControl
             dlgStatus.Foreground = new SolidColorBrush(ok ? Color.FromRgb(74, 222, 128) : Color.FromRgb(251, 191, 36));
             if (ok)
             {
-                await RefreshAsync();
+                await _store.RefreshQueueAsync();
                 if (closeAfter) win.Close();
             }
         }
@@ -784,8 +908,10 @@ public partial class BroadcastPlaylistWidget : UserControl
 
     private async Task ShowOpenPlaylistDialogAsync()
     {
-        if (_client == null) return;
-        var saved = await _client.GetPlaylistsAsync();
+        if (_store == null) return;
+        var saved = _store.StudioPlaylists.Count > 0
+            ? _store.StudioPlaylists.ToList()
+            : await _store.Client.GetPlaylistsAsync();
 
         var win = new Window
         {
@@ -804,17 +930,7 @@ public partial class BroadcastPlaylistWidget : UserControl
         var openDateBtn = new Button { Content = "Open Selected Date Tab", Padding = new Thickness(10, 5, 10, 5), Background = new SolidColorBrush(Color.FromRgb(30, 136, 229)), Foreground = Brushes.White, Margin = new Thickness(0, 0, 0, 14) };
         openDateBtn.Click += async (_, _) =>
         {
-            var dt = datePicker.SelectedDate ?? DateTime.Today;
-            string dateStr = dt.ToString("yyyy-MM-dd");
-            bool isPast = dt.Date < DateTime.Today;
-            string id = $"DATE-{dateStr}";
-            if (!_openedTabs.Any(t => t.Id == id))
-            {
-                _openedTabs.Add(new OpenedPlaylistTab(id, isPast ? "Historical Log" : "Future Schedule", dateStr, isPast ? "HISTORICAL (READ-ONLY)" : "FUTURE SCHEDULE", isPast));
-            }
-            _activeTabId = id;
-            RebuildOpenedTabs();
-            await RebuildRowsForActiveTabAsync();
+            await OpenDateTabAsync(datePicker.SelectedDate ?? DateTime.Today);
             win.Close();
         };
         sp.Children.Add(datePicker);
@@ -841,6 +957,26 @@ public partial class BroadcastPlaylistWidget : UserControl
 
         win.Content = sp;
         win.ShowDialog();
+    }
+
+    internal async Task OpenDateTabAsync(DateTime dt)
+    {
+        string dateStr = dt.ToString("yyyy-MM-dd");
+        bool isPast = dt.Date < DateTime.Today;
+        bool isFuture = dt.Date > DateTime.Today;
+        string id = $"DATE-{dateStr}";
+        if (!_openedTabs.Any(t => t.Id == id))
+        {
+            _openedTabs.Add(new OpenedPlaylistTab(
+                id,
+                isFuture ? "Future Schedule" : "Historical Log",
+                dateStr,
+                isFuture ? "FUTURE SCHEDULE (READ-ONLY)" : "HISTORICAL (READ-ONLY)",
+                isPast || isFuture));
+        }
+        _activeTabId = id;
+        RebuildOpenedTabs();
+        await RebuildRowsForActiveTabAsync();
     }
 
     private void ShowVoiceTrackViewDialog()
@@ -885,8 +1021,8 @@ public partial class BroadcastPlaylistWidget : UserControl
 
     private async Task ShowUndeleteDialogAsync()
     {
-        if (_client == null) return;
-        var deletedItems = await _client.GetDeletedPlaylistItemsAsync(100);
+        if (_store == null) return;
+        var deletedItems = await _store.Client.GetDeletedPlaylistItemsAsync(100);
 
         var win = new Window
         {
@@ -935,13 +1071,13 @@ public partial class BroadcastPlaylistWidget : UserControl
         restoreBtn.Click += async (_, _) =>
         {
             if (dg.SelectedItem is not DeletedPlaylistItemDto del) return;
-            int? pos = PromptPositionDialog("Restore Destination", $"Restore '{del.Title}' above queue position (1–{_liveQueue.Count + 1}):", Math.Clamp(del.OriginalPosition, 1, _liveQueue.Count + 1));
+            int? pos = PromptPositionDialog("Restore Destination", $"Restore '{del.Title}' above queue position (1–{LiveQueue.Count + 1}):", Math.Clamp(del.OriginalPosition, 1, LiveQueue.Count + 1));
             if (!pos.HasValue) return;
-            var (ok, msg) = await _client.RestoreDeletedPlaylistItemAsync(del.Id, pos.Value - 1);
+            var (ok, msg) = await _store.Client.RestoreDeletedPlaylistItemAsync(del.Id, pos.Value - 1);
             WidgetStatusText.Text = ok ? $"✔ {msg}" : $"⚠ {msg}";
             if (ok)
             {
-                await RefreshAsync();
+                await _store.RefreshQueueAsync();
                 win.Close();
             }
         };
@@ -1028,7 +1164,7 @@ public partial class BroadcastPlaylistWidget : UserControl
 
     private async void PlaylistGrid_Drop(object sender, DragEventArgs e)
     {
-        if (_client == null) return;
+        if (_store == null) return;
         if (ActiveTab.IsReadOnly)
         {
             WidgetStatusText.Text = "⚠ Switch to Today (On-Air) tab to drop tracks into the live playlist.";
@@ -1041,7 +1177,7 @@ public partial class BroadcastPlaylistWidget : UserControl
             if (e.Data.GetData(DataFormats.FileDrop) is string[] paths && paths.Length > 0 && ExternalFilesDropped != null)
             {
                 await ExternalFilesDropped.Invoke(paths);
-                await RefreshAsync();
+                await _store.RefreshQueueAsync();
                 WidgetStatusText.Text = $"✔ Dropped {paths.Length} item(s) from Windows Explorer into Broadcast Playlist.";
             }
             return;
@@ -1053,32 +1189,40 @@ public partial class BroadcastPlaylistWidget : UserControl
             dep = VisualTreeHelper.GetParent(dep);
         int targetIdx = (dep as DataGridRow)?.Item is PlaylistGridRow targetRow && targetRow.QueueIndex.HasValue
             ? targetRow.QueueIndex.Value
-            : _liveQueue.Count;
+            : LiveQueue.Count;
 
         // 2. Dragged from BroadcastLibraryWidget (MediaItemDto)
         if (e.Data.GetDataPresent(typeof(MediaItemDto)) && e.Data.GetData(typeof(MediaItemDto)) is MediaItemDto media)
         {
-            var (ok, msg) = await _client.InsertMediaAtPositionAsync(media.Id, targetIdx, PlaybackSourceType.LiveAssistManual, addedBy: "PLAYLIST_DROP");
+            var (ok, msg) = await _store.Client.InsertMediaAtPositionAsync(media.Id, targetIdx, PlaybackSourceType.LiveAssistManual, addedBy: "PLAYLIST_DROP");
             WidgetStatusText.Text = ok ? $"✔ {msg}" : $"⚠ {msg}";
-            if (ok) await RefreshAsync();
+            if (ok) await _store.RefreshQueueAsync();
             return;
         }
 
         // 3. Direct Drag-to-Reorder inside BroadcastPlaylistWidget (QueueItemDto)
         if (e.Data.GetDataPresent(typeof(QueueItemDto)) && e.Data.GetData(typeof(QueueItemDto)) is QueueItemDto dragged && !dragged.IsRtmsLocked)
         {
-            await _client.ReorderQueueItemAsync(dragged.Id, Math.Clamp(targetIdx, 0, Math.Max(0, _liveQueue.Count - 1)));
-            WidgetStatusText.Text = $"✔ Moved '{dragged.Title}' to position #{Math.Clamp(targetIdx, 0, Math.Max(0, _liveQueue.Count - 1)) + 1}.";
-            await RefreshAsync();
+            int clampedTarget = Math.Clamp(targetIdx, 0, Math.Max(0, LiveQueue.Count - 1));
+            var reorderRes = await _store.Client.ReorderQueueItemWithResultAsync(dragged.Id, clampedTarget);
+            WidgetStatusText.Text = reorderRes.Ok
+                ? $"✔ Moved '{dragged.Title}' to position #{clampedTarget + 1}."
+                : $"⚠ {reorderRes.Message}";
+            await _store.RefreshQueueAsync();
         }
     }
 
     private async void PlCtxPlayNow_Click(object sender, RoutedEventArgs e)
     {
-        if (_client == null || PlaylistGrid.SelectedItem is not PlaylistGridRow row || row.SourceQueueItem == null || row.IsCurrentPlaying) return;
-        await _client.PlayQueueItemNowAsync(row.SourceQueueItem.Id);
-        WidgetStatusText.Text = $"▶ Fired '{row.Title}' On-Air.";
-        await RefreshAsync();
+        if (_store == null || PlaylistGrid.SelectedItem is not PlaylistGridRow row || row.SourceQueueItem == null || row.IsCurrentPlaying) return;
+        if (row.IsMissingOrUnplayable)
+        {
+            WidgetStatusText.Text = $"⚠ Cannot play '{row.Title}': media file is missing or unavailable.";
+            return;
+        }
+        var res = await _store.Client.PlayQueueItemNowWithResultAsync(row.SourceQueueItem.Id);
+        WidgetStatusText.Text = res.Ok ? $"▶ Fired '{row.Title}' On-Air." : $"⚠ {res.Message}";
+        if (res.Ok) await _store.RefreshQueueAsync();
     }
 
     private async void PlCtxCue_Click(object sender, RoutedEventArgs e)
@@ -1089,15 +1233,15 @@ public partial class BroadcastPlaylistWidget : UserControl
 
     private async void PlCtxRemove_Click(object sender, RoutedEventArgs e)
     {
-        if (_client == null || PlaylistGrid.SelectedItem is not PlaylistGridRow row || row.SourceQueueItem == null || row.IsCurrentPlaying) return;
+        if (_store == null || PlaylistGrid.SelectedItem is not PlaylistGridRow row || row.SourceQueueItem == null || row.IsCurrentPlaying) return;
         if (row.IsRtmsLocked)
         {
             WidgetStatusText.Text = "⚠ Locked RTMS commercial events cannot be removed.";
             return;
         }
-        await _client.RemoveQueueItemAsync(row.SourceQueueItem.Id);
-        WidgetStatusText.Text = $"✕ Removed '{row.Title}' from Broadcast Playlist.";
-        await RefreshAsync();
+        var res = await _store.Client.RemoveQueueItemWithResultAsync(row.SourceQueueItem.Id);
+        WidgetStatusText.Text = res.Ok ? $"✕ Removed '{row.Title}' from Broadcast Playlist." : $"⚠ {res.Message}";
+        if (res.Ok) await _store.RefreshQueueAsync();
     }
 
     // ================= PHASE 6: CONTEXTUAL EDITORS =================
@@ -1109,7 +1253,7 @@ public partial class BroadcastPlaylistWidget : UserControl
 
     private async void SegueEditorBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (_client == null) return;
+        if (_store == null) return;
         var selected = PlaylistGrid.SelectedItems.OfType<PlaylistGridRow>().Where(r => r.SourceQueueItem != null).OrderBy(r => r.QueueIndex).ToList();
         if (selected.Count < 2) return;
 
@@ -1118,16 +1262,21 @@ public partial class BroadcastPlaylistWidget : UserControl
         int? newFadeMs = PromptPositionDialog("Segue Transition Editor", $"Set crossfade duration (ms, 0–10000) between:\n1) {first.Title}\n2) {second.Title}", first.CrossfadeMs, 0, 10000);
         if (!newFadeMs.HasValue) return;
 
-        await _client.SaveCuePointsAsync(first.MediaId, outroMs: newFadeMs.Value);
+        var saved = await _store.Client.SaveCuePointsAsync(first.MediaId, outroMs: newFadeMs.Value);
+        if (saved == null)
+        {
+            WidgetStatusText.Text = $"⚠ Failed to save segue crossfade: {_store.Client.LastErrorMessage ?? "service error"}";
+            return;
+        }
         WidgetStatusText.Text = $"✔ Saved segue crossfade ({newFadeMs.Value} ms) for '{first.Title}' → '{second.Title}'.";
-        await RefreshAsync();
+        await Task.WhenAll(_store.RefreshMediaAsync(), _store.RefreshQueueAsync());
     }
 
     private async void EditMediaBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (_client == null || PlaylistGrid.SelectedItem is not PlaylistGridRow row) return;
-        var all = await _client.GetMediaAsync();
-        var media = all.FirstOrDefault(m => m.Id == row.MediaId);
+        if (_store == null || PlaylistGrid.SelectedItem is not PlaylistGridRow row) return;
+        var media = _store.MediaLibrary.FirstOrDefault(m => m.Id == row.MediaId)
+            ?? (await _store.Client.GetMediaAsync()).FirstOrDefault(m => m.Id == row.MediaId);
         if (media == null) return;
 
         var win = new Window
@@ -1172,9 +1321,12 @@ public partial class BroadcastPlaylistWidget : UserControl
         long.TryParse(cueInBox.Text, out long cueIn);
         long.TryParse(cueOutBox.Text, out long cueOut);
 
-        await _client.ImportMediaFileAsync(media with { Title = titleBox.Text.Trim(), Artist = artistBox.Text.Trim(), CueInMs = cueIn, CueOutMs = cueOut });
-        WidgetStatusText.Text = $"✔ Updated media metadata & cue points for '{titleBox.Text.Trim()}'.";
-        await RefreshAsync();
+        var saveRes = await _store.Client.ImportMediaFileWithResultAsync(media with { Title = titleBox.Text.Trim(), Artist = artistBox.Text.Trim(), CueInMs = cueIn, CueOutMs = cueOut });
+        WidgetStatusText.Text = saveRes.Ok
+            ? $"✔ Updated media metadata & cue points for '{titleBox.Text.Trim()}'."
+            : $"⚠ {saveRes.Message}";
+        if (saveRes.Ok)
+            await Task.WhenAll(_store.RefreshMediaAsync(), _store.RefreshQueueAsync());
     }
 
     private int? PromptPositionDialog(string title, string prompt, int defaultVal, int min = 1, int max = 500)

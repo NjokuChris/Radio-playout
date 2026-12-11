@@ -21,13 +21,26 @@ public sealed record ResolvedScheduledAction(
 public sealed class BroadcastScheduleEvaluator
 {
     private readonly PlayoutRepository _repository;
+    private readonly StationClock _stationClock;
 
-    public BroadcastScheduleEvaluator(PlayoutRepository repository)
+    public StationClock Clock => _stationClock;
+
+    public BroadcastScheduleEvaluator(PlayoutRepository repository, StationClock? stationClock = null)
     {
         _repository = repository;
+        _stationClock = stationClock ?? new StationClock();
     }
 
-    public async Task<List<ScheduleEventDto>> MaterializeDailyScheduleEventsAsync(DateTime stationLocalNow, CancellationToken ct = default)
+    public Task<List<ScheduleEventDto>> MaterializeDailyScheduleEventsAsync(DateTime stationLocalNow, CancellationToken ct = default)
+    {
+        var evalZone = _stationClock.CurrentTimeZone;
+        return MaterializeDailyScheduleEventsInternalAsync(stationLocalNow, evalZone, ct);
+    }
+
+    private async Task<List<ScheduleEventDto>> MaterializeDailyScheduleEventsInternalAsync(
+        DateTime stationLocalNow,
+        TimeZoneInfo evalZone,
+        CancellationToken ct = default)
     {
         string targetDate = stationLocalNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         string dayOfWeek3 = stationLocalNow.ToString("ddd", CultureInfo.InvariantCulture); // Mon, Tue, etc.
@@ -46,6 +59,9 @@ public sealed class BroadcastScheduleEvaluator
                 continue;
 
             if (sch.DaysOfWeek.Count > 0 && !sch.DaysOfWeek.Any(d => d.StartsWith(dayOfWeek3, StringComparison.OrdinalIgnoreCase)))
+                continue;
+
+            if (!StationClock.DateMatchesWeeksOfMonth(stationLocalNow, sch.WeeksOfMonth))
                 continue;
 
             // Compute effective hour points for targetDate by layering per-date RTMS exceptions without mutating master schedule
@@ -114,7 +130,7 @@ public sealed class BroadcastScheduleEvaluator
                     EventType = sch.ScheduleType,
                     ScheduledDate = targetDate,
                     ScheduledTime = normTime,
-                    ScheduledTimestampUtc = localDateTime.ToUniversalTime(),
+                    ScheduledTimestampUtc = _stationClock.ConvertStationLocalToUtc(localDateTime, evalZone),
                     MediaId = sch.MediaId,
                     PlaylistId = sch.PlaylistId,
                     Priority = sch.Priority,
@@ -140,7 +156,8 @@ public sealed class BroadcastScheduleEvaluator
         bool isLiveInputActive,
         CancellationToken ct = default)
     {
-        var todayEvents = await MaterializeDailyScheduleEventsAsync(stationLocalNow, ct);
+        var cycleSnapshot = _stationClock.CaptureSnapshot();
+        var todayEvents = await MaterializeDailyScheduleEventsInternalAsync(stationLocalNow, cycleSnapshot.Zone, ct);
         var schedulesById = (await _repository.GetSchedulesAsync(ct)).ToDictionary(s => s.Id, s => s);
         var mediaById = (await _repository.GetMediaLibraryAsync(ct: ct)).ToDictionary(m => m.Id, m => m);
         var playlistsById = (await _repository.GetPlaylistsAsync(ct)).ToDictionary(p => p.Id, p => p);
@@ -262,23 +279,72 @@ public sealed class BroadcastScheduleEvaluator
             .ToList();
     }
 
+    public async Task<PriorityOneConflictMode> GetPriorityOneConflictModeAsync(CancellationToken ct = default)
+    {
+        string? raw = await _repository.GetSettingAsync("PriorityOneConflictMode", ct);
+        if (!string.IsNullOrWhiteSpace(raw) &&
+            Enum.TryParse<PriorityOneConflictMode>(raw.Trim(), ignoreCase: true, out var mode))
+        {
+            return mode;
+        }
+        return PriorityOneConflictMode.NonCompetingCategory;
+    }
+
     public async Task<string?> CheckPriorityOneConflictAsync(ScheduleDto candidate, CancellationToken ct = default)
     {
         if (candidate.Priority != 1 || candidate.HourPoints.Count == 0) return null;
+
+        var mode = await GetPriorityOneConflictModeAsync(ct);
         var existing = await _repository.GetSchedulesAsync(ct);
+
+        var candidateHours = candidate.HourPoints.Select(NormalizeTimeHhMm).ToHashSet(StringComparer.Ordinal);
+        string? candidateGroup = string.IsNullOrWhiteSpace(candidate.CompetitorGroup) ? null : candidate.CompetitorGroup.Trim();
+
         foreach (var sch in existing)
         {
             if (sch.Id == candidate.Id || !string.Equals(sch.Status, "active", StringComparison.OrdinalIgnoreCase) || sch.Priority != 1)
                 continue;
-            bool dateOverlap = string.CompareOrdinal(candidate.StartDate, sch.EndDate) <= 0 &&
-                               string.CompareOrdinal(candidate.EndDate, sch.StartDate) >= 0;
-            if (!dateOverlap) continue;
-            var conflictTime = candidate.HourPoints.FirstOrDefault(hp => sch.HourPoints.Contains(hp, StringComparer.OrdinalIgnoreCase));
-            if (conflictTime != null)
-                return $"Priority 1 Conflict: '{sch.Name}' already holds Priority 1 (Pod Leader) at {conflictTime}. Assign Priority 2–10 to enqueue behind the leader.";
+
+            // 1. Date-range, days-of-week, and weeks-of-month calendar intersection (including "Last" / partial weeks and invalid tokens)
+            if (!StationClock.SchedulesHaveCalendarAndWeekOverlap(
+                    candidate.StartDate, candidate.EndDate, candidate.DaysOfWeek, candidate.WeeksOfMonth,
+                    sch.StartDate, sch.EndDate, sch.DaysOfWeek, sch.WeeksOfMonth))
+            {
+                continue;
+            }
+
+            // 2. Hour-points set intersection (NOT complete list equality)
+            var existingHours = sch.HourPoints.Select(NormalizeTimeHhMm).ToHashSet(StringComparer.Ordinal);
+            string? conflictTime = candidateHours.FirstOrDefault(existingHours.Contains);
+            if (conflictTime == null)
+                continue;
+
+            // 3. Evaluate conflict rule for intersecting slot
+            if (mode == PriorityOneConflictMode.StrictExclusive)
+            {
+                return $"Priority 1 Conflict (StrictExclusive): '{sch.Name}' already holds Priority 1 (Pod Leader) at {conflictTime}. Assign Priority 2–10 to enqueue behind the leader.";
+            }
+
+            if (candidate.ExclusivePriorityOne || sch.ExclusivePriorityOne)
+            {
+                return $"Priority 1 Conflict (Exclusive Override): '{sch.Name}' holds exclusive Priority 1 at {conflictTime}.";
+            }
+
+            // Distinguish competitor groups from general client categories; empty competitor groups NEVER automatically conflict.
+            string? existingGroup = string.IsNullOrWhiteSpace(sch.CompetitorGroup) ? null : sch.CompetitorGroup.Trim();
+            if (candidateGroup != null && existingGroup != null &&
+                string.Equals(candidateGroup, existingGroup, StringComparison.OrdinalIgnoreCase))
+            {
+                return $"Priority 1 Conflict (Competitor Group '{existingGroup}'): '{sch.Name}' already holds Priority 1 at {conflictTime}. Assign Priority 2–10 or choose a non-competing slot.";
+            }
         }
         return null;
     }
+
+    private static HashSet<string> NormalizeDays(IEnumerable<string> days) =>
+        days.Where(d => !string.IsNullOrWhiteSpace(d))
+            .Select(d => d.Trim().Length >= 3 ? d.Trim()[..3].ToLowerInvariant() : d.Trim().ToLowerInvariant())
+            .ToHashSet(StringComparer.Ordinal);
 
     private static string NormalizeTimeHhMm(string input)
     {

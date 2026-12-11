@@ -1,5 +1,5 @@
 ﻿KrystalPlayout.Desktop
-
+1.0.0.0
 
 winexe
 C#
@@ -8,13 +8,13 @@ C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Debug\net8.0-windows\
 KrystalPlayout.Desktop
 none
 false
-TRACE;DEBUG;NET;NET8_0;NETCOREAPP
+TRACE;DEBUG;NET;NET8_0;NETCOREAPP;WINDOWS;WINDOWS7_0;NET5_0_OR_GREATER;NET6_0_OR_GREATER;NET7_0_OR_GREATER;NET8_0_OR_GREATER;NETCOREAPP1_0_OR_GREATER;NETCOREAPP1_1_OR_GREATER;NETCOREAPP2_0_OR_GREATER;NETCOREAPP2_1_OR_GREATER;NETCOREAPP2_2_OR_GREATER;NETCOREAPP3_0_OR_GREATER;NETCOREAPP3_1_OR_GREATER;WINDOWS7_0_OR_GREATER
 C:\projects\radio_playout\src\KrystalPlayout.Desktop\App.xaml
-61042051533
+161640921494
 
-9732327846
-2241372924049
-Controls\BroadcastAudioEditorWidget.xaml;Controls\BroadcastCartwallWidget.xaml;Controls\BroadcastLibraryWidget.xaml;Controls\BroadcastPlaylistWidget.xaml;Controls\BroadcastVoiceTrackerWidget.xaml;MainWindow.xaml;
+24418329058
+224271598244
+Controls\BroadcastAudioDiagnosticsWidget.xaml;Controls\BroadcastAudioEditorWidget.xaml;Controls\BroadcastCartwallWidget.xaml;Controls\BroadcastLibraryWidget.xaml;Controls\BroadcastLogsWidget.xaml;Controls\BroadcastMediaVaultWidget.xaml;Controls\BroadcastPflDeckWidget.xaml;Controls\BroadcastPlaylistWidget.xaml;Controls\BroadcastRtmsAdsWidget.xaml;Controls\BroadcastSchedulerWidget.xaml;Controls\BroadcastSettingsWidget.xaml;Controls\BroadcastStackWidget.xaml;Controls\BroadcastStationPlaylistsWidget.xaml;Controls\BroadcastVoiceTrackerWidget.xaml;MainWindow.xaml;Themes\StudioTheme.xaml;
 
-False
+True
 

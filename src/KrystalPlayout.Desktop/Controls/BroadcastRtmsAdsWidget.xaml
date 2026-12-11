@@ -1,0 +1,69 @@
+<UserControl x:Class="KrystalPlayout.Desktop.Controls.BroadcastRtmsAdsWidget"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid Margin="6">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="1.15*" />
+            <RowDefinition Height="6" />
+            <RowDefinition Height="1*" />
+        </Grid.RowDefinitions>
+
+        <Border Grid.Row="0" Background="{StaticResource PanelBgBrush}" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,0,0,8">
+            <DockPanel>
+                <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="KRYSTAL RTMS &amp; AD SCHEDULING" FontWeight="Black" FontSize="13.5" Foreground="#FFB300" VerticalAlignment="Center" Margin="0,0,12,0" />
+                    <Button Content="🔐 CONNECT / LOGIN RTMS" Background="#16A34A" Foreground="White" Style="{StaticResource CompactToolButton}" Padding="10,5" Margin="0,0,6,0" Click="OpenRtmsLoginDialog_Click" ToolTip="Sign in to Krystal RTMS (Laravel Sanctum) to sync approved commercial schedules, download ad audio, and report transmission logs" />
+                    <Button Content="🔄 SYNC NOW" Background="#1E88E5" Foreground="White" Style="{StaticResource CompactToolButton}" Padding="10,5" Margin="0,0,6,0" Click="SyncRtmsNow_Click" />
+                    <Button Content="+ NEW AD CAMPAIGN" Background="#D97706" Foreground="White" Style="{StaticResource CompactToolButton}" Padding="10,5" Margin="0,0,6,0" Click="CreateAdCampaignDialog_Click" ToolTip="Schedule a commercial campaign with RTMS Priority-1 Pod Leader conflict protection" />
+                    <Button Content="🗑 DELETE" Background="#7F1D1D" Foreground="#FECACA" Style="{StaticResource CompactToolButton}" Padding="9,5" Margin="0" Click="DeleteSelectedSchedule_Click" />
+                </WrapPanel>
+                <TextBlock x:Name="RtmsDedicatedStatusText" Text="Persistent Offline Outbox Queue Protected" Foreground="#00E676" FontWeight="Bold" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+            </DockPanel>
+        </Border>
+
+        <!-- Top Grid: Approved Advertising Campaigns -->
+        <Border Grid.Row="1" Background="{StaticResource PanelBgBrush}" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="6" Padding="10">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Top" Text="APPROVED ADVERTISING CAMPAIGNS &amp; COMMERCIAL CONTRACTS (Priority 1 = Pod Leader / Break Opener)" FontWeight="Bold" FontSize="11" Foreground="#64B5F6" Margin="0,0,0,6" />
+                <DataGrid x:Name="SchedulesDataGrid" SelectionMode="Single"
+                          ScrollViewer.HorizontalScrollBarVisibility="Visible" ScrollViewer.VerticalScrollBarVisibility="Auto">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Schedule ID" Binding="{Binding Id}" Width="125" FontFamily="Consolas" />
+                        <DataGridTextColumn Header="Campaign / Product" Binding="{Binding Name}" Width="*" />
+                        <DataGridTextColumn Header="Client" Binding="{Binding ClientName}" Width="145" />
+                        <DataGridTextColumn Header="Contract #" Binding="{Binding ContractNumber}" Width="105" />
+                        <DataGridTextColumn Header="Start" Binding="{Binding StartDate}" Width="88" />
+                        <DataGridTextColumn Header="End" Binding="{Binding EndDate}" Width="88" />
+                        <DataGridTextColumn Header="Prio" Binding="{Binding Priority}" Width="46" FontFamily="Consolas" />
+                        <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="76" />
+                    </DataGrid.Columns>
+                </DataGrid>
+            </DockPanel>
+        </Border>
+
+        <!-- Bottom Grid: Today's Materialized Commercial Break Pods -->
+        <Border Grid.Row="3" Background="{StaticResource PanelBgBrush}" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="6" Padding="10">
+            <DockPanel>
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <Button Content="↻ MATERIALIZE TODAY" Style="{StaticResource CompactToolButton}" Padding="9,3" Margin="0,0,6,0" Click="MaterializeTodayAds_Click" />
+                        <Button Content="⚡ QUEUE SELECTED AD NEXT" Background="#16A34A" Foreground="White" Style="{StaticResource CompactToolButton}" Padding="10,3" Margin="0" Click="FireSelectedAdEventNext_Click" ToolTip="Queue the selected commercial spot as Next-to-Play (RTMS-locked, verified proof-of-performance)" />
+                    </StackPanel>
+                    <TextBlock Text="TODAY'S SCHEDULED COMMERCIAL BREAK PODS &amp; PROOF-OF-PERFORMANCE STATUS" FontWeight="Bold" FontSize="11" Foreground="#4ADE80" VerticalAlignment="Center" />
+                </DockPanel>
+                <DataGrid x:Name="RtmsTodayAdEventsGrid" SelectionMode="Single"
+                          ScrollViewer.HorizontalScrollBarVisibility="Visible" ScrollViewer.VerticalScrollBarVisibility="Auto">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Time" Binding="{Binding ScheduledTime}" Width="75" FontFamily="Consolas" />
+                        <DataGridTextColumn Header="Commercial Spot" Binding="{Binding EventName}" Width="*" />
+                        <DataGridTextColumn Header="Type" Binding="{Binding EventType}" Width="95" />
+                        <DataGridTextColumn Header="Prio" Binding="{Binding Priority}" Width="48" FontFamily="Consolas" />
+                        <DataGridTextColumn Header="Status" Binding="{Binding ExecutionStatus}" Width="105" />
+                        <DataGridTextColumn Header="Notes" Binding="{Binding Notes}" Width="220" />
+                    </DataGrid.Columns>
+                </DataGrid>
+            </DockPanel>
+        </Border>
+    </Grid>
+</UserControl>

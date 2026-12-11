@@ -243,9 +243,10 @@ public static class PlayoutApiEndpoints
             });
         });
 
-        api.MapPost("/media/{mediaId}/quick-edit", async (string mediaId, QuickEditMediaRequest req, PlayoutRepository repo) =>
+        api.MapPost("/media/{mediaId}/quick-edit", async (string mediaId, QuickEditMediaRequest req, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
         {
             var (ok, msg) = await repo.UpdateMediaQuickEditAsync(mediaId, req.CueInMs, req.CueOutMs, req.FadeInMs, req.FadeOutMs, req.OperatedBy ?? "STUDIO_OP");
+            if (ok) orchestrator.NotifyDomainChanged("media", mediaId, msg);
             return ok
                 ? Results.Ok(new { Ok = true, Message = msg })
                 : Results.BadRequest(new { Ok = false, Message = msg });
@@ -260,7 +261,7 @@ public static class PlayoutApiEndpoints
         api.MapGet("/media/validate-id", async (string mediaNumber, string? excludeId, PlayoutRepository repo) =>
             Results.Ok(new { Available = await repo.IsMediaNumberAvailableAsync(mediaNumber, excludeId) }));
 
-        api.MapPost("/media", async (MediaItemDto item, IAudioEngine engine, PlayoutRepository repo) =>
+        api.MapPost("/media", async (MediaItemDto item, IAudioEngine engine, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
         {
             bool isRotator = item.AssetType == MediaAssetType.Rotator;
             if (!isRotator && (string.IsNullOrWhiteSpace(item.FilePath) || !File.Exists(item.FilePath)))
@@ -308,6 +309,7 @@ public static class PlayoutApiEndpoints
             await repo.UpdateAudioEditorExtendedMetadataAsync(enriched);
             await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", isNew ? "MEDIA_CREATE" : "MEDIA_EDIT",
                 $"{(isNew ? "Created" : "Updated")} {enriched.AssetType} asset '{enriched.Title}' ({enriched.MediaNumber})", "AudioEditor", savedId);
+            orchestrator.NotifyDomainChanged("media", savedId, $"{enriched.Title} updated");
             return Results.Ok(await repo.GetMediaExtendedByIdAsync(savedId) ?? enriched);
         });
 
@@ -357,9 +359,10 @@ public static class PlayoutApiEndpoints
         api.MapGet("/audio-editor/rotators/{rotatorId}/members", async (string rotatorId, PlayoutRepository repo) =>
             Results.Ok(await repo.GetRotatorMembersAsync(rotatorId)));
 
-        api.MapPut("/audio-editor/rotators/{rotatorId}/members", async (string rotatorId, List<RotatorMemberDto> members, PlayoutRepository repo) =>
+        api.MapPut("/audio-editor/rotators/{rotatorId}/members", async (string rotatorId, List<RotatorMemberDto> members, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
         {
             await repo.SaveRotatorMembersAsync(rotatorId, members);
+            orchestrator.NotifyDomainChanged("media", rotatorId, "Updated rotator members");
             return Results.Ok(await repo.GetRotatorMembersAsync(rotatorId));
         });
 
@@ -369,10 +372,11 @@ public static class PlayoutApiEndpoints
             return resolved != null ? Results.Ok(resolved) : Results.NotFound(new { Ok = false, Message = "No eligible playable members in this Rotator." });
         });
 
-        api.MapDelete("/media/{mediaId}", async (string mediaId, bool? deletePhysicalFile, string? operatedBy, int? role, PlayoutRepository repo) =>
+        api.MapDelete("/media/{mediaId}", async (string mediaId, bool? deletePhysicalFile, string? operatedBy, int? role, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
         {
             var userRole = role.HasValue && Enum.IsDefined(typeof(UserRole), role.Value) ? (UserRole)role.Value : UserRole.Administrator;
             var (ok, msg) = await repo.SafeDeleteMediaAssetAsync(mediaId, deletePhysicalFile ?? false, operatedBy ?? "STUDIO_OP", userRole);
+            if (ok) orchestrator.NotifyDomainChanged("media", mediaId, msg);
             return ok
                 ? Results.Ok(new { Ok = true, Message = msg })
                 : Results.Conflict(new { Ok = false, Message = msg });
@@ -382,9 +386,10 @@ public static class PlayoutApiEndpoints
         api.MapGet("/playlists", async (PlayoutRepository repo) =>
             Results.Ok(await repo.GetPlaylistsAsync()));
 
-        api.MapPost("/playlists", async (PlaylistDto playlist, PlayoutRepository repo) =>
+        api.MapPost("/playlists", async (PlaylistDto playlist, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
         {
             await repo.SavePlaylistAsync(playlist);
+            orchestrator.NotifyDomainChanged("playlists", playlist.Id, $"Saved playlist '{playlist.Name}'");
             return Results.Ok(playlist);
         });
 
@@ -394,9 +399,10 @@ public static class PlayoutApiEndpoints
             return Results.Ok(await orchestrator.GetQueueSnapshotAsync());
         });
 
-        api.MapDelete("/playlists/{playlistId}", async (string playlistId, PlayoutRepository repo) =>
+        api.MapDelete("/playlists/{playlistId}", async (string playlistId, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
         {
             await repo.DeletePlaylistAsync(playlistId);
+            orchestrator.NotifyDomainChanged("playlists", playlistId, "Deleted playlist");
             return Results.NoContent();
         });
 
@@ -404,16 +410,25 @@ public static class PlayoutApiEndpoints
         api.MapGet("/schedules", async (PlayoutRepository repo) =>
             Results.Ok(await repo.GetSchedulesAsync()));
 
-        api.MapPost("/schedules", async (ScheduleDto schedule, PlayoutRepository repo, BroadcastScheduleEvaluator evaluator) =>
+        api.MapPost("/schedules", async (ScheduleDto schedule, PlayoutRepository repo, BroadcastScheduleEvaluator evaluator, PlayoutOrchestrator orchestrator) =>
         {
+            var parsedWeeks = StationClock.ParseWeeksOfMonth(schedule.WeeksOfMonth);
+            if (parsedWeeks.InvalidTokens.Count > 0)
+                return Results.BadRequest(new { Ok = false, Message = $"Invalid WeeksOfMonth value(s): {string.Join(", ", parsedWeeks.InvalidTokens)}. Allowed values: 1st, 2nd, 3rd, 4th, 5th, Last (or 1..5)." });
+
+            string? conflict = await evaluator.CheckPriorityOneConflictAsync(schedule);
+            if (!string.IsNullOrWhiteSpace(conflict))
+                return Results.Conflict(new { Ok = false, Message = conflict });
+
             await repo.UpsertScheduleAsync(schedule);
-            await evaluator.MaterializeDailyScheduleEventsAsync(DateTime.Now);
+            await evaluator.MaterializeDailyScheduleEventsAsync(evaluator.Clock.Now);
+            orchestrator.NotifyDomainChanged("schedules", schedule.Id, $"Saved schedule '{schedule.Name}'");
             return Results.Ok(schedule);
         });
 
         api.MapGet("/schedules/events", async (string? date, BroadcastScheduleEvaluator evaluator) =>
         {
-            DateTime target = DateTime.Now;
+            DateTime target = evaluator.Clock.Now;
             if (!string.IsNullOrWhiteSpace(date) && !DateTime.TryParse(date, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out target))
                 return Results.BadRequest(new { Ok = false, Message = $"Invalid date format '{date}'. Expected yyyy-MM-dd." });
             return Results.Ok(await evaluator.MaterializeDailyScheduleEventsAsync(target));
@@ -423,37 +438,42 @@ public static class PlayoutApiEndpoints
         api.MapGet("/cartwall/pages", async (PlayoutRepository repo) =>
             Results.Ok(await repo.GetCartwallPagesAsync()));
 
-        api.MapPost("/cartwall/pages", async (CreateCartwallPageRequest req, PlayoutRepository repo) =>
+        api.MapPost("/cartwall/pages", async (CreateCartwallPageRequest req, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
         {
             var userRole = req.Role.HasValue && Enum.IsDefined(typeof(UserRole), req.Role.Value) ? (UserRole)req.Role.Value : UserRole.Administrator;
             var (ok, msg, page) = await repo.CreateCartwallPageAsync(req.Name, req.Description ?? "", req.OperatedBy ?? "STUDIO_OP", userRole);
+            if (ok) orchestrator.NotifyDomainChanged("cartwall", page?.Id, msg);
             return ok ? Results.Ok(new { Ok = true, Message = msg, Page = page }) : Results.BadRequest(new { Ok = false, Message = msg });
         });
 
-        api.MapPut("/cartwall/pages/{pageId}", async (string pageId, RenameCartwallPageRequest req, PlayoutRepository repo) =>
+        api.MapPut("/cartwall/pages/{pageId}", async (string pageId, RenameCartwallPageRequest req, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
         {
             var userRole = req.Role.HasValue && Enum.IsDefined(typeof(UserRole), req.Role.Value) ? (UserRole)req.Role.Value : UserRole.Administrator;
             var (ok, msg) = await repo.RenameCartwallPageAsync(pageId, req.NewName, req.OperatedBy ?? "STUDIO_OP", userRole);
+            if (ok) orchestrator.NotifyDomainChanged("cartwall", pageId, msg);
             return ok ? Results.Ok(new { Ok = true, Message = msg }) : Results.BadRequest(new { Ok = false, Message = msg });
         });
 
-        api.MapDelete("/cartwall/pages/{pageId}", async (string pageId, string? operatedBy, int? role, PlayoutRepository repo) =>
+        api.MapDelete("/cartwall/pages/{pageId}", async (string pageId, string? operatedBy, int? role, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
         {
             var userRole = role.HasValue && Enum.IsDefined(typeof(UserRole), role.Value) ? (UserRole)role.Value : UserRole.Administrator;
             var (ok, msg) = await repo.DeleteCartwallPageAsync(pageId, operatedBy ?? "STUDIO_OP", userRole);
+            if (ok) orchestrator.NotifyDomainChanged("cartwall", pageId, msg);
             return ok ? Results.Ok(new { Ok = true, Message = msg }) : Results.Conflict(new { Ok = false, Message = msg });
         });
 
-        api.MapPost("/cartwall/buttons/swap", async (SwapCartwallButtonsRequest req, PlayoutRepository repo) =>
+        api.MapPost("/cartwall/buttons/swap", async (SwapCartwallButtonsRequest req, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
         {
             var (ok, msg) = await repo.SwapCartwallButtonsAsync(req.BankNumber, req.SlotA, req.SlotB, req.OperatedBy ?? "STUDIO_OP");
+            if (ok) orchestrator.NotifyDomainChanged("cartwall", null, msg);
             return ok ? Results.Ok(new { Ok = true, Message = msg }) : Results.BadRequest(new { Ok = false, Message = msg });
         });
 
-        api.MapDelete("/cartwall/buttons/{cartId}", async (string cartId, string? operatedBy, int? role, PlayoutRepository repo) =>
+        api.MapDelete("/cartwall/buttons/{cartId}", async (string cartId, string? operatedBy, int? role, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
         {
             var userRole = role.HasValue && Enum.IsDefined(typeof(UserRole), role.Value) ? (UserRole)role.Value : UserRole.Administrator;
             var (ok, msg) = await repo.DeleteCartwallButtonAsync(cartId, operatedBy ?? "STUDIO_OP", userRole);
+            if (ok) orchestrator.NotifyDomainChanged("cartwall", cartId, msg);
             return ok ? Results.Ok(new { Ok = true, Message = msg }) : Results.BadRequest(new { Ok = false, Message = msg });
         });
 
@@ -467,10 +487,11 @@ public static class PlayoutApiEndpoints
                     : c with { IsPlaying = false, IsFading = false, RemainingMs = 0 }).ToList());
         });
 
-        api.MapPost("/carts", async (CartWallItemDto cart, PlayoutRepository repo) =>
+        api.MapPost("/carts", async (CartWallItemDto cart, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
         {
             await repo.SaveCartWallItemAsync(cart);
             await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", "CARTWALL_BTN_SAVE", $"Saved Cartwall button '{cart.Label}' (Bank {cart.BankNumber}, Slot {cart.SlotIndex + 1})", "Cartwall", cart.Id);
+            orchestrator.NotifyDomainChanged("cartwall", cart.Id, $"Saved Cartwall button '{cart.Label}'");
             return Results.Ok(cart);
         });
 
@@ -547,7 +568,7 @@ public static class PlayoutApiEndpoints
 
         api.MapPost("/time-announcer/trigger", async (PlayoutOrchestrator orchestrator) =>
         {
-            var (spokenPhrase, durationMs) = await orchestrator.TriggerTimeAnnouncementAsync(DateTime.Now, "STUDIO_OP");
+            var (spokenPhrase, durationMs) = await orchestrator.TriggerTimeAnnouncementAsync(orchestrator.StationClock.Now, "STUDIO_OP");
             return Results.Ok(new
             {
                 SpokenPhrase = spokenPhrase,
@@ -597,7 +618,7 @@ public static class PlayoutApiEndpoints
             return Results.Ok(engine.GetPrelistenStatus());
         });
 
-        api.MapPost("/prelisten/cue-points", async (UpdateCuePointsRequest req, PlayoutRepository repo, IAudioEngine engine) =>
+        api.MapPost("/prelisten/cue-points", async (UpdateCuePointsRequest req, PlayoutRepository repo, IAudioEngine engine, PlayoutOrchestrator orchestrator) =>
         {
             var media = await repo.GetMediaByIdAsync(req.MediaId);
             if (media == null) return Results.NotFound();
@@ -609,6 +630,7 @@ public static class PlayoutApiEndpoints
                 OutroMs = req.OutroMs ?? media.OutroMs
             };
             await repo.UpsertMediaItemAsync(updated);
+            orchestrator.NotifyDomainChanged("media", updated.Id, $"Updated cue points for '{updated.Title}'");
             return Results.Ok(updated);
         });
 
@@ -727,11 +749,22 @@ public static class PlayoutApiEndpoints
 
         api.MapPost("/settings", async (Dictionary<string, string> settings, PlayoutRepository repo, IAudioEngine engine, PlayoutOrchestrator orchestrator, RtmsIntegrationAdapter rtms) =>
         {
+            if (settings.TryGetValue("TimeZoneId", out var requestedTz))
+            {
+                if (!StationClock.TryResolveTimeZone(requestedTz, out _))
+                    return Results.BadRequest(new { Ok = false, Message = $"Invalid broadcast timezone identifier '{requestedTz}'." });
+            }
+
             foreach (var kvp in settings)
             {
                 if (kvp.Key.StartsWith('_')) continue; // skip read-only diagnostic metadata keys
                 if (SecretProtection.IsSensitiveKey(kvp.Key) && kvp.Value == "********") continue; // preserve existing secret
                 await repo.SetSettingAsync(kvp.Key, kvp.Value, "STUDIO_ADMIN");
+            }
+
+            if (settings.TryGetValue("TimeZoneId", out var validTz))
+            {
+                orchestrator.StationClock.TrySetTimeZone(validTz);
             }
 
             if (settings.TryGetValue("StationName", out var stName) && !string.IsNullOrWhiteSpace(stName))
@@ -789,7 +822,7 @@ public static class PlayoutApiEndpoints
                 return Results.Json(new { Ok = false, Message = rtms.LastStatusMessage }, statusCode: StatusCodes.Status401Unauthorized);
 
             var sync = await rtms.SynchronizeAsync();
-            await evaluator.MaterializeDailyScheduleEventsAsync(DateTime.Now);
+            await evaluator.MaterializeDailyScheduleEventsAsync(evaluator.Clock.Now);
             orchestrator.RtmsSyncStatus = sync.StatusMessage;
             orchestrator.PendingRtmsSyncCount = sync.PendingOutboundCount;
             orchestrator.NotifyDomainChanged("schedules", null, sync.StatusMessage);
@@ -798,12 +831,16 @@ public static class PlayoutApiEndpoints
 
         api.MapPost("/schedules/create-validated", async (ScheduleDto schedule, PlayoutRepository repo, BroadcastScheduleEvaluator evaluator, PlayoutOrchestrator orchestrator) =>
         {
+            var parsedWeeks = StationClock.ParseWeeksOfMonth(schedule.WeeksOfMonth);
+            if (parsedWeeks.InvalidTokens.Count > 0)
+                return Results.BadRequest(new { Ok = false, Message = $"Invalid WeeksOfMonth value(s): {string.Join(", ", parsedWeeks.InvalidTokens)}. Allowed values: 1st, 2nd, 3rd, 4th, 5th, Last (or 1..5)." });
+
             string? conflict = await evaluator.CheckPriorityOneConflictAsync(schedule);
             if (!string.IsNullOrWhiteSpace(conflict))
                 return Results.Conflict(new { Ok = false, Message = conflict });
 
             await repo.UpsertScheduleAsync(schedule);
-            await evaluator.MaterializeDailyScheduleEventsAsync(DateTime.Now);
+            await evaluator.MaterializeDailyScheduleEventsAsync(evaluator.Clock.Now);
             await repo.RecordActivityLogAsync("STUDIO_OP", "TrafficOperator", "SCHEDULE_SAVE", $"Saved ad campaign '{schedule.Name}' ({string.Join(",", schedule.HourPoints)}, P{schedule.Priority})", "Schedule", schedule.Id);
             orchestrator.NotifyDomainChanged("schedules", schedule.Id, $"Saved campaign '{schedule.Name}'");
             return Results.Ok(new { Ok = true, Message = $"Saved campaign '{schedule.Name}' and materialized today's ad slots." });
@@ -818,14 +855,14 @@ public static class PlayoutApiEndpoints
 
         api.MapPost("/schedules/materialize", async (BroadcastScheduleEvaluator evaluator, PlayoutOrchestrator orchestrator) =>
         {
-            var events = await evaluator.MaterializeDailyScheduleEventsAsync(DateTime.Now);
+            var events = await evaluator.MaterializeDailyScheduleEventsAsync(evaluator.Clock.Now);
             orchestrator.NotifyDomainChanged("schedules", null, $"Materialized {events.Count} event(s) for today.");
             return Results.Ok(events);
         });
 
         api.MapPost("/schedules/fire-event/{eventId}", async (string eventId, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
         {
-            var events = await repo.GetScheduleEventsForDateAsync(DateTime.Now.ToString("yyyy-MM-dd"));
+            var events = await repo.GetScheduleEventsForDateAsync(orchestrator.StationClock.TodayDateString);
             var ev = events.FirstOrDefault(e => e.Id == eventId);
             if (ev == null || string.IsNullOrWhiteSpace(ev.MediaId))
                 return Results.NotFound(new { Ok = false, Message = "Scheduled event or audio spot not found." });

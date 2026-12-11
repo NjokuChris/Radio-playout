@@ -21,3 +21,12 @@ C:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.RTMS.deps.json
 C:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.RTMS.dll
 C:\projects\radio_playout\artifacts\ServiceClean3\KrystalPlayout.RTMS.pdb
 C:\projects\radio_playout\src\KrystalPlayout.RTMS\obj\Release\net8.0\KrystalPlayout.RTMS.sourcelink.json
+c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_verify\Release\net8.0\KrystalPlayout.RTMS.deps.json
+c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_verify\Release\net8.0\KrystalPlayout.RTMS.dll
+c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_verify\Release\net8.0\KrystalPlayout.RTMS.pdb
+c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_v2\Release\net8.0\KrystalPlayout.RTMS.deps.json
+c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_v2\Release\net8.0\KrystalPlayout.RTMS.dll
+c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_v2\Release\net8.0\KrystalPlayout.RTMS.pdb
+c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22a\Release\net8.0\KrystalPlayout.RTMS.deps.json
+c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22a\Release\net8.0\KrystalPlayout.RTMS.dll
+c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22a\Release\net8.0\KrystalPlayout.RTMS.pdb

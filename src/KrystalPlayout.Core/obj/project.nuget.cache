@@ -1,8 +1,12 @@
 {
   "version": 2,
-  "dgSpecHash": "S9mcT2uTVgE=",
+  "dgSpecHash": "cbOt3mp5TUY=",
   "success": true,
-  "projectFilePath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj",
-  "expectedPackageFiles": [],
+  "projectFilePath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj",
+  "expectedPackageFiles": [
+    "C:\\Users\\CHRIS\\.nuget\\packages\\microsoft.netcore.app.ref\\8.0.34\\microsoft.netcore.app.ref.8.0.34.nupkg.sha512",
+    "C:\\Users\\CHRIS\\.nuget\\packages\\microsoft.windowsdesktop.app.ref\\8.0.34\\microsoft.windowsdesktop.app.ref.8.0.34.nupkg.sha512",
+    "C:\\Users\\CHRIS\\.nuget\\packages\\microsoft.aspnetcore.app.ref\\8.0.34\\microsoft.aspnetcore.app.ref.8.0.34.nupkg.sha512"
+  ],
   "logs": []
 }

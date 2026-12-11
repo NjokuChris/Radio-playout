@@ -1,0 +1,418 @@
+<UserControl x:Class="KrystalPlayout.Desktop.Controls.BroadcastStackWidget"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Border Background="{StaticResource PanelBgBrush}" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="4">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" /> <!-- Brushed Metallic Console Deck: On-Air + Coming Up Next + Transport -->
+                <RowDefinition Height="Auto" /> <!-- Stack Action Bar & Mode Banners -->
+                <RowDefinition Height="*" />    <!-- Continuous Ordered Stack Event List -->
+                <RowDefinition Height="Auto" /> <!-- Master Volume & Time Announcer Strip -->
+            </Grid.RowDefinitions>
+
+            <!-- Row 0: Brushed Gunmetal Metallic Broadcast Console Deck (On-Air + Coming Up Next + Transport) -->
+            <Border Grid.Row="0" Margin="0,0,0,4" CornerRadius="4,4,0,0" BorderBrush="#475569" BorderThickness="0,1,0,1" Padding="8,7,8,7">
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#2F3947" Offset="0.0" />
+                        <GradientStop Color="#212936" Offset="0.45" />
+                        <GradientStop Color="#141A24" Offset="1.0" />
+                    </LinearGradientBrush>
+                </Border.Background>
+                <StackPanel>
+                    <!-- Top Deck: ON AIR (Emerald Live) + COMING UP NEXT (Warm Broadcast Amber) -->
+                    <Grid Margin="0,0,0,7">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="58*" />
+                            <ColumnDefinition Width="8" />
+                            <ColumnDefinition Width="42*" />
+                        </Grid.ColumnDefinitions>
+
+                        <!-- Left: ON AIR Deck (Refined Emerald Metallic Card) -->
+                        <StackPanel Grid.Column="0">
+                            <DockPanel Margin="1,0,1,3">
+                                <Border Background="#14532D" BorderBrush="#22C55E" BorderThickness="1" CornerRadius="3" Padding="6,1" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse Width="6" Height="6" Fill="#4ADE80" Margin="0,0,4,0" VerticalAlignment="Center" />
+                                        <TextBlock Text="ON AIR" FontSize="9" FontWeight="Black" Foreground="#FFFFFF" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Border>
+                                <TextBlock x:Name="PlaybackStateText" Text="STOPPED" FontWeight="Black" FontSize="9.5" Foreground="#4ADE80" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                            </DockPanel>
+                            <Border BorderBrush="#1F7A4D" BorderThickness="1" CornerRadius="5" Height="48" ClipToBounds="True">
+                                <Border.Background>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                        <GradientStop Color="#123024" Offset="0.0" />
+                                        <GradientStop Color="#0B1F17" Offset="0.55" />
+                                        <GradientStop Color="#081611" Offset="1.0" />
+                                    </LinearGradientBrush>
+                                </Border.Background>
+                                <Grid>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="*" />
+                                        <RowDefinition Height="3" />
+                                    </Grid.RowDefinitions>
+                                    <StackPanel Grid.Row="0" VerticalAlignment="Center" Margin="8,2">
+                                        <TextBlock x:Name="NowPlayingTitleText" Text="Standby — Ready for Playout" FontWeight="Bold" FontSize="12.5" Foreground="#FFFFFF" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,1,0,0">
+                                            <TextBlock x:Name="NowPlayingArtistText" Text="KRYSTAL 99.5 FM" FontSize="10.5" Foreground="#A7F3D0" TextTrimming="CharacterEllipsis" MaxWidth="150" />
+                                            <TextBlock Text=" • " FontSize="10" Foreground="#34D399" Opacity="0.6" />
+                                            <TextBlock x:Name="NowPlayingCategoryText" Text="Category: --" FontSize="10" Foreground="#6EE7B7" Opacity="0.85" TextTrimming="CharacterEllipsis" MaxWidth="95" />
+                                            <TextBlock x:Name="NowPlayingSourceText" Text="" Visibility="Collapsed" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                    <ProgressBar x:Name="NowPlayingProgressBar" Grid.Row="1" Minimum="0" Maximum="100" Value="0" Height="3" Background="#07130E" Foreground="#22C55E" BorderThickness="0" />
+                                </Grid>
+                            </Border>
+                            <Grid Margin="2,3,2,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="ElapsedTimeText" Grid.Column="0" Text="00:00.0" FontFamily="Consolas" FontWeight="SemiBold" FontSize="11" Foreground="#CBD5E1" />
+                                <TextBlock x:Name="TotalDurationText" Grid.Column="1" Text="00:00" FontFamily="Consolas" FontSize="10.5" Foreground="#94A3B8" HorizontalAlignment="Center" />
+                                <TextBlock x:Name="RemainingTimeText" Grid.Column="2" Text="-00:00.0" FontFamily="Consolas" FontWeight="Black" FontSize="11.5" Foreground="#FBBF24" HorizontalAlignment="Right" />
+                            </Grid>
+                        </StackPanel>
+
+                        <!-- Right: COMING UP NEXT Deck (Refined Warm Broadcast Amber Metallic Card) -->
+                        <StackPanel Grid.Column="2">
+                            <DockPanel Margin="1,0,1,3">
+                                <Border Background="#45270A" BorderBrush="#D97706" BorderThickness="1" CornerRadius="3" Padding="6,1" VerticalAlignment="Center">
+                                    <TextBlock Text="COMING UP NEXT" FontSize="9" FontWeight="Black" Foreground="#FDE68A" VerticalAlignment="Center" />
+                                </Border>
+                                <TextBlock x:Name="NextUpTimeText" Text="--:--:--" FontFamily="Consolas" FontWeight="Bold" FontSize="10" Foreground="#FCD34D" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                            </DockPanel>
+                            <Border BorderBrush="#9A5B13" BorderThickness="1" CornerRadius="5" Height="48" Padding="8,2">
+                                <Border.Background>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                        <GradientStop Color="#2B2114" Offset="0.0" />
+                                        <GradientStop Color="#1C1712" Offset="0.55" />
+                                        <GradientStop Color="#141315" Offset="1.0" />
+                                    </LinearGradientBrush>
+                                </Border.Background>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock x:Name="NextUpTitleText" Text="Queue Standby" FontWeight="SemiBold" FontSize="12" Foreground="#FEF3C7" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                                    <TextBlock x:Name="NextUpArtistText" Text="--" FontSize="10.5" Foreground="#FCD34D" Opacity="0.82" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,1,0,0" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- Machined Steel Hairline Divider -->
+                    <Border Height="1" Background="#364254" Margin="0,0,0,6" />
+
+                    <!-- Transport Controls + Mode Toggles -->
+                    <DockPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Style="{StaticResource CircleTransportButton}" Click="PlayButton_Click" ToolTip="Play / Resume">
+                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE768;" FontSize="14" Margin="2,0,0,0" />
+                            </Button>
+                            <Button Style="{StaticResource CircleTransportButton}" Click="NextButton_Click" ToolTip="Fade Next (Crossfade to next track)">
+                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xEB9D;" FontSize="14" />
+                            </Button>
+                            <Button Style="{StaticResource CircleTransportButton}" Click="PauseButton_Click" ToolTip="Pause">
+                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE769;" FontSize="13" />
+                            </Button>
+                            <Button Style="{StaticResource CircleTransportButton}" Click="StopButton_Click" ToolTip="Stop Playback">
+                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE71A;" FontSize="12" />
+                            </Button>
+                            <Button Style="{StaticResource CircleTransportButton}" Width="30" Height="30" Margin="0,0,4,0" Click="NextHardCutButton_Click" ToolTip="Skip Immediately (Hard Cut)">
+                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE893;" FontSize="12" />
+                            </Button>
+                            <Button Style="{StaticResource CircleTransportButton}" Width="30" Height="30" Margin="0" Click="ReloadStoppedItem_Click" ToolTip="Reload — Restart stopped on-air event from beginning">
+                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE72C;" FontSize="12" />
+                            </Button>
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <ToggleButton x:Name="RepeatTrackToggleBtn" Style="{StaticResource CircleModeToggleButton}" Click="RepeatTrackToggle_Click" ToolTip="Repeat Track">
+                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8ED;" FontSize="14" />
+                            </ToggleButton>
+                            <ToggleButton x:Name="StopAfterTrackToggleBtn" Style="{StaticResource CircleModeToggleButton}" Click="StopAfterTrackToggle_Click" ToolTip="Stop After Current Track">
+                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xF140;" FontSize="14" />
+                            </ToggleButton>
+                            <ToggleButton x:Name="ShufflePlaylistToggleBtn" Style="{StaticResource CircleModeToggleButton}" Click="ShufflePlaylistToggle_Click" ToolTip="Shuffle Playlist">
+                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8B1;" FontSize="14" />
+                            </ToggleButton>
+                            <ToggleButton x:Name="RepeatPlaylistToggleBtn" Style="{StaticResource CircleModeToggleButton}" Margin="0" Click="RepeatPlaylistToggle_Click" ToolTip="Repeat Playlist">
+                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8EE;" FontSize="14" />
+                            </ToggleButton>
+                        </StackPanel>
+                    </DockPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Row 1: Stack Action Bar & Contextual Mode Banners -->
+            <StackPanel Grid.Row="1" Margin="8,2,8,0">
+                <DockPanel x:Name="PlaylistActionToolbar" Margin="0,0,0,3">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <Border Background="#1E293B" CornerRadius="3" Padding="7,2" Margin="0,0,6,0" VerticalAlignment="Center">
+                            <TextBlock x:Name="QueueCountBadgeText" Text="0 ITEMS" FontSize="10" FontWeight="Bold" Foreground="#64B5F6" />
+                        </Border>
+                        <Button x:Name="StackMoveModeBtn" Content="↕ Move" Style="{StaticResource CompactToolButton}" Margin="0,0,3,0" Padding="7,3" Click="StackMoveModeBtn_Click" ToolTip="Select a Stack event and click another event's Move button to reorder" />
+                        <Button Content="💾" Width="28" Style="{StaticResource CompactToolButton}" Margin="0,0,3,0" Padding="0,3" Click="SaveQueueAsPlaylist_Click" ToolTip="Save current Stack as a reusable Station Playlist" />
+                        <Button Content="▲" Width="26" Style="{StaticResource CompactToolButton}" Margin="0,0,3,0" Padding="0,3" Click="MoveQueueItemUp_Click" ToolTip="Move selected event up" />
+                        <Button Content="▼" Width="26" Style="{StaticResource CompactToolButton}" Margin="0" Padding="0,3" Click="MoveQueueItemDown_Click" ToolTip="Move selected event down" />
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal">
+                        <Button Content="+ File" Background="#1E5FA8" Foreground="White" Style="{StaticResource CompactToolButton}" Margin="0,0,4,0" Click="QuickAddFilesToPlaylist_Click" ToolTip="Add audio files from this PC" />
+                        <Button Content="📁" Width="30" Background="#1E5FA8" Foreground="White" Style="{StaticResource CompactToolButton}" Margin="0,0,4,0" Padding="0,3" Click="QuickAddFolderToPlaylist_Click" ToolTip="Add an entire folder of audio files" />
+                        <Button Content="▶ Play" Background="#008F3C" Foreground="White" Style="{StaticResource CompactToolButton}" Margin="0,0,4,0" Click="PlaySelectedQueueItem_Click" ToolTip="Fire selected event on air immediately" />
+                        <Button x:Name="StackInsertSelectedBtn" Content="⬇ Insert Selected" Visibility="Collapsed" Background="#1E88E5" Foreground="White" Style="{StaticResource CompactToolButton}" Margin="0" Click="StackInsertSelectedBtn_Click" ToolTip="Insert the currently selected Library / Cartwall asset at the selected Stack position" />
+                    </StackPanel>
+                </DockPanel>
+
+                <!-- Contextual Stack Mode Banner (Move / Global Preview / Global Delete) -->
+                <Border x:Name="StackModeBanner" Visibility="Collapsed" Background="#1E3A5F" BorderBrush="#60A5FA" BorderThickness="1" CornerRadius="3" Padding="8,4" Margin="0,0,0,4">
+                    <DockPanel>
+                        <Button x:Name="CancelStackModeBtn" DockPanel.Dock="Right" Content="✕ Cancel" Padding="7,1" FontSize="10" Margin="6,0,0,0" Style="{StaticResource CompactToolButton}" Click="CancelStackModeBtn_Click" />
+                        <TextBlock x:Name="StackModeBannerText" Text="" FontSize="10.5" FontWeight="SemiBold" Foreground="#FFFFFF" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                    </DockPanel>
+                </Border>
+            </StackPanel>
+
+            <!-- Row 2: WideOrbit-Style Tactile Broadcast Playlist Cards (Drag & Drop Supported) -->
+            <DataGrid x:Name="QueueDataGrid"
+                      Grid.Row="2"
+                      Margin="6,2,6,6"
+                      HeadersVisibility="None"
+                      GridLinesVisibility="None"
+                      Background="#080C12"
+                      RowBackground="Transparent"
+                      AlternatingRowBackground="Transparent"
+                      BorderThickness="0"
+                      RowHeight="62"
+                      AllowDrop="True"
+                      PreviewMouseLeftButtonDown="QueueDataGrid_PreviewMouseLeftButtonDown"
+                      MouseMove="QueueDataGrid_MouseMove"
+                      Drop="QueueDataGrid_Drop">
+                <DataGrid.ContextMenu>
+                    <ContextMenu Background="#0F172A" Foreground="#F8FAFC" BorderBrush="#334155">
+                        <MenuItem Header="▶ Play Now (Fire On-Air)" Click="PlaySelectedQueueItem_Click" />
+                        <MenuItem Header="↦ Move to Top (Next-to-Play)" Click="StackCtxMoveTop_Click" />
+                        <MenuItem Header="🎧 Cue / Prelisten (PFL)" Click="StackCtxCue_Click" />
+                        <Separator />
+                        <MenuItem Header="✕ Remove from Stack" Click="RemoveSelectedQueueItem_Click" />
+                    </ContextMenu>
+                </DataGrid.ContextMenu>
+                <DataGrid.RowStyle>
+                    <Style TargetType="DataGridRow">
+                        <Setter Property="Background" Value="Transparent" />
+                        <Setter Property="BorderThickness" Value="0" />
+                    </Style>
+                </DataGrid.RowStyle>
+                <DataGrid.CellStyle>
+                    <Style TargetType="DataGridCell">
+                        <Setter Property="Background" Value="Transparent" />
+                        <Setter Property="BorderThickness" Value="0" />
+                        <Setter Property="Padding" Value="0" />
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="DataGridCell">
+                                    <ContentPresenter VerticalAlignment="Stretch" HorizontalAlignment="Stretch" />
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </DataGrid.CellStyle>
+                <DataGrid.Columns>
+                    <DataGridTemplateColumn Width="*">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <Grid Margin="2,3,2,3">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="54" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <Button Grid.Column="0" Width="50" Height="54" Tag="{Binding}" Click="PlayQueueRowCard_Click" Cursor="Hand" ToolTip="Click to fire this track on air immediately">
+                                        <Button.Template>
+                                            <ControlTemplate TargetType="Button">
+                                                <Border x:Name="PlayTileBd" CornerRadius="6" BorderThickness="1" BorderBrush="#22C55E">
+                                                    <Border.Background>
+                                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                                            <GradientStop Color="#4ADE80" Offset="0.0" />
+                                                            <GradientStop Color="#16A34A" Offset="0.45" />
+                                                            <GradientStop Color="#14532D" Offset="1.0" />
+                                                        </LinearGradientBrush>
+                                                    </Border.Background>
+                                                    <Grid>
+                                                        <TextBlock x:Name="PlayGlyph" Text="▶" FontSize="22" Foreground="#F8FAFC" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="3,0,0,0" />
+                                                        <TextBlock x:Name="DeckNumText" Text="{Binding Position}" FontSize="20" FontWeight="Black" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
+                                                    </Grid>
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="PlayTileBd" Property="BorderBrush" Value="#BBF7D0" />
+                                                        <Setter TargetName="PlayTileBd" Property="Opacity" Value="0.92" />
+                                                    </Trigger>
+                                                    <DataTrigger Binding="{Binding IsCurrentPlaying}" Value="True">
+                                                        <Setter TargetName="PlayTileBd" Property="BorderBrush" Value="#38BDF8" />
+                                                        <Setter TargetName="PlayTileBd" Property="Background">
+                                                            <Setter.Value>
+                                                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                                                    <GradientStop Color="#2563EB" Offset="0.0" />
+                                                                    <GradientStop Color="#1E3A8A" Offset="0.55" />
+                                                                    <GradientStop Color="#0F172A" Offset="1.0" />
+                                                                </LinearGradientBrush>
+                                                            </Setter.Value>
+                                                        </Setter>
+                                                        <Setter TargetName="PlayGlyph" Property="Visibility" Value="Collapsed" />
+                                                        <Setter TargetName="DeckNumText" Property="Visibility" Value="Visible" />
+                                                    </DataTrigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Button.Template>
+                                    </Button>
+
+                                    <Button Grid.Column="1" Width="48" Height="54" Margin="0,0,4,0" Click="StopButton_Click" Cursor="Hand" ToolTip="Stop playback">
+                                        <Button.Style>
+                                            <Style TargetType="Button">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsCurrentPlaying}" Value="True">
+                                                        <Setter Property="Visibility" Value="Visible" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Button.Style>
+                                        <Button.Template>
+                                            <ControlTemplate TargetType="Button">
+                                                <Border x:Name="StopTileBd" CornerRadius="6" BorderThickness="1" BorderBrush="#F87171">
+                                                    <Border.Background>
+                                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                                            <GradientStop Color="#EF4444" Offset="0.0" />
+                                                            <GradientStop Color="#B91C1C" Offset="0.5" />
+                                                            <GradientStop Color="#7F1D1D" Offset="1.0" />
+                                                        </LinearGradientBrush>
+                                                    </Border.Background>
+                                                    <TextBlock Text="■" FontSize="20" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="StopTileBd" Property="Opacity" Value="0.88" />
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Button.Template>
+                                    </Button>
+
+                                    <Border Grid.Column="2" CornerRadius="6" BorderThickness="1" Padding="11,6" ClipToBounds="True">
+                                        <Border.Style>
+                                            <Style TargetType="Border">
+                                                <Setter Property="BorderBrush" Value="#60A5FA" />
+                                                <Setter Property="Background">
+                                                    <Setter.Value>
+                                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                                            <GradientStop Color="#4F83F1" Offset="0.0" />
+                                                            <GradientStop Color="#2957C9" Offset="0.48" />
+                                                            <GradientStop Color="#1B3E94" Offset="1.0" />
+                                                        </LinearGradientBrush>
+                                                    </Setter.Value>
+                                                </Setter>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsCurrentPlaying}" Value="True">
+                                                        <Setter Property="BorderBrush" Value="#4ADE80" />
+                                                        <Setter Property="BorderThickness" Value="2" />
+                                                        <Setter Property="Background">
+                                                            <Setter.Value>
+                                                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                                                    <GradientStop Color="#16A34A" Offset="0.0" />
+                                                                    <GradientStop Color="#15803D" Offset="0.5" />
+                                                                    <GradientStop Color="#064E3B" Offset="1.0" />
+                                                                </LinearGradientBrush>
+                                                            </Setter.Value>
+                                                        </Setter>
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding IsRtmsLocked}" Value="True">
+                                                        <Setter Property="BorderBrush" Value="#C084FC" />
+                                                        <Setter Property="Background">
+                                                            <Setter.Value>
+                                                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                                                    <GradientStop Color="#7E22CE" Offset="0.0" />
+                                                                    <GradientStop Color="#581C87" Offset="0.55" />
+                                                                    <GradientStop Color="#3B0764" Offset="1.0" />
+                                                                </LinearGradientBrush>
+                                                            </Setter.Value>
+                                                        </Setter>
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding IsMissing}" Value="True">
+                                                        <Setter Property="BorderBrush" Value="#F87171" />
+                                                        <Setter Property="Background">
+                                                            <Setter.Value>
+                                                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                                                    <GradientStop Color="#B91C1C" Offset="0.0" />
+                                                                    <GradientStop Color="#7F1D1D" Offset="1.0" />
+                                                                </LinearGradientBrush>
+                                                            </Setter.Value>
+                                                        </Setter>
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding RelativeSource={RelativeSource AncestorType=DataGridRow}, Path=IsSelected}" Value="True">
+                                                        <Setter Property="BorderBrush" Value="#FFFFFF" />
+                                                        <Setter Property="BorderThickness" Value="2" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Border.Style>
+
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+
+                                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,10,0">
+                                                <TextBlock Text="{Binding Title}" FontWeight="Bold" FontSize="13" Foreground="#FFFFFF" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}" />
+                                                <TextBlock Text="{Binding Artist}" FontSize="11" Foreground="#DBEAFE" TextTrimming="CharacterEllipsis" Margin="0,1,0,0" />
+                                                <TextBlock FontSize="9.5" Foreground="#BFDBFE" Opacity="0.9" TextTrimming="CharacterEllipsis">
+                                                    <Run Text="{Binding CategoryName, Mode=OneWay}" />
+                                                    <Run Text=" • " />
+                                                    <Run Text="{Binding AddedBy, Mode=OneWay}" />
+                                                </TextBlock>
+                                            </StackPanel>
+
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,8,0">
+                                                <TextBlock Text="{Binding FormattedDuration}" FontFamily="Consolas" FontWeight="Bold" FontSize="12" Foreground="#FFFFFF" HorizontalAlignment="Right" />
+                                                <TextBlock Text="{Binding DisplayTime}" FontFamily="Consolas" FontSize="10.5" Foreground="#DBEAFE" HorizontalAlignment="Right" Margin="0,1,0,0" />
+                                                <TextBlock Text="{Binding StateBadgeText}" FontFamily="Consolas" FontSize="9.5" FontWeight="Bold" Foreground="#93C5FD" HorizontalAlignment="Right" />
+                                            </StackPanel>
+
+                                            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Button Content="🎧" Width="28" Height="30" FontSize="12" Margin="0,0,4,0" Padding="0" Background="#33000000" BorderBrush="#55FFFFFF" Foreground="#FFFFFF" Style="{StaticResource BroadcastTransportButton}" Tag="{Binding}" Click="CueQueueRowCard_Click" ToolTip="Cue / PFL (click again to stop)" />
+                                                <Button Content="✕" Width="28" Height="30" FontSize="12" Margin="0" Padding="0" Background="#66991B1B" BorderBrush="#88FCA5A5" Foreground="#FEE2E2" Style="{StaticResource BroadcastTransportButton}" Tag="{Binding}" Click="RemoveQueueRowCard_Click" ToolTip="Remove track from playlist" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                </Grid>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                </DataGrid.Columns>
+            </DataGrid>
+
+            <!-- Row 3: Master gain & time-check strip -->
+            <Border Grid.Row="3" Background="#0B1220" BorderBrush="#1E293B" BorderThickness="0,1,0,0" CornerRadius="0,0,4,4" Padding="8,4">
+                <WrapPanel VerticalAlignment="Center">
+                    <TextBlock Text="MASTER" FontSize="10" FontWeight="Black" Foreground="#64B5F6" VerticalAlignment="Center" Margin="0,0,6,0" />
+                    <Slider x:Name="MasterVolumeSlider" Width="110" Minimum="-36" Maximum="6" Value="0" VerticalAlignment="Center" ValueChanged="MasterVolumeSlider_ValueChanged" ToolTip="Master gain (dB)" />
+                    <Rectangle Width="1" Height="16" Fill="#243145" Margin="10,0" VerticalAlignment="Center" />
+                    <CheckBox x:Name="TimeAnnouncerEnabledCheck" Content="Auto Time" IsChecked="True" Foreground="#E2E8F0" FontSize="10.5" VerticalAlignment="Center" Checked="TimeAnnouncerSetting_Changed" Unchecked="TimeAnnouncerSetting_Changed" />
+                    <ComboBox x:Name="TimeAnnouncerIntervalCombo" Width="100" SelectedIndex="3" FontSize="10.5" Margin="6,0" VerticalAlignment="Center" SelectionChanged="TimeAnnouncerIntervalCombo_SelectionChanged">
+                        <ComboBoxItem Content="Disabled" Tag="0" />
+                        <ComboBoxItem Content="Every 15m" Tag="15" />
+                        <ComboBoxItem Content="Every 30m" Tag="30" />
+                        <ComboBoxItem Content="Top of Hour" Tag="60" />
+                    </ComboBox>
+                    <CheckBox x:Name="TimeAnnouncer24HrCheck" Content="24h" Foreground="#94A3B8" FontSize="10.5" VerticalAlignment="Center" Margin="0,0,8,0" Checked="TimeAnnouncerSetting_Changed" Unchecked="TimeAnnouncerSetting_Changed" />
+                    <CheckBox x:Name="TimeAnnouncerPipsCheck" Content="GTS Pips" IsChecked="True" Foreground="#94A3B8" FontSize="10.5" VerticalAlignment="Center" Margin="0,0,10,0" Checked="TimeAnnouncerSetting_Changed" Unchecked="TimeAnnouncerSetting_Changed" />
+                    <TextBlock x:Name="TimeAnnouncerStatusText" Text="Next: Top of Hour" FontSize="10" Foreground="#00E676" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="170" />
+                </WrapPanel>
+            </Border>
+        </Grid>
+    </Border>
+</UserControl>

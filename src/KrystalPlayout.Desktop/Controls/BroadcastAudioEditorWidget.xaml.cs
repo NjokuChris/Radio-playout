@@ -13,12 +13,14 @@ namespace KrystalPlayout.Desktop.Controls;
 
 public partial class BroadcastAudioEditorWidget : UserControl
 {
+    private StudioStateStore? _store;
     private StudioServiceClient? _client;
     private readonly DispatcherTimer _recorderPollTimer;
     private List<MediaCategoryDto> _categories = new();
     private MediaItemDto? _originalSnapshot;
     private MediaItemDto? _workingAsset;
     private List<RotatorMemberDto> _rotatorMembers = new();
+    private List<RotatorMemberDto> _originalRotatorSnapshot = new();
     private bool _isNewUnsaved;
     private bool _isChaseOn;
     private bool _isPreviewing;
@@ -41,6 +43,26 @@ public partial class BroadcastAudioEditorWidget : UserControl
         _client = client;
         _stationName = stationName;
     }
+
+    public void AttachStateStore(StudioStateStore store)
+    {
+        if (_store != null)
+        {
+            _store.TelemetryChanged -= OnStoreTelemetryChanged;
+            _store.StationNameChanged -= OnStoreStationNameChanged;
+        }
+
+        _store = store;
+        AttachServiceClient(store.Client, store.StationName);
+        _store.TelemetryChanged += OnStoreTelemetryChanged;
+        _store.StationNameChanged += OnStoreStationNameChanged;
+    }
+
+    private void OnStoreTelemetryChanged(PlaybackTelemetryDto t) =>
+        Dispatcher.BeginInvoke(() => OnLiveTelemetryUpdated(t));
+
+    private void OnStoreStationNameChanged(string stationName) =>
+        Dispatcher.BeginInvoke(() => _stationName = stationName);
 
     public async Task RefreshEnvironmentAsync()
     {
@@ -88,6 +110,7 @@ public partial class BroadcastAudioEditorWidget : UserControl
         await RefreshEnvironmentAsync();
         _isNewUnsaved = true;
         _rotatorMembers = new List<RotatorMemberDto>();
+        _originalRotatorSnapshot = new List<RotatorMemberDto>();
         _hourlyRestrictionsJson = string.Empty;
         _cursorMs = 0;
 
@@ -128,6 +151,7 @@ public partial class BroadcastAudioEditorWidget : UserControl
         _rotatorMembers = loaded.AssetType == MediaAssetType.Rotator
             ? await _client.GetRotatorMembersAsync(loaded.Id)
             : new List<RotatorMemberDto>();
+        _originalRotatorSnapshot = _rotatorMembers.Select(m => m with { }).ToList();
 
         PopulateUiFromWorkingAsset();
     }
@@ -299,65 +323,110 @@ public partial class BroadcastAudioEditorWidget : UserControl
         catch { }
     }
 
-    private async void PreviewAudioBtn_Click(object sender, RoutedEventArgs e)
+    internal async Task PreviewWorkingAssetAsync()
     {
         if (_client == null || _workingAsset == null) return;
-        if (_isNewUnsaved || string.IsNullOrWhiteSpace(_workingAsset.Id))
+        try
         {
-            EditorStatusFooter.Text = "Save the asset first (or import/record and save) to audition via the isolated PFL/Cue preview bus.";
-            return;
-        }
-        if (_workingAsset.AssetType == MediaAssetType.Rotator)
-        {
-            var resolved = await _client.ResolveNextRotatorMemberAsync(_workingAsset.Id);
-            if (resolved == null) { EditorStatusFooter.Text = "⚠ Rotator has no playable members."; return; }
-            _isPreviewing = true;
-            await _client.StartPrelistenAsync(resolved.Id, resolved.CueInMs);
-            EditorStatusFooter.Text = $"▶ Previewing resolved Rotator member '{resolved.Title}' on PFL bus.";
-            return;
-        }
+            if (_workingAsset.AssetType == MediaAssetType.Rotator)
+            {
+                if (_isNewUnsaved || string.IsNullOrWhiteSpace(_workingAsset.Id))
+                {
+                    EditorStatusFooter.Text = "Save the Rotator first to resolve and preview a member on the isolated PFL bus.";
+                    return;
+                }
+                var resolved = await _client.ResolveNextRotatorMemberAsync(_workingAsset.Id);
+                if (resolved == null) { EditorStatusFooter.Text = "⚠ Rotator has no playable members."; return; }
+                _isPreviewing = true;
+                var pfl = await _client.StartPrelistenAsync(resolved.Id, resolved.CueInMs);
+                if (pfl != null) _store?.UpdatePrelistenStatus(pfl);
+                EditorStatusFooter.Text = $"▶ Previewing resolved Rotator member '{resolved.Title}' on PFL bus.";
+                return;
+            }
 
-        _isPreviewing = true;
-        await _client.StartPrelistenAsync(_workingAsset.Id, _cursorMs);
-        EditorStatusFooter.Text = $"▶ Previewing '{_workingAsset.Title}' from {FormatPrecise(_cursorMs)} on isolated PFL output.";
+            if (_isNewUnsaved || string.IsNullOrWhiteSpace(_workingAsset.Id))
+            {
+                if (string.IsNullOrWhiteSpace(_workingAsset.FilePath) || !File.Exists(_workingAsset.FilePath))
+                {
+                    EditorStatusFooter.Text = "Record or import an audio file first to audition via the isolated PFL/Cue preview bus.";
+                    return;
+                }
+
+                string previewTitle = string.IsNullOrWhiteSpace(PropTitleBox.Text)
+                    ? Path.GetFileNameWithoutExtension(_workingAsset.FilePath)
+                    : PropTitleBox.Text.Trim();
+                var res = await _client.StartPrelistenFileWithResultAsync(_workingAsset.FilePath, previewTitle, _workingAsset.DurationMs, _cursorMs);
+                if (!res.Ok)
+                {
+                    _isPreviewing = false;
+                    EditorStatusFooter.Text = $"⚠ Preview failed: {res.Message}";
+                    return;
+                }
+                _isPreviewing = true;
+                if (res.Data != null) _store?.UpdatePrelistenStatus(res.Data);
+                EditorStatusFooter.Text = $"▶ Previewing unsaved take '{previewTitle}' from {FormatPrecise(_cursorMs)} on isolated PFL output.";
+                return;
+            }
+
+            _isPreviewing = true;
+            var savedPfl = await _client.StartPrelistenAsync(_workingAsset.Id, _cursorMs);
+            if (savedPfl != null) _store?.UpdatePrelistenStatus(savedPfl);
+            EditorStatusFooter.Text = $"▶ Previewing '{_workingAsset.Title}' from {FormatPrecise(_cursorMs)} on isolated PFL output.";
+        }
+        catch (Exception ex)
+        {
+            _isPreviewing = false;
+            EditorStatusFooter.Text = $"⚠ Preview error: {ex.Message}";
+        }
     }
+
+    private async void PreviewAudioBtn_Click(object sender, RoutedEventArgs e) =>
+        await PreviewWorkingAssetAsync();
 
     private async void StopAudioBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_client == null) return;
-        if (_recorderPollTimer.IsEnabled)
+        try
         {
-            _recorderPollTimer.Stop();
-            var st = await _client.StopRecordingAsync();
-            TimerModeLabel.Text = "RECORDING FINALIZED";
-            TimerModeLabel.Foreground = new SolidColorBrush(Color.FromRgb(74, 222, 128));
-            UpdateMeters(-96, -96, false);
-
-            if (_workingAsset != null && !string.IsNullOrWhiteSpace(st.StagingFilePath) && File.Exists(st.StagingFilePath))
+            if (_recorderPollTimer.IsEnabled)
             {
-                _workingAsset = _workingAsset with
-                {
-                    FilePath = st.StagingFilePath,
-                    OriginalFilename = System.IO.Path.GetFileName(st.StagingFilePath),
-                    DurationMs = st.RecordedDurationMs,
-                    EomMs = st.RecordedDurationMs,
-                    Format = "WAV",
-                    IsMissing = false
-                };
-                EomSecBox.Text = (st.RecordedDurationMs / 1000.0).ToString("F2", CultureInfo.InvariantCulture);
-                TimelineFileLabel.Text = st.StagingFilePath;
-                TotalTimerText.Text = $" / {FormatPrecise(st.RecordedDurationMs)}";
-                RedrawTimeline();
-                EditorStatusFooter.Text = $"✔ Finalized recording ({FormatPrecise(st.RecordedDurationMs)}). Review metadata and click Save Asset.";
-            }
-            return;
-        }
+                _recorderPollTimer.Stop();
+                var st = await _client.StopRecordingAsync();
+                TimerModeLabel.Text = "RECORDING FINALIZED";
+                TimerModeLabel.Foreground = new SolidColorBrush(Color.FromRgb(74, 222, 128));
+                UpdateMeters(-96, -96, false);
 
-        _isPreviewing = false;
-        await _client.StopPrelistenAsync();
-        TimerModeLabel.Text = "STOPPED";
-        TimerModeLabel.Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139));
-        UpdateMeters(-96, -96, false);
+                if (_workingAsset != null && !string.IsNullOrWhiteSpace(st.StagingFilePath) && File.Exists(st.StagingFilePath))
+                {
+                    _workingAsset = _workingAsset with
+                    {
+                        FilePath = st.StagingFilePath,
+                        OriginalFilename = System.IO.Path.GetFileName(st.StagingFilePath),
+                        DurationMs = st.RecordedDurationMs,
+                        EomMs = st.RecordedDurationMs,
+                        Format = "WAV",
+                        IsMissing = false
+                    };
+                    EomSecBox.Text = (st.RecordedDurationMs / 1000.0).ToString("F2", CultureInfo.InvariantCulture);
+                    TimelineFileLabel.Text = st.StagingFilePath;
+                    TotalTimerText.Text = $" / {FormatPrecise(st.RecordedDurationMs)}";
+                    RedrawTimeline();
+                    EditorStatusFooter.Text = $"✔ Finalized recording ({FormatPrecise(st.RecordedDurationMs)}). Preview or click Save Asset.";
+                }
+                return;
+            }
+
+            _isPreviewing = false;
+            var stopped = await _client.StopPrelistenAsync();
+            if (stopped != null) _store?.UpdatePrelistenStatus(stopped);
+            TimerModeLabel.Text = "STOPPED";
+            TimerModeLabel.Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139));
+            UpdateMeters(-96, -96, false);
+        }
+        catch (Exception ex)
+        {
+            EditorStatusFooter.Text = $"⚠ Stop error: {ex.Message}";
+        }
     }
 
     private void UpdateMeters(double leftDb, double rightDb, bool clip)
@@ -454,12 +523,19 @@ public partial class BroadcastAudioEditorWidget : UserControl
     private async void AutoCueDetectBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_client == null || _workingAsset == null || string.IsNullOrWhiteSpace(_workingAsset.FilePath)) return;
-        var res = await _client.DetectAutoCueAsync(_workingAsset.FilePath, -45.0);
-        if (!res.Ok) { EditorStatusFooter.Text = $"⚠ {res.Message}"; return; }
-        CueInSecBox.Text = (res.CueInMs / 1000.0).ToString("F2", CultureInfo.InvariantCulture);
-        EomSecBox.Text = (res.EomMs / 1000.0).ToString("F2", CultureInfo.InvariantCulture);
-        RedrawTimeline();
-        EditorStatusFooter.Text = $"✔ {res.Message}";
+        try
+        {
+            var res = await _client.DetectAutoCueAsync(_workingAsset.FilePath, -45.0);
+            if (!res.Ok) { EditorStatusFooter.Text = $"⚠ {res.Message}"; return; }
+            CueInSecBox.Text = (res.CueInMs / 1000.0).ToString("F2", CultureInfo.InvariantCulture);
+            EomSecBox.Text = (res.EomMs / 1000.0).ToString("F2", CultureInfo.InvariantCulture);
+            RedrawTimeline();
+            EditorStatusFooter.Text = $"✔ {res.Message}";
+        }
+        catch (Exception ex)
+        {
+            EditorStatusFooter.Text = $"⚠ Auto-Cue error: {ex.Message}";
+        }
     }
 
     // ================= HOURLY RESTRICTIONS DIALOG =================
@@ -546,28 +622,38 @@ public partial class BroadcastAudioEditorWidget : UserControl
     private async void ToolNormalizeBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_client == null || _workingAsset == null || string.IsNullOrWhiteSpace(_workingAsset.FilePath)) return;
-        if (!double.TryParse(NormTargetDbBox.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double targetDb))
-            targetDb = -1.0;
-
-        NormResultText.Text = "Normalizing audio (two-pass peak DSP)...";
-        var res = await _client.NormalizeAudioAsync(_workingAsset.FilePath, targetDb);
-        if (!res.Ok)
+        try
         {
-            NormResultText.Text = $"⚠ {res.Message}";
-            return;
-        }
+            if (!double.TryParse(NormTargetDbBox.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double targetDb))
+                targetDb = -1.0;
 
-        _workingAsset = _workingAsset with { FilePath = res.ProcessedFilePath, DurationMs = res.DurationMs, Format = "WAV" };
-        TimelineFileLabel.Text = res.ProcessedFilePath;
-        NormResultText.Text = $"✔ Peak {res.OriginalPeakDb:F1} dBFS → {res.NormalizedPeakDb:F1} dBFS (Gain {res.AppliedGainDb:+0.0;-0.0} dB). Click Save Asset to commit.";
-        EditorStatusFooter.Text = res.Message;
+            NormResultText.Text = "Normalizing audio (two-pass peak DSP)...";
+            var res = await _client.NormalizeAudioAsync(_workingAsset.FilePath, targetDb);
+            if (!res.Ok)
+            {
+                NormResultText.Text = $"⚠ {res.Message}";
+                return;
+            }
+
+            _workingAsset = _workingAsset with { FilePath = res.ProcessedFilePath, DurationMs = res.DurationMs, Format = "WAV" };
+            TimelineFileLabel.Text = res.ProcessedFilePath;
+            NormResultText.Text = $"✔ Peak {res.OriginalPeakDb:F1} dBFS → {res.NormalizedPeakDb:F1} dBFS (Gain {res.AppliedGainDb:+0.0;-0.0} dB). Click Save Asset to commit.";
+            EditorStatusFooter.Text = res.Message;
+        }
+        catch (Exception ex)
+        {
+            NormResultText.Text = $"⚠ Normalization error: {ex.Message}";
+        }
     }
 
     // ================= ROTATOR MEMBER MANAGEMENT =================
     private async void RotatorAddMemberBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_client == null) return;
-        var all = (await _client.GetMediaAsync()).Where(m => m.AssetType != MediaAssetType.Rotator && !m.IsMissing).ToList();
+        var sourceMedia = _store is { MediaLibrary.Count: > 0 }
+            ? _store.MediaLibrary
+            : await _client.GetMediaAsync();
+        var all = sourceMedia.Where(m => m.AssetType != MediaAssetType.Rotator && !m.IsMissing).ToList();
         var win = new Window { Title = "Add Library Asset to Rotator", Width = 440, Height = 340, WindowStartupLocation = WindowStartupLocation.CenterOwner, Owner = Window.GetWindow(this), Background = new SolidColorBrush(Color.FromRgb(14, 21, 34)), Foreground = Brushes.White };
         var root = new Grid { Margin = new Thickness(12) };
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -598,34 +684,49 @@ public partial class BroadcastAudioEditorWidget : UserControl
         }
     }
 
-    private void RotatorMoveUpBtn_Click(object sender, RoutedEventArgs e)
+    internal void ReindexRotatorMembers()
     {
-        int idx = RotatorMembersListBox.SelectedIndex;
-        if (idx <= 0) return;
+        for (int i = 0; i < _rotatorMembers.Count; i++)
+            _rotatorMembers[i] = _rotatorMembers[i] with { SortOrder = i };
+    }
+
+    internal void MoveRotatorMemberUp(int idx)
+    {
+        if (idx <= 0 || idx >= _rotatorMembers.Count) return;
         (_rotatorMembers[idx - 1], _rotatorMembers[idx]) = (_rotatorMembers[idx], _rotatorMembers[idx - 1]);
+        ReindexRotatorMembers();
         RotatorMembersListBox.ItemsSource = null;
         RotatorMembersListBox.ItemsSource = _rotatorMembers;
         RotatorMembersListBox.SelectedIndex = idx - 1;
     }
 
-    private void RotatorMoveDownBtn_Click(object sender, RoutedEventArgs e)
+    internal void MoveRotatorMemberDown(int idx)
     {
-        int idx = RotatorMembersListBox.SelectedIndex;
         if (idx < 0 || idx >= _rotatorMembers.Count - 1) return;
         (_rotatorMembers[idx + 1], _rotatorMembers[idx]) = (_rotatorMembers[idx], _rotatorMembers[idx + 1]);
+        ReindexRotatorMembers();
         RotatorMembersListBox.ItemsSource = null;
         RotatorMembersListBox.ItemsSource = _rotatorMembers;
         RotatorMembersListBox.SelectedIndex = idx + 1;
     }
 
-    private void RotatorRemoveMemberBtn_Click(object sender, RoutedEventArgs e)
+    internal void RemoveRotatorMemberAt(int idx)
     {
-        int idx = RotatorMembersListBox.SelectedIndex;
-        if (idx < 0) return;
+        if (idx < 0 || idx >= _rotatorMembers.Count) return;
         _rotatorMembers.RemoveAt(idx);
+        ReindexRotatorMembers();
         RotatorMembersListBox.ItemsSource = null;
         RotatorMembersListBox.ItemsSource = _rotatorMembers;
     }
+
+    private void RotatorMoveUpBtn_Click(object sender, RoutedEventArgs e) =>
+        MoveRotatorMemberUp(RotatorMembersListBox.SelectedIndex);
+
+    private void RotatorMoveDownBtn_Click(object sender, RoutedEventArgs e) =>
+        MoveRotatorMemberDown(RotatorMembersListBox.SelectedIndex);
+
+    private void RotatorRemoveMemberBtn_Click(object sender, RoutedEventArgs e) =>
+        RemoveRotatorMemberAt(RotatorMembersListBox.SelectedIndex);
 
     private async void RotatorResolveTestBtn_Click(object sender, RoutedEventArgs e)
     {
@@ -634,21 +735,31 @@ public partial class BroadcastAudioEditorWidget : UserControl
             EditorStatusFooter.Text = "Save the Rotator first to test rotation resolution.";
             return;
         }
-        var resolved = await _client.ResolveNextRotatorMemberAsync(_workingAsset.Id);
-        EditorStatusFooter.Text = resolved != null
-            ? $"✔ Next resolved playable member: '{resolved.Title}' ({resolved.MediaNumber})"
-            : "⚠ No eligible playable members available in this Rotator.";
+        try
+        {
+            var resolved = await _client.ResolveNextRotatorMemberAsync(_workingAsset.Id);
+            EditorStatusFooter.Text = resolved != null
+                ? $"✔ Next resolved playable member: '{resolved.Title}' ({resolved.MediaNumber})"
+                : "⚠ No eligible playable members available in this Rotator.";
+        }
+        catch (Exception ex)
+        {
+            EditorStatusFooter.Text = $"⚠ Rotator resolution error: {ex.Message}";
+        }
     }
 
     // ================= REVERT & SAVE =================
-    private void RevertBtn_Click(object sender, RoutedEventArgs e)
+    internal void RevertUnsavedChanges()
     {
         if (_originalSnapshot == null) return;
         _workingAsset = _originalSnapshot;
         _hourlyRestrictionsJson = _originalSnapshot.HourlyRestrictionsJson;
+        _rotatorMembers = _originalRotatorSnapshot.Select(m => m with { }).ToList();
         PopulateUiFromWorkingAsset();
         EditorStatusFooter.Text = "↺ Reverted unsaved changes to original state.";
     }
+
+    private void RevertBtn_Click(object sender, RoutedEventArgs e) => RevertUnsavedChanges();
 
     private async void SaveBtn_Click(object sender, RoutedEventArgs e)
     {
@@ -681,8 +792,8 @@ public partial class BroadcastAudioEditorWidget : UserControl
             mediaNum = $"{prefix}-{Random.Shared.Next(1000, 9999)}";
         }
 
-        DateTime? startUtc = RestStartDatePicker.SelectedDate?.Date.ToUniversalTime();
-        DateTime? stopUtc = RestEndDatePicker.SelectedDate?.Date.ToUniversalTime();
+        DateTime? startUtc = CombineLocalDateAndTimeToUtc(RestStartDatePicker.SelectedDate, RestStartTimeBox.Text, defaultEndOfDay: false);
+        DateTime? stopUtc = CombineLocalDateAndTimeToUtc(RestEndDatePicker.SelectedDate, RestEndTimeBox.Text, defaultEndOfDay: true);
 
         var toSave = _workingAsset with
         {
@@ -714,12 +825,15 @@ public partial class BroadcastAudioEditorWidget : UserControl
 
             if (saved.AssetType == MediaAssetType.Rotator)
             {
+                ReindexRotatorMembers();
                 _rotatorMembers = await _client.SaveRotatorMembersAsync(saved.Id, _rotatorMembers);
+                _originalRotatorSnapshot = _rotatorMembers.Select(m => m with { }).ToList();
             }
 
             _isNewUnsaved = false;
             _workingAsset = saved;
             _originalSnapshot = saved;
+            if (_store != null) await _store.RefreshMediaAsync();
             PopulateUiFromWorkingAsset();
             EditorStatusFooter.Text = $"✔ Saved '{saved.Title}' ({saved.MediaNumber}) to Media Library.";
             AssetSaved?.Invoke(saved);
@@ -728,6 +842,20 @@ public partial class BroadcastAudioEditorWidget : UserControl
         {
             MessageBox.Show($"Save failed:\n{ex.Message}", "Save Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
+    }
+
+    internal static DateTime? CombineLocalDateAndTimeToUtc(DateTime? selectedDate, string? hhmmText, bool defaultEndOfDay)
+    {
+        if (!selectedDate.HasValue) return null;
+        TimeSpan time = defaultEndOfDay ? new TimeSpan(23, 59, 0) : TimeSpan.Zero;
+        if (!string.IsNullOrWhiteSpace(hhmmText) &&
+            TimeSpan.TryParseExact(hhmmText.Trim(), new[] { @"hh\:mm", @"h\:mm", @"hh\:mm\:ss" }, CultureInfo.InvariantCulture, out var parsed) &&
+            parsed >= TimeSpan.Zero && parsed < TimeSpan.FromDays(1))
+        {
+            time = parsed;
+        }
+        var local = DateTime.SpecifyKind(selectedDate.Value.Date.Add(time), DateTimeKind.Local);
+        return local.ToUniversalTime();
     }
 
     private static long ParseSecMs(string text, long fallbackMs, long maxMs)

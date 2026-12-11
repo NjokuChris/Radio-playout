@@ -1,0 +1,56 @@
+<UserControl x:Class="KrystalPlayout.Desktop.Controls.BroadcastLogsWidget"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Border Background="{StaticResource PanelBgBrush}" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="6" Padding="12" Margin="6">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <!-- Header Tabs (Activity Log | Broadcast Playback Logs) + Filter + Refresh + Export -->
+            <DockPanel Grid.Row="0" Margin="0,0,0,10">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="LogsTabActivityBtn" Content="📋  ACTIVITY LOG" Background="#1E88E5" Foreground="White" Style="{StaticResource PanelTabButton}" Click="LogsTabActivityBtn_Click" />
+                    <Button x:Name="LogsTabPlaybackBtn" Content="📜  BROADCAST PLAYBACK LOGS (RTMS)" Background="#162030" Foreground="#94A3B8" Style="{StaticResource PanelTabButton}" Click="LogsTabPlaybackBtn_Click" />
+                </StackPanel>
+
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <TextBox x:Name="ActivityLogSearchBox" Width="210" Background="#080C12" Foreground="White" BorderBrush="#243145" Padding="8,4" Margin="0,0,6,0" VerticalContentAlignment="Center" TextChanged="ActivityLogSearchBox_TextChanged" ToolTip="Filter activity or playback log events..." />
+                    <Button Content="⬇ EXPORT CSV" Style="{StaticResource BroadcastTransportButton}" Padding="10,5" Margin="0,0,4,0" Click="ExportActivityLogsCsv_Click" />
+                    <Button Content="↻ REFRESH" Background="#1E5FA8" Foreground="White" Style="{StaticResource BroadcastTransportButton}" Padding="10,5" Click="RefreshLogs_Click" />
+                </StackPanel>
+            </DockPanel>
+
+            <!-- TAB 1: Real-Time Activity Log -->
+            <DataGrid x:Name="ActivityLogsDataGrid" Grid.Row="1" Visibility="Visible" RowHeight="26" FontSize="12" FontFamily="Consolas"
+                      ScrollViewer.HorizontalScrollBarVisibility="Visible" ScrollViewer.VerticalScrollBarVisibility="Auto">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="Date" Binding="{Binding LocalDate}" Width="96" />
+                    <DataGridTextColumn Header="Time" Binding="{Binding LocalTime}" Width="105" />
+                    <DataGridTextColumn Header="Title / Event" Binding="{Binding Title}" Width="320" MinWidth="180" />
+                    <DataGridTextColumn Header="Category" Binding="{Binding EntityType}" Width="100" />
+                    <DataGridTextColumn Header="Action" Binding="{Binding Action}" Width="155" />
+                    <DataGridTextColumn Header="User" Binding="{Binding Username}" Width="110" />
+                </DataGrid.Columns>
+            </DataGrid>
+
+            <!-- TAB 2: Verified Broadcast Playback & RTMS Transmission Logs -->
+            <DataGrid x:Name="PlaybackLogsDataGrid" Grid.Row="1" Visibility="Collapsed"
+                      ScrollViewer.HorizontalScrollBarVisibility="Visible" ScrollViewer.VerticalScrollBarVisibility="Auto">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="Started (UTC)" Binding="{Binding StartedAtUtc}" Width="170" />
+                    <DataGridTextColumn Header="Media #" Binding="{Binding MediaNumber}" Width="95" />
+                    <DataGridTextColumn Header="Title" Binding="{Binding MediaTitle}" Width="260" MinWidth="160" />
+                    <DataGridTextColumn Header="Artist / Client" Binding="{Binding MediaArtist}" Width="160" />
+                    <DataGridTextColumn Header="Category" Binding="{Binding MediaCategory}" Width="110" />
+                    <DataGridTextColumn Header="Played (ms)" Binding="{Binding PlayedDurationMs}" Width="95" />
+                    <DataGridTextColumn Header="Status" Binding="{Binding CompletionStatus}" Width="110" />
+                    <DataGridTextColumn Header="Source" Binding="{Binding PlaybackSource}" Width="135" />
+                    <DataGridTextColumn Header="Output Device" Binding="{Binding OutputDevice}" Width="210" />
+                    <DataGridTextColumn Header="RTMS Synced" Binding="{Binding SyncedToRtms}" Width="95" />
+                </DataGrid.Columns>
+            </DataGrid>
+        </Grid>
+    </Border>
+</UserControl>

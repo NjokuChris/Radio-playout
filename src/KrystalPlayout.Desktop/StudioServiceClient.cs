@@ -368,8 +368,8 @@ public sealed class StudioServiceClient : IAsyncDisposable
     public async Task<ApiResult<PlaybackTelemetryDto>> GetTelemetryWithResultAsync(CancellationToken ct = default) =>
         await ExecuteJsonAsync<PlaybackTelemetryDto>(t => _http.GetAsync("/api/v1/telemetry", t), DefaultTimeout, ct);
 
-    public async Task<PlaybackTelemetryDto?> GetTelemetryAsync() =>
-        (await GetTelemetryWithResultAsync()).Data;
+    public async Task<PlaybackTelemetryDto?> GetTelemetryAsync(CancellationToken ct = default) =>
+        (await GetTelemetryWithResultAsync(ct)).Data;
 
     public async Task<ApiResult<SystemHealthDto>> GetHealthWithResultAsync(CancellationToken ct = default) =>
         await ExecuteJsonAsync<SystemHealthDto>(t => _http.GetAsync("/api/v1/health", t), DefaultTimeout, ct);
@@ -380,8 +380,8 @@ public sealed class StudioServiceClient : IAsyncDisposable
     public async Task<ApiResult<List<QueueItemDto>>> GetQueueWithResultAsync(CancellationToken ct = default) =>
         await ExecuteJsonAsync<List<QueueItemDto>>(t => _http.GetAsync("/api/v1/queue", t), DefaultTimeout, ct);
 
-    public async Task<List<QueueItemDto>> GetQueueAsync() =>
-        (await GetQueueWithResultAsync()).Data ?? new();
+    public async Task<List<QueueItemDto>> GetQueueAsync(CancellationToken ct = default) =>
+        (await GetQueueWithResultAsync(ct)).Data ?? new();
 
     // ================= MEDIA LIBRARY =================
     public async Task<ApiResult<List<MediaItemDto>>> GetMediaWithResultAsync(string? search = null, int? categoryId = null, CancellationToken ct = default)
@@ -394,8 +394,8 @@ public sealed class StudioServiceClient : IAsyncDisposable
         return await ExecuteJsonAsync<List<MediaItemDto>>(t => _http.GetAsync(url, t), DefaultTimeout, ct);
     }
 
-    public async Task<List<MediaItemDto>> GetMediaAsync(string? search = null, int? categoryId = null) =>
-        (await GetMediaWithResultAsync(search, categoryId)).Data ?? new();
+    public async Task<List<MediaItemDto>> GetMediaAsync(string? search = null, int? categoryId = null, CancellationToken ct = default) =>
+        (await GetMediaWithResultAsync(search, categoryId, ct)).Data ?? new();
 
     public async Task<ApiResult<MediaItemDto>> ImportMediaFileWithResultAsync(MediaItemDto item, CancellationToken ct = default) =>
         await ExecuteJsonAsync<MediaItemDto>(t => _http.PostAsJsonAsync("/api/v1/media", item, t), DefaultTimeout, ct);

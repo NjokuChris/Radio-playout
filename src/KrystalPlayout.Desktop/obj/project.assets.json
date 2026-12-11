@@ -1,7 +1,7 @@
 {
-  "version": 3,
+  "version": 4,
   "targets": {
-    "net8.0-windows7.0": {
+    "net8.0-windows": {
       "Microsoft.AspNetCore.Connections.Abstractions/8.0.10": {
         "type": "package",
         "dependencies": {
@@ -782,7 +782,7 @@
     }
   },
   "projectFileDependencyGroups": {
-    "net8.0-windows7.0": [
+    "net8.0-windows": [
       "KrystalPlayout.Core >= 1.0.0",
       "KrystalPlayout.Shared >= 1.0.0",
       "Microsoft.AspNetCore.SignalR.Client >= 8.0.10",
@@ -795,11 +795,11 @@
   "project": {
     "version": "1.0.0",
     "restore": {
-      "projectUniqueName": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Desktop\\KrystalPlayout.Desktop.csproj",
+      "projectUniqueName": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Desktop\\KrystalPlayout.Desktop.csproj",
       "projectName": "KrystalPlayout.Desktop",
-      "projectPath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Desktop\\KrystalPlayout.Desktop.csproj",
+      "projectPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Desktop\\KrystalPlayout.Desktop.csproj",
       "packagesPath": "C:\\Users\\CHRIS\\.nuget\\packages\\",
-      "outputPath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Desktop\\obj\\",
+      "outputPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Desktop\\obj\\",
       "projectStyle": "PackageReference",
       "configFilePaths": [
         "C:\\Users\\CHRIS\\AppData\\Roaming\\NuGet\\NuGet.Config"
@@ -811,14 +811,15 @@
         "https://api.nuget.org/v3/index.json": {}
       },
       "frameworks": {
-        "net8.0-windows7.0": {
+        "net8.0-windows": {
+          "framework": "net8.0-windows7.0",
           "targetAlias": "net8.0-windows",
           "projectReferences": {
-            "c:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj": {
-              "projectPath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj"
+            "C:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj": {
+              "projectPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj"
             },
-            "c:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj": {
-              "projectPath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj"
+            "C:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj": {
+              "projectPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj"
             }
           }
         }
@@ -832,10 +833,12 @@
         "enableAudit": "true",
         "auditLevel": "low",
         "auditMode": "direct"
-      }
+      },
+      "SdkAnalysisLevel": "11.0.100"
     },
     "frameworks": {
-      "net8.0-windows7.0": {
+      "net8.0-windows": {
+        "framework": "net8.0-windows7.0",
         "targetAlias": "net8.0-windows",
         "dependencies": {
           "Microsoft.AspNetCore.SignalR.Client": {
@@ -858,6 +861,24 @@
         ],
         "assetTargetFallback": true,
         "warn": true,
+        "downloadDependencies": [
+          {
+            "name": "Microsoft.AspNetCore.App.Ref",
+            "version": "[8.0.34, 8.0.34]"
+          },
+          {
+            "name": "Microsoft.NETCore.App.Host.win-x64",
+            "version": "[8.0.34, 8.0.34]"
+          },
+          {
+            "name": "Microsoft.NETCore.App.Ref",
+            "version": "[8.0.34, 8.0.34]"
+          },
+          {
+            "name": "Microsoft.WindowsDesktop.App.Ref",
+            "version": "[8.0.34, 8.0.34]"
+          }
+        ],
         "frameworkReferences": {
           "Microsoft.NETCore.App": {
             "privateAssets": "all"
@@ -866,7 +887,7 @@
             "privateAssets": "none"
           }
         },
-        "runtimeIdentifierGraphPath": "C:\\Users\\CHRIS\\.dotnet\\sdk\\8.0.427/PortableRuntimeIdentifierGraph.json"
+        "runtimeIdentifierGraphPath": "C:\\Program Files\\dotnet\\sdk\\11.0.101/PortableRuntimeIdentifierGraph.json"
       }
     }
   }

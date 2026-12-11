@@ -28,3 +28,12 @@ C:\projects\radio_playout\artifacts\StudioApp14\KrystalPlayout.Shared.pdb
 C:\projects\radio_playout\artifacts\StudioApp15\KrystalPlayout.Shared.deps.json
 C:\projects\radio_playout\artifacts\StudioApp15\KrystalPlayout.Shared.dll
 C:\projects\radio_playout\artifacts\StudioApp15\KrystalPlayout.Shared.pdb
+c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_verify\Release\net8.0\KrystalPlayout.Shared.deps.json
+c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_verify\Release\net8.0\KrystalPlayout.Shared.dll
+c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_verify\Release\net8.0\KrystalPlayout.Shared.pdb
+c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_v2\Release\net8.0\KrystalPlayout.Shared.deps.json
+c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_v2\Release\net8.0\KrystalPlayout.Shared.dll
+c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_v2\Release\net8.0\KrystalPlayout.Shared.pdb
+c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22a\Release\net8.0\KrystalPlayout.Shared.deps.json
+c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22a\Release\net8.0\KrystalPlayout.Shared.dll
+c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22a\Release\net8.0\KrystalPlayout.Shared.pdb

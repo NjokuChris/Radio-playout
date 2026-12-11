@@ -15,7 +15,7 @@ public sealed record SchemaMigrationDto(int Version, string Name, string Applied
 
 public sealed class PlayoutRepository : IDisposable
 {
-    public const int CurrentSchemaVersion = 3;
+    public const int CurrentSchemaVersion = 4;
 
     private readonly string _dbFilePath;
     private readonly string _connectionString;
@@ -177,7 +177,12 @@ public sealed class PlayoutRepository : IDisposable
                     start_date TEXT NOT NULL,
                     end_date TEXT NOT NULL,
                     days_of_week_json TEXT NOT NULL DEFAULT '[]',
+                    weeks_of_month_json TEXT NOT NULL DEFAULT '[]',
                     hour_points_json TEXT NOT NULL DEFAULT '[]',
+                    competitor_group TEXT NULL,
+                    client_category_id INTEGER NULL,
+                    client_category_name TEXT NULL,
+                    exclusive_priority_one INTEGER NOT NULL DEFAULT 0,
                     priority INTEGER NOT NULL DEFAULT 5,
                     grace_period_sec INTEGER NOT NULL DEFAULT 900,
                     interrupt_policy INTEGER NOT NULL DEFAULT 0,
@@ -651,6 +656,19 @@ public sealed class PlayoutRepository : IDisposable
             await RecordSchemaMigrationAsync(conn, tx, 3, "003_operational_performance_indexes", "Added SQLite indexes on playback_logs, schedule_events, playback_queue, sync_queue, activity_logs, media_files, rotators, and VT versions.", ct);
         }
 
+        // Migration v4: P2.1 WeeksOfMonth & Priority 1 competitor group metadata on schedules
+        if (!applied.Contains(4))
+        {
+            var schCols = await GetTableColumnsAsync(conn, tx, "schedules", ct);
+            await EnsureColumnExistsAsync(conn, tx, schCols, "schedules", "weeks_of_month_json", "TEXT NOT NULL DEFAULT '[]'", ct);
+            await EnsureColumnExistsAsync(conn, tx, schCols, "schedules", "competitor_group", "TEXT NULL", ct);
+            await EnsureColumnExistsAsync(conn, tx, schCols, "schedules", "client_category_id", "INTEGER NULL", ct);
+            await EnsureColumnExistsAsync(conn, tx, schCols, "schedules", "client_category_name", "TEXT NULL", ct);
+            await EnsureColumnExistsAsync(conn, tx, schCols, "schedules", "exclusive_priority_one", "INTEGER NOT NULL DEFAULT 0", ct);
+
+            await RecordSchemaMigrationAsync(conn, tx, 4, "004_schedule_weeks_and_competitor_group", "Added weeks_of_month_json, competitor_group, client category metadata, and exclusive_priority_one to schedules.", ct);
+        }
+
         await using var userVerCmd = conn.CreateCommand();
         userVerCmd.Transaction = tx;
         userVerCmd.CommandText = $"PRAGMA user_version = {CurrentSchemaVersion};";
@@ -694,6 +712,7 @@ public sealed class PlayoutRepository : IDisposable
         }
         return list;
     }
+
 
     public async Task<int> GetSchemaUserVersionAsync(CancellationToken ct = default)
     {
@@ -809,6 +828,7 @@ public sealed class PlayoutRepository : IDisposable
             ("SilenceTimeoutSeconds", "15.0", "Silence", "Silence Duration Before Emergency Fallback"),
             ("SilenceAutoRecoveryEnabled", "true", "Silence", "Trigger Emergency Fallback Playlist on Silence"),
             ("TimeZoneId", "W. Central Africa Standard Time", "Scheduler", "Broadcast Station Time Zone"),
+            ("PriorityOneConflictMode", "NonCompetingCategory", "Scheduler", "Priority 1 conflict policy: NonCompetingCategory or StrictExclusive"),
             ("ApiEnabled", "true", "API", "Enable Local Krystal Playout REST & SignalR API"),
             ("ApiHost", "127.0.0.1", "API", "Local API Bind Address (127.0.0.1 or 0.0.0.0)"),
             ("ApiPort", "5188", "API", "Local HTTP REST & SignalR Port"),
@@ -1106,6 +1126,7 @@ public sealed class PlayoutRepository : IDisposable
         return list;
     }
 
+
     private static MediaItemDto ReadMediaItemFromReader(SqliteDataReader r)
     {
         string filePath = r.GetString(7);
@@ -1280,6 +1301,7 @@ public sealed class PlayoutRepository : IDisposable
 
 
 
+
     public async Task SaveQueueAsync(IEnumerable<QueueItemDto> queueItems, CancellationToken ct = default)
     {
         await _writeLock.WaitAsync(ct);
@@ -1428,6 +1450,7 @@ public sealed class PlayoutRepository : IDisposable
         }
         return list;
     }
+
 
 
 
@@ -1851,6 +1874,7 @@ public sealed class PlayoutRepository : IDisposable
         return list;
     }
 
+
     public async Task CancelObsoleteScheduledEventsForDateAsync(string scheduleId, string dateYyyyMmDd, IReadOnlySet<string> validTimesHhMm, CancellationToken ct = default)
     {
         await _writeLock.WaitAsync(ct);
@@ -1906,11 +1930,13 @@ public sealed class PlayoutRepository : IDisposable
             cmd.CommandText = @"
                 INSERT INTO schedules (
                     id, rtms_schedule_id, name, schedule_type, client_name, product_name, contract_number,
-                    media_id, playlist_id, start_date, end_date, days_of_week_json, hour_points_json,
+                    media_id, playlist_id, start_date, end_date, days_of_week_json, weeks_of_month_json, hour_points_json,
+                    competitor_group, client_category_id, client_category_name, exclusive_priority_one,
                     priority, grace_period_sec, interrupt_policy, status, created_at, updated_at
                 ) VALUES (
                     $id, $rtmsId, $name, $type, $client, $prod, $contract,
-                    $mid, $pid, $start, $end, $days, $hours,
+                    $mid, $pid, $start, $end, $days, $weeks, $hours,
+                    $compGroup, $catId, $catName, $exclP1,
                     $prio, $grace, $policy, $status, $now, $now
                 )
                 ON CONFLICT(id) DO UPDATE SET
@@ -1925,7 +1951,12 @@ public sealed class PlayoutRepository : IDisposable
                     start_date = excluded.start_date,
                     end_date = excluded.end_date,
                     days_of_week_json = excluded.days_of_week_json,
+                    weeks_of_month_json = excluded.weeks_of_month_json,
                     hour_points_json = excluded.hour_points_json,
+                    competitor_group = excluded.competitor_group,
+                    client_category_id = excluded.client_category_id,
+                    client_category_name = excluded.client_category_name,
+                    exclusive_priority_one = excluded.exclusive_priority_one,
                     priority = excluded.priority,
                     grace_period_sec = excluded.grace_period_sec,
                     interrupt_policy = excluded.interrupt_policy,
@@ -1944,7 +1975,12 @@ public sealed class PlayoutRepository : IDisposable
             cmd.Parameters.AddWithValue("$start", schedule.StartDate);
             cmd.Parameters.AddWithValue("$end", schedule.EndDate);
             cmd.Parameters.AddWithValue("$days", JsonSerializer.Serialize(schedule.DaysOfWeek));
+            cmd.Parameters.AddWithValue("$weeks", JsonSerializer.Serialize(schedule.WeeksOfMonth));
             cmd.Parameters.AddWithValue("$hours", JsonSerializer.Serialize(schedule.HourPoints));
+            cmd.Parameters.AddWithValue("$compGroup", string.IsNullOrWhiteSpace(schedule.CompetitorGroup) ? DBNull.Value : schedule.CompetitorGroup.Trim());
+            cmd.Parameters.AddWithValue("$catId", schedule.ClientCategoryId.HasValue ? schedule.ClientCategoryId.Value : DBNull.Value);
+            cmd.Parameters.AddWithValue("$catName", string.IsNullOrWhiteSpace(schedule.ClientCategoryName) ? DBNull.Value : schedule.ClientCategoryName.Trim());
+            cmd.Parameters.AddWithValue("$exclP1", schedule.ExclusivePriorityOne ? 1 : 0);
             cmd.Parameters.AddWithValue("$prio", schedule.Priority);
             cmd.Parameters.AddWithValue("$grace", schedule.GracePeriodSec);
             cmd.Parameters.AddWithValue("$policy", (int)schedule.InterruptPolicy);
@@ -1965,7 +2001,8 @@ public sealed class PlayoutRepository : IDisposable
         cmd.CommandText = @"
             SELECT id, rtms_schedule_id, name, schedule_type, client_name, product_name, contract_number,
                    media_id, playlist_id, start_date, end_date, days_of_week_json, hour_points_json,
-                   priority, grace_period_sec, interrupt_policy, status
+                   priority, grace_period_sec, interrupt_policy, status,
+                   weeks_of_month_json, competitor_group, client_category_id, client_category_name, exclusive_priority_one
             FROM schedules
             ORDER BY priority DESC, name ASC;
         ";
@@ -1976,6 +2013,7 @@ public sealed class PlayoutRepository : IDisposable
         {
             var days = JsonSerializer.Deserialize<List<string>>(r.GetString(11)) ?? new List<string>();
             var hours = JsonSerializer.Deserialize<List<string>>(r.GetString(12)) ?? new List<string>();
+            var weeks = r.IsDBNull(17) ? new List<string>() : ParseWeeksOfMonthJson(r.GetString(17));
             list.Add(new ScheduleDto
             {
                 Id = r.GetString(0),
@@ -1990,17 +2028,47 @@ public sealed class PlayoutRepository : IDisposable
                 StartDate = r.GetString(9),
                 EndDate = r.GetString(10),
                 DaysOfWeek = days,
+                WeeksOfMonth = weeks,
                 HourPoints = hours,
                 Priority = r.GetInt32(13),
                 GracePeriodSec = r.GetInt32(14),
                 InterruptPolicy = (ScheduleInterruptPolicy)r.GetInt32(15),
-                Status = r.GetString(16)
+                Status = r.GetString(16),
+                CompetitorGroup = r.IsDBNull(18) ? null : r.GetString(18),
+                ClientCategoryId = r.IsDBNull(19) ? null : r.GetInt32(19),
+                ClientCategoryName = r.IsDBNull(20) ? null : r.GetString(20),
+                ExclusivePriorityOne = !r.IsDBNull(21) && r.GetInt32(21) == 1
             });
         }
         return list;
     }
 
-
+    private static List<string> ParseWeeksOfMonthJson(string json)
+    {
+        var result = new List<string>();
+        if (string.IsNullOrWhiteSpace(json)) return result;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return result;
+            foreach (var el in doc.RootElement.EnumerateArray())
+            {
+                if (el.ValueKind == JsonValueKind.String)
+                {
+                    string? s = el.GetString();
+                    if (!string.IsNullOrWhiteSpace(s))
+                        result.Add(StationClock.TryNormalizeWeekToken(s, out var canonical) ? canonical : s.Trim());
+                }
+                else if (el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out int num))
+                {
+                    string numStr = num.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    result.Add(StationClock.TryNormalizeWeekToken(numStr, out var canonical) ? canonical : numStr);
+                }
+            }
+        }
+        catch { }
+        return result;
+    }
 
     public async Task<bool> TryInsertOrGetScheduleEventAsync(ScheduleEventDto ev, CancellationToken ct = default)
     {
@@ -2112,6 +2180,7 @@ public sealed class PlayoutRepository : IDisposable
         }
         return list;
     }
+
 
 
 
@@ -2232,6 +2301,7 @@ public sealed class PlayoutRepository : IDisposable
         return list;
     }
 
+
     public async Task<List<CartwallPageDto>> GetCartwallPagesAsync(CancellationToken ct = default)
     {
         await using var conn = OpenConnection();
@@ -2258,6 +2328,7 @@ public sealed class PlayoutRepository : IDisposable
         }
         return list;
     }
+
 
     public async Task<(bool Ok, string Message, CartwallPageDto? Page)> CreateCartwallPageAsync(string name, string description = "", string createdBy = "STUDIO_OP", UserRole role = UserRole.Administrator, CancellationToken ct = default)
     {
@@ -2944,6 +3015,7 @@ public sealed class PlayoutRepository : IDisposable
         return list;
     }
 
+
     public async Task MarkDeletedItemRestoredAsync(string deletedId, CancellationToken ct = default)
     {
         await _writeLock.WaitAsync(ct);
@@ -3023,6 +3095,7 @@ public sealed class PlayoutRepository : IDisposable
         }
         return list;
     }
+
 
     public async Task<LibrarySearchResultDto> SearchMediaLibraryPagedAsync(
         string? query = null,
@@ -3448,6 +3521,7 @@ public sealed class PlayoutRepository : IDisposable
         return list;
     }
 
+
     public async Task SaveRotatorMembersAsync(string rotatorMediaId, IReadOnlyList<RotatorMemberDto> members, string operatedBy = "STUDIO_OP", CancellationToken ct = default)
     {
         await _writeLock.WaitAsync(ct);
@@ -3641,6 +3715,7 @@ public sealed class PlayoutRepository : IDisposable
         }
         return list;
     }
+
 
     public async Task<SaveVoiceTrackResponseDto> SaveVoiceTrackSessionAsync(SaveVoiceTrackRequestDto req, CancellationToken ct = default)
     {

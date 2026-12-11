@@ -123,6 +123,7 @@ public sealed class CartwallButtonVm : INotifyPropertyChanged
 
 public partial class BroadcastCartwallWidget : UserControl
 {
+    private StudioStateStore? _store;
     private StudioServiceClient? _client;
     private List<CartwallPageDto> _pages = new();
     private List<CartWallItemDto> _buttons = new();
@@ -153,9 +154,50 @@ public partial class BroadcastCartwallWidget : UserControl
     /// </summary>
     public event Func<string, Task>? WorkflowRequested;
 
+    /// <summary>
+    /// Fires when the operator triggers right-click PFL/Cue on a Cartwall pad so the PFL deck opens and syncs.
+    /// </summary>
+    public event Func<string, string?, long, Task>? CueFileRequested;
+
     public BroadcastCartwallWidget()
     {
         InitializeComponent();
+    }
+
+    public void AttachStateStore(StudioStateStore store, string username = "STUDIO_OP")
+    {
+        if (_store != null)
+        {
+            _store.TelemetryChanged -= OnStoreTelemetryChanged;
+            _store.SelectedLibraryAssetChanged -= OnStoreSelectedLibraryAssetChanged;
+            _store.DomainStateChanged -= OnStoreDomainStateChanged;
+        }
+
+        _store = store;
+        AttachServiceClient(store.Client, store.CurrentRole, username);
+
+        _store.TelemetryChanged += OnStoreTelemetryChanged;
+        _store.SelectedLibraryAssetChanged += OnStoreSelectedLibraryAssetChanged;
+        _store.DomainStateChanged += OnStoreDomainStateChanged;
+
+        SetSelectedLibraryAsset(_store.SelectedLibraryAsset);
+        if (_store.Telemetry != null)
+            OnLiveTelemetryUpdated(_store.Telemetry);
+    }
+
+    private void OnStoreTelemetryChanged(PlaybackTelemetryDto telemetry) =>
+        Dispatcher.BeginInvoke(() => OnLiveTelemetryUpdated(telemetry));
+
+    private void OnStoreSelectedLibraryAssetChanged(MediaItemDto? asset) =>
+        Dispatcher.BeginInvoke(() => SetSelectedLibraryAsset(asset));
+
+    private void OnStoreDomainStateChanged(DomainStateChangedDto change)
+    {
+        if (string.Equals(change.Domain, "cartwall", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(change.Domain, "reconnect", StringComparison.OrdinalIgnoreCase))
+        {
+            _ = Dispatcher.InvokeAsync(RefreshAsync);
+        }
     }
 
     public void AttachServiceClient(StudioServiceClient client, UserRole role = UserRole.Administrator, string username = "STUDIO_OP")
@@ -525,8 +567,10 @@ public partial class BroadcastCartwallWidget : UserControl
     private async void StopAllBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_client == null) return;
-        await _client.StopAllCartsAsync();
-        CartwallStatusText.Text = "Stopped all Cartwall audio channels.";
+        var res = await _client.StopAllCartsWithResultAsync();
+        CartwallStatusText.Text = res.Ok
+            ? "Stopped all Cartwall audio channels (On-Air deck unaffected)."
+            : $"⚠ Stop All failed: {res.Message}";
     }
 
     private void IndexBtn_Click(object sender, RoutedEventArgs e)
@@ -848,19 +892,33 @@ public partial class BroadcastCartwallWidget : UserControl
             playStop.Click += async (_, _) =>
             {
                 if (item.IsPlaying)
-                    await _client.StopCartAsync(item.Id, item.FadeOutMs);
+                {
+                    var res = await _client.StopCartWithResultAsync(item.Id, item.FadeOutMs);
+                    CartwallStatusText.Text = res.Ok ? $"Fading out '{vm.Label1}'..." : $"⚠ Stop failed: {res.Message}";
+                }
                 else
-                    await _client.TriggerCartAsync(item.Id, item.BankNumber);
+                {
+                    var res = await _client.TriggerCartWithResultAsync(item.Id, item.BankNumber);
+                    CartwallStatusText.Text = res.Ok ? $"Triggered '{vm.Label1}' on {item.OutputRoute}." : $"⚠ Trigger failed: {res.Message}";
+                }
             };
             menu.Items.Add(playStop);
 
             var pfl = new MenuItem { Header = "🎧 Cue / Prelisten (PFL Headphones)" };
             pfl.Click += async (_, _) =>
             {
-                var res = await _client.StartPrelistenFileWithResultAsync(item.FilePath, item.Label, item.DurationMs);
-                CartwallStatusText.Text = res.Ok
-                    ? $"🎧 Prelistening '{vm.Label1}' on PFL / Cue headphones."
-                    : $"⚠ Prelisten failed: {res.Message}";
+                if (CueFileRequested != null)
+                {
+                    await CueFileRequested.Invoke(item.FilePath, item.Label, item.DurationMs);
+                    CartwallStatusText.Text = $"🎧 Prelistening '{vm.Label1}' on PFL / Cue headphones.";
+                }
+                else
+                {
+                    var res = await _client.StartPrelistenFileWithResultAsync(item.FilePath, item.Label, item.DurationMs);
+                    CartwallStatusText.Text = res.Ok
+                        ? $"🎧 Prelistening '{vm.Label1}' on PFL / Cue headphones."
+                        : $"⚠ Prelisten failed: {res.Message}";
+                }
             };
             menu.Items.Add(pfl);
 
@@ -1057,7 +1115,7 @@ public partial class BroadcastCartwallWidget : UserControl
         }
     }
 
-    private async Task<MediaItemDto?> ImportAudioFileToLibraryAsync(string filePath)
+    internal async Task<MediaItemDto?> ImportAudioFileToLibraryAsync(string filePath)
     {
         if (_client == null || !File.Exists(filePath)) return null;
         string name = Path.GetFileNameWithoutExtension(filePath);
@@ -1069,15 +1127,35 @@ public partial class BroadcastCartwallWidget : UserControl
             artist = name[..dash].Trim();
             title = name[(dash + 3)..].Trim();
         }
-        return await _client.ImportMediaFileAsync(new MediaItemDto
+
+        // Resolve the Jingles category dynamically (fallback CategoryId = 3; never 2 which is Advertisements)
+        int jinglesCategoryId = 3;
+        string jinglesCategoryName = "Jingles";
+        try
+        {
+            var cats = await _client.GetMediaCategoriesAsync();
+            var match = cats.FirstOrDefault(c => string.Equals(c.Name, "Jingles", StringComparison.OrdinalIgnoreCase) ||
+                                                 string.Equals(c.Code, "JNG", StringComparison.OrdinalIgnoreCase));
+            if (match != null && match.Id > 0)
+            {
+                jinglesCategoryId = match.Id;
+                jinglesCategoryName = match.Name;
+            }
+        }
+        catch { }
+
+        var imported = await _client.ImportMediaFileAsync(new MediaItemDto
         {
             Title = title,
             Artist = artist,
             FilePath = filePath,
-            CategoryId = 2,
-            CategoryName = "Jingles",
+            CategoryId = jinglesCategoryId,
+            CategoryName = jinglesCategoryName,
             CategoryColorHex = "#1E40AF"
         });
+        if (imported != null && _store != null)
+            await _store.RefreshMediaAsync();
+        return imported;
     }
 
     private async Task BrowseAndAssignAudioFileAsync(CartWallItemDto slot)
@@ -1097,7 +1175,10 @@ public partial class BroadcastCartwallWidget : UserControl
     private async Task OpenQuickAssignDialogAsync(CartWallItemDto slot)
     {
         if (_client == null) return;
-        var allMedia = (await _client.GetMediaAsync()).Where(m => !m.IsMissing).OrderBy(m => m.Title).ToList();
+        var sourceMedia = _store is { MediaLibrary.Count: > 0 }
+            ? _store.MediaLibrary
+            : await _client.GetMediaAsync();
+        var allMedia = sourceMedia.Where(m => !m.IsMissing).OrderBy(m => m.Title).ToList();
 
         var win = new Window
         {

@@ -23,11 +23,13 @@ public sealed class VoiceTrackerPlaylistRow
 
 public partial class BroadcastVoiceTrackerWidget : UserControl
 {
+    private StudioStateStore? _store;
     private StudioServiceClient? _client;
     private string _stationName = "Krystal 99.5 FM";
     private UserRole _currentRole = UserRole.Administrator;
     private List<QueueItemDto> _liveQueue = new();
     private List<MediaItemDto> _mediaCache = new();
+    private bool _embeddedCartwallEventsWired;
 
     private QueueItemDto? _currentVtEntry;
     private QueueItemDto? _prevEntry;
@@ -59,6 +61,8 @@ public partial class BroadcastVoiceTrackerWidget : UserControl
 
     public event Action<VoiceTrackSessionDto>? VoiceTrackSaved;
     public event Action<string>? StatusMessageChanged;
+    public event Func<string, Task>? EmbeddedCartWorkflowRequested;
+    public event Func<string, string?, long, Task>? CueFileRequested;
 
     public VoiceTrackSessionState CurrentState => _state;
 
@@ -73,6 +77,65 @@ public partial class BroadcastVoiceTrackerWidget : UserControl
         };
     }
 
+    public void AttachStateStore(StudioStateStore store)
+    {
+        if (_store != null)
+        {
+            _store.TelemetryChanged -= OnStoreTelemetryChanged;
+            _store.QueueChanged -= OnStoreQueueChanged;
+            _store.MediaLibraryChanged -= OnStoreMediaLibraryChanged;
+            _store.StationNameChanged -= OnStoreStationNameChanged;
+        }
+
+        _store = store;
+        _client = store.Client;
+        _stationName = string.IsNullOrWhiteSpace(store.StationName) ? "Krystal 99.5 FM" : store.StationName.Trim();
+        _destinationStation = _stationName;
+        _currentRole = store.CurrentRole;
+        HeaderStationText.Text = _stationName.ToUpperInvariant();
+        DistStationBox.Text = _stationName;
+        DistributionQuickText.Text = $"Dest: {_destinationStation}";
+
+        EmbeddedCartwallWidget.AttachStateStore(store);
+        WireEmbeddedCartwallEventsOnce();
+
+        _store.TelemetryChanged += OnStoreTelemetryChanged;
+        _store.QueueChanged += OnStoreQueueChanged;
+        _store.MediaLibraryChanged += OnStoreMediaLibraryChanged;
+        _store.StationNameChanged += OnStoreStationNameChanged;
+
+        OnLiveQueueUpdated(_store.LiveQueue.ToList());
+        UpdateMediaLibrary(_store.MediaLibrary);
+        if (_store.Telemetry != null)
+            OnLiveTelemetryUpdated(_store.Telemetry);
+
+        _ = LoadInputDevicesAsync();
+    }
+
+    private void WireEmbeddedCartwallEventsOnce()
+    {
+        if (_embeddedCartwallEventsWired) return;
+        _embeddedCartwallEventsWired = true;
+        EmbeddedCartwallWidget.WorkflowRequested += wf =>
+            EmbeddedCartWorkflowRequested != null ? EmbeddedCartWorkflowRequested.Invoke(wf) : Task.CompletedTask;
+        EmbeddedCartwallWidget.InsertAssetSelected += asset =>
+            _store?.SetSelectedLibraryAsset(asset);
+        EmbeddedCartwallWidget.CueFileRequested += (filePath, title, durMs) =>
+            CueFileRequested != null ? CueFileRequested.Invoke(filePath, title, durMs) : Task.CompletedTask;
+    }
+
+    private void OnStoreTelemetryChanged(PlaybackTelemetryDto telemetry) =>
+        Dispatcher.BeginInvoke(() => OnLiveTelemetryUpdated(telemetry));
+
+    private void OnStoreQueueChanged(IReadOnlyList<QueueItemDto> queue) =>
+        Dispatcher.BeginInvoke(() => OnLiveQueueUpdated(queue.ToList()));
+
+    private void OnStoreMediaLibraryChanged(IReadOnlyList<MediaItemDto> media) =>
+        Dispatcher.BeginInvoke(() => UpdateMediaLibrary(media));
+
+    private void OnStoreStationNameChanged(string stationName) =>
+        Dispatcher.BeginInvoke(() => UpdateStationIdentity(stationName));
+
     public void AttachServiceClient(StudioServiceClient client, string stationName, UserRole role = UserRole.Administrator)
     {
         _client = client;
@@ -83,6 +146,7 @@ public partial class BroadcastVoiceTrackerWidget : UserControl
         DistStationBox.Text = _stationName;
         DistributionQuickText.Text = $"Dest: {_destinationStation}";
         EmbeddedCartwallWidget.AttachServiceClient(client, role);
+        WireEmbeddedCartwallEventsOnce();
         _ = LoadInputDevicesAsync();
     }
 
@@ -107,6 +171,17 @@ public partial class BroadcastVoiceTrackerWidget : UserControl
         UpdatePrevNextButtonStates();
     }
 
+    public void UpdateMediaLibrary(IReadOnlyList<MediaItemDto> media)
+    {
+        _mediaCache = media.ToList();
+        if (_prevEntry != null)
+            _prevMedia = _mediaCache.FirstOrDefault(m => m.Id == _prevEntry.MediaId) ?? _prevMedia;
+        if (_nextEntry != null)
+            _nextMedia = _mediaCache.FirstOrDefault(m => m.Id == _nextEntry.MediaId) ?? _nextMedia;
+    }
+
+    public Task RefreshEmbeddedCartwallAsync() => EmbeddedCartwallWidget.RefreshAsync();
+
     /// <summary>
     /// Driven by 50ms real SignalR telemetry from KrystalPlayoutService.
     /// Monitors isolated PFL/Cue playback position for automatic EOM recording trigger (Stage 1 -> Stage 2)
@@ -114,7 +189,8 @@ public partial class BroadcastVoiceTrackerWidget : UserControl
     /// </summary>
     public void OnLiveTelemetryUpdated(PlaybackTelemetryDto telemetry)
     {
-        EmbeddedCartwallWidget.OnLiveTelemetryUpdated(telemetry);
+        if (_store == null)
+            EmbeddedCartwallWidget.OnLiveTelemetryUpdated(telemetry);
 
         if (_currentVtEntry == null) return;
         var pfl = telemetry.Prelisten;
@@ -161,9 +237,12 @@ public partial class BroadcastVoiceTrackerWidget : UserControl
     {
         if (_client == null) return;
         if (latestQueue != null) _liveQueue = latestQueue;
+        else if (_store is { LiveQueue.Count: > 0 }) _liveQueue = _store.LiveQueue.ToList();
         else _liveQueue = await _client.GetQueueAsync();
 
-        _mediaCache = await _client.GetMediaAsync();
+        _mediaCache = _store is { MediaLibrary.Count: > 0 }
+            ? _store.MediaLibrary.ToList()
+            : await _client.GetMediaAsync();
 
         int idx = _liveQueue.FindIndex(q => q.Id == playlistEntryId);
         if (idx < 0)
@@ -583,6 +662,8 @@ public partial class BroadcastVoiceTrackerWidget : UserControl
         ShowSavedNotification("Successfully saved VT entry.");
         WorkflowFeedbackText.Text = $"✔ Saved v{result.Session.ActiveVersionNumber} • {result.Session.DistributionMessage}";
         StatusMessageChanged?.Invoke($"Successfully saved VT entry '{result.Session.Title}' (v{result.Session.ActiveVersionNumber}).");
+        if (_store != null)
+            await Task.WhenAll(_store.RefreshQueueAsync(), _store.RefreshMediaAsync());
         VoiceTrackSaved?.Invoke(result.Session);
         return true;
     }
@@ -617,8 +698,25 @@ public partial class BroadcastVoiceTrackerWidget : UserControl
         await LoadVoiceTrackEntryAsync(vts[curIdx + 1].Id, _liveQueue);
     }
 
+    private async Task<bool> ConfirmUnsavedTakeBeforeSwitchAsync()
+    {
+        if (!_hasUnsavedTake) return true;
+        var choice = MessageBox.Show(
+            "You have an unsaved Voice Track take or transition edit.\n\n• Click YES to save before switching.\n• Click NO to discard unsaved changes.\n• Click CANCEL to stay on this slot.",
+            "Unsaved Voice Track Changes",
+            MessageBoxButton.YesNoCancel,
+            MessageBoxImage.Warning,
+            MessageBoxResult.Yes);
+
+        if (choice == MessageBoxResult.Cancel) return false;
+        if (choice == MessageBoxResult.Yes) return await SaveCurrentVoiceTrackAsync();
+        return true;
+    }
+
     private async void PrevVtBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (!await ConfirmUnsavedTakeBeforeSwitchAsync()) return;
+
         var vts = _liveQueue.Where(q => q.IsVoiceTrack).ToList();
         if (vts.Count == 0)
         {
@@ -639,7 +737,9 @@ public partial class BroadcastVoiceTrackerWidget : UserControl
     private async void EmptyLoadFirstVtBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_client == null) return;
-        _liveQueue = await _client.GetQueueAsync();
+        _liveQueue = _store is { LiveQueue.Count: > 0 }
+            ? _store.LiveQueue.ToList()
+            : await _client.GetQueueAsync();
         var firstVt = _liveQueue.FirstOrDefault(q => q.IsVoiceTrack);
         if (firstVt == null)
         {
@@ -726,6 +826,12 @@ public partial class BroadcastVoiceTrackerWidget : UserControl
     {
         if (SlideUpPlaylistGrid.SelectedItem is VoiceTrackerPlaylistRow row && row.IsVoiceTrack)
         {
+            if (_currentVtEntry != null && row.QueueItemId == _currentVtEntry.Id)
+            {
+                CloseSlideUpOverlay();
+                return;
+            }
+            if (!await ConfirmUnsavedTakeBeforeSwitchAsync()) return;
             CloseSlideUpOverlay();
             await LoadVoiceTrackEntryAsync(row.QueueItemId, _liveQueue);
         }
@@ -762,6 +868,10 @@ public partial class BroadcastVoiceTrackerWidget : UserControl
             {
                 var wf = await _client.GetMediaWaveformAsync(_loadedSession.ActiveMediaId, 110);
                 _vtPeaks = wf?.Peaks ?? Array.Empty<double>();
+            }
+            else if (!string.IsNullOrWhiteSpace(_activeRecordingPath) && File.Exists(_activeRecordingPath))
+            {
+                _vtPeaks = ExtractLocalWavPeaks(_activeRecordingPath, 110);
             }
             else _vtPeaks = Array.Empty<double>();
 
@@ -906,11 +1016,82 @@ public partial class BroadcastVoiceTrackerWidget : UserControl
         WorkflowFeedbackText.Text = "↺ Reverted segue transition settings to last saved state.";
     }
 
+    internal static double[] ExtractLocalWavPeaks(string filePath, int bins)
+    {
+        if (bins <= 0 || string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+            return Array.Empty<double>();
+        try
+        {
+            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            if (fs.Length <= 44) return Array.Empty<double>();
+            // Skip standard 44-byte RIFF/WAVE header (or locate "data" chunk if present)
+            using var br = new BinaryReader(fs);
+            long dataOffset = 44;
+            long dataLength = fs.Length - 44;
+            if (fs.Length >= 12)
+            {
+                fs.Position = 12;
+                while (fs.Position + 8 <= fs.Length)
+                {
+                    string chunkId = new string(br.ReadChars(4));
+                    int chunkSize = br.ReadInt32();
+                    if (chunkSize < 0) break;
+                    if (chunkId == "data")
+                    {
+                        dataOffset = fs.Position;
+                        dataLength = Math.Min(chunkSize, fs.Length - fs.Position);
+                        break;
+                    }
+                    fs.Position = Math.Min(fs.Length, fs.Position + chunkSize + (chunkSize & 1));
+                }
+            }
+
+            long totalSamples = dataLength / 2;
+            if (totalSamples <= 0) return Array.Empty<double>();
+
+            double[] peaks = new double[bins];
+            long samplesPerBin = Math.Max(1, totalSamples / bins);
+            byte[] buf = new byte[Math.Min(65536, Math.Max(2048, (int)Math.Min(int.MaxValue, samplesPerBin * 2)))];
+            fs.Position = dataOffset;
+
+            long sampleIdx = 0;
+            long remaining = dataLength;
+            while (remaining > 1)
+            {
+                int toRead = (int)Math.Min(buf.Length, remaining);
+                toRead -= toRead & 1;
+                int read = fs.Read(buf, 0, toRead);
+                if (read < 2) break;
+                remaining -= read;
+
+                for (int i = 0; i + 1 < read; i += 2)
+                {
+                    short sample = BitConverter.ToInt16(buf, i);
+                    double amp = Math.Abs(sample == short.MinValue ? 1.0 : sample / 32768.0);
+                    int bin = (int)Math.Min(bins - 1, sampleIdx / samplesPerBin);
+                    if (amp > peaks[bin]) peaks[bin] = amp;
+                    sampleIdx++;
+                }
+            }
+            return peaks;
+        }
+        catch
+        {
+            return Array.Empty<double>();
+        }
+    }
+
     private async void SegPreviewBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_client == null || !HasPlayableTake()) return;
         long.TryParse(SegVtStartBox.Text, out long vs);
-        await _client.StartPrelistenFileAsync(_activeRecordingPath, VtTitleBox.Text.Trim(), _recordedDurationMs, Math.Max(0, vs));
+        var res = await _client.StartPrelistenFileWithResultAsync(_activeRecordingPath, VtTitleBox.Text.Trim(), _recordedDurationMs, Math.Max(0, vs));
+        if (!res.Ok)
+        {
+            WorkflowFeedbackText.Text = $"⚠ Preview failed: {res.Message}";
+            return;
+        }
+        if (res.Data != null) _store?.UpdatePrelistenStatus(res.Data);
         SetState(VoiceTrackSessionState.Previewing);
         BluePreviewBtnText.Text = "STOP PFL";
     }

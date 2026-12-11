@@ -103,12 +103,13 @@ public sealed class BroadcastScheduleEvaluatorTests : IDisposable
         {
             Id = "SCH-P1", Name = "Pod Leader Ad", ScheduleType = "Commercial", MediaId = "AD-1",
             StartDate = "2026-12-01", EndDate = "2026-12-31", DaysOfWeek = new() { "Tue" }, HourPoints = new() { "10:00" },
+            CompetitorGroup = "TELCO",
             Priority = 1, Status = "active"
         };
         await _repo.UpsertScheduleAsync(leader);
 
-        // Another Priority 1 at 10:00 must trigger RTMS Priority 1 Conflict Checkmate!
-        var conflictCandidate = leader with { Id = "SCH-P1-DUP", Name = "Conflicting Leader" };
+        // Another Priority 1 in the SAME CompetitorGroup at 10:00 must trigger Priority 1 Conflict Checkmate!
+        var conflictCandidate = leader with { Id = "SCH-P1-DUP", Name = "Conflicting Leader", CompetitorGroup = "telco" };
         string? conflict = await _evaluator.CheckPriorityOneConflictAsync(conflictCandidate);
         Assert.NotNull(conflict);
         Assert.Contains("Priority 1 Conflict", conflict);
@@ -180,6 +181,236 @@ public sealed class BroadcastScheduleEvaluatorTests : IDisposable
         var tomorrowEvents = await _evaluator.MaterializeDailyScheduleEventsAsync(new DateTime(2026, 12, 10, 9, 55, 0));
         Assert.Single(tomorrowEvents);
         Assert.Equal("10:00", tomorrowEvents[0].ScheduledTime);
+    }
+
+    [Fact]
+    public async Task P21_PriorityOneRules_NonCompetingVsStrictExclusive_WeeksOfMonth_AndHourSetIntersection()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string wav = Path.Combine(_tempDir, "p21_spot.wav");
+        await File.WriteAllBytesAsync(wav, new byte[128]);
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "AD-P21", MediaNumber = "ADV-P21", Title = "P21 Ad", CategoryId = 2, FilePath = wav, DurationMs = 30000 });
+
+        await _repo.SetSettingAsync("PriorityOneConflictMode", "NonCompetingCategory", "TEST");
+
+        // 1. Existing P1 with empty CompetitorGroup and ClientCategoryId = 4
+        var emptyGroup1 = new ScheduleDto
+        {
+            Id = "P21-E1", Name = "Empty Group Brand 1", ClientName = "Client 1", ProductName = "Bread",
+            MediaId = "AD-P21", StartDate = "2026-12-01", EndDate = "2026-12-31",
+            DaysOfWeek = new() { "Wed" }, WeeksOfMonth = new() { "1st", "2nd" }, HourPoints = new() { "08:00", "10:00" },
+            ClientCategoryId = 4, CompetitorGroup = null, Priority = 1, Status = "active"
+        };
+        await _repo.UpsertScheduleAsync(emptyGroup1);
+
+        // Another P1 sharing general ClientCategoryId = 4 AND also empty CompetitorGroup -> MUST NOT conflict
+        var emptyGroup2 = emptyGroup1 with { Id = "P21-E2", Name = "Empty Group Brand 2", ClientName = "Client 2", ProductName = "Soap", HourPoints = new() { "10:00", "12:00" } };
+        Assert.Null(await _evaluator.CheckPriorityOneConflictAsync(emptyGroup2));
+        await _repo.UpsertScheduleAsync(emptyGroup2);
+
+        // 2. Non-competing competitor groups (TELCO vs BEVERAGE) -> ALLOWED
+        var telco = new ScheduleDto
+        {
+            Id = "P21-TELCO", Name = "Telco 5G", ClientName = "Telco", ProductName = "5G",
+            MediaId = "AD-P21", StartDate = "2026-12-01", EndDate = "2026-12-31",
+            DaysOfWeek = new() { "Thu" }, WeeksOfMonth = new() { "1", "2nd" }, HourPoints = new() { "09:00", "11:00" },
+            CompetitorGroup = "TELCO", Priority = 1, Status = "active"
+        };
+        await _repo.UpsertScheduleAsync(telco);
+
+        var beverage = telco with { Id = "P21-BEV", Name = "Beverage Cola", CompetitorGroup = "BEVERAGE", HourPoints = new() { "11:00", "15:00" } };
+        Assert.Null(await _evaluator.CheckPriorityOneConflictAsync(beverage));
+
+        // 3. Disjoint WeeksOfMonth ([3rd, 4th] vs [1, 2nd]) -> NO conflict
+        var telcoWeek3 = telco with { Id = "P21-TELCO-W3", WeeksOfMonth = new() { "3rd", "4th" }, CompetitorGroup = "telco" };
+        Assert.Null(await _evaluator.CheckPriorityOneConflictAsync(telcoWeek3));
+
+        // 4. Same CompetitorGroup intersecting only on single hour slot (11:00) -> CONFLICT
+        var rivalTelco = telco with { Id = "P21-TELCO-RIVAL", CompetitorGroup = "telco", WeeksOfMonth = new() { "2", "4th" }, HourPoints = new() { "11:00", "17:00" } };
+        string? groupConflict = await _evaluator.CheckPriorityOneConflictAsync(rivalTelco);
+        Assert.NotNull(groupConflict);
+        Assert.Contains("TELCO", groupConflict, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("11:00", groupConflict);
+
+        // 5. StrictExclusive mode rejects intersecting Priority 1 regardless of CompetitorGroup
+        await _repo.SetSettingAsync("PriorityOneConflictMode", "StrictExclusive", "TEST");
+        string? strictConflict = await _evaluator.CheckPriorityOneConflictAsync(beverage);
+        Assert.NotNull(strictConflict);
+        Assert.Contains("StrictExclusive", strictConflict);
+    }
+
+    [Fact]
+    public async Task P21_MaterializeEvents_EnforcesWeeksOfMonth_AndConvertsViaStationClock()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string wav = Path.Combine(_tempDir, "p21_tz.wav");
+        await File.WriteAllBytesAsync(wav, new byte[128]);
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "AD-TZ", MediaNumber = "ADV-TZ", Title = "TZ Ad", CategoryId = 2, FilePath = wav, DurationMs = 30000 });
+
+        var nyClock = new StationClock("America/New_York");
+        var nyEval = new BroadcastScheduleEvaluator(_repo, nyClock);
+
+        await _repo.UpsertScheduleAsync(new ScheduleDto
+        {
+            Id = "SCH-DST-WEEK2",
+            Name = "Week 2 Spring Gap Spot",
+            ScheduleType = "Commercial",
+            MediaId = "AD-TZ",
+            StartDate = "2026-03-01",
+            EndDate = "2026-03-31",
+            DaysOfWeek = new() { "Sun" },
+            WeeksOfMonth = new() { "2nd" }, // March 8, 2026 is Sunday of Week 2; March 1 is Week 1
+            HourPoints = new() { "02:30" }, // Spring-forward gap in America/New_York
+            Priority = 1,
+            Status = "active"
+        });
+
+        // Sunday March 1 (Week 1) must materialize 0 events
+        Assert.Empty(await nyEval.MaterializeDailyScheduleEventsAsync(new DateTime(2026, 3, 1, 1, 0, 0)));
+
+        // Sunday March 8 (Week 2) must materialize 1 event and map invalid 02:30 to 07:00 UTC without throwing
+        var week2Events = await nyEval.MaterializeDailyScheduleEventsAsync(new DateTime(2026, 3, 8, 1, 0, 0));
+        Assert.Single(week2Events);
+        Assert.Equal(new DateTime(2026, 3, 8, 7, 0, 0, DateTimeKind.Utc), week2Events[0].ScheduledTimestampUtc);
+    }
+
+    [Fact]
+    public async Task P21_WeeksOfMonth_Parity_EmptyPartialLastAndInvalidValues()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string wav = Path.Combine(_tempDir, "p21_weeks.wav");
+        await File.WriteAllBytesAsync(wav, new byte[128]);
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "AD-W", MediaNumber = "ADV-W", Title = "Weeks Ad", CategoryId = 2, FilePath = wav, DurationMs = 30000 });
+        await _repo.SetSettingAsync("PriorityOneConflictMode", "NonCompetingCategory", "TEST");
+
+        // Partial trailing week: Feb 2026 has 28 days -> Feb 22..28 is BOTH "4th" AND "Last"
+        await _repo.UpsertScheduleAsync(new ScheduleDto
+        {
+            Id = "SCH-LAST", Name = "Feb Last Week", ScheduleType = "Commercial", MediaId = "AD-W",
+            StartDate = "2026-02-01", EndDate = "2026-02-28",
+            DaysOfWeek = new() { "Wed" }, WeeksOfMonth = new() { "Last" }, HourPoints = new() { "10:00" },
+            CompetitorGroup = "AUTO", Priority = 1, Status = "active"
+        });
+
+        // Invalid non-empty token must materialize ZERO events (never widen to all weeks!)
+        await _repo.UpsertScheduleAsync(new ScheduleDto
+        {
+            Id = "SCH-INVALID-W", Name = "Invalid Week Token", ScheduleType = "Commercial", MediaId = "AD-W",
+            StartDate = "2026-02-01", EndDate = "2026-02-28",
+            DaysOfWeek = new() { "Wed" }, WeeksOfMonth = new() { "bogus", "99" }, HourPoints = new() { "11:00" },
+            CompetitorGroup = "AUTO", Priority = 1, Status = "active"
+        });
+
+        // Empty WeeksOfMonth = matches ALL weeks
+        await _repo.UpsertScheduleAsync(new ScheduleDto
+        {
+            Id = "SCH-EMPTY-W", Name = "All Weeks", ScheduleType = "Commercial", MediaId = "AD-W",
+            StartDate = "2026-02-01", EndDate = "2026-02-28",
+            DaysOfWeek = new() { "Wed" }, WeeksOfMonth = new(), HourPoints = new() { "12:00" },
+            Priority = 2, Status = "active"
+        });
+
+        // Wed Feb 18 (day 18 = 3rd week): SCH-EMPTY-W matches; SCH-LAST & SCH-INVALID-W do NOT match
+        var feb18 = await _evaluator.MaterializeDailyScheduleEventsAsync(new DateTime(2026, 2, 18, 9, 0, 0));
+        Assert.Single(feb18);
+        Assert.Equal("SCH-EMPTY-W", feb18[0].ScheduleId);
+
+        // Wed Feb 25 (day 25 = 4th AND inside last 7 days of Feb = Last): SCH-LAST + SCH-EMPTY-W match; SCH-INVALID-W still 0
+        var feb25 = await _evaluator.MaterializeDailyScheduleEventsAsync(new DateTime(2026, 2, 25, 9, 0, 0));
+        Assert.Equal(2, feb25.Count);
+        Assert.Contains(feb25, e => e.ScheduleId == "SCH-LAST");
+        Assert.DoesNotContain(feb25, e => e.ScheduleId == "SCH-INVALID-W");
+
+        // Conflict parity: "4th" intersects "Last" on Feb 25 -> MUST conflict!
+        var feb4thCandidate = new ScheduleDto
+        {
+            Id = "SCH-4TH-CAND", Name = "Feb 4th Rival", ScheduleType = "Commercial", MediaId = "AD-W",
+            StartDate = "2026-02-01", EndDate = "2026-02-28",
+            DaysOfWeek = new() { "Wed" }, WeeksOfMonth = new() { "4th" }, HourPoints = new() { "10:00" },
+            CompetitorGroup = "AUTO", Priority = 1, Status = "active"
+        };
+        Assert.NotNull(await _evaluator.CheckPriorityOneConflictAsync(feb4thCandidate));
+    }
+
+    [Fact]
+    public async Task P21_ConcurrentTimeZoneUpdate_DuringSingleEvaluationCycle_IsAtomicAndNeverMixesZones()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string wav = Path.Combine(_tempDir, "p21_atomic.wav");
+        await File.WriteAllBytesAsync(wav, new byte[128]);
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "AD-ATM", MediaNumber = "ADV-ATM", Title = "Atomic Ad", CategoryId = 2, FilePath = wav, DurationMs = 30000 });
+
+        for (int s = 0; s < 15; s++)
+        {
+            await _repo.UpsertScheduleAsync(new ScheduleDto
+            {
+                Id = $"SCH-ATOMIC-{s}",
+                Name = $"Atomic Spot {s}",
+                ScheduleType = "Commercial",
+                MediaId = "AD-ATM",
+                StartDate = "2026-12-01",
+                EndDate = "2026-12-31",
+                DaysOfWeek = new() { "Thu" },
+                HourPoints = new() { "10:00", "14:00", "18:00" },
+                Priority = 2,
+                Status = "active"
+            });
+        }
+
+        var sharedClock = new StationClock("Africa/Lagos");
+        var eval = new BroadcastScheduleEvaluator(_repo, sharedClock);
+        using var stopCts = new CancellationTokenSource();
+
+        // Concurrently mutate timezone continuously between +01:00 and -05:00 while evaluating
+        var writerTask = Task.Run(() =>
+        {
+            int flip = 0;
+            while (!stopCts.IsCancellationRequested)
+            {
+                sharedClock.TrySetTimeZone((flip++ % 2 == 0) ? "America/New_York" : "Africa/Lagos");
+            }
+        });
+
+        try
+        {
+            var evalDay = new DateTime(2026, 12, 10, 9, 0, 0);
+            for (int cycle = 0; cycle < 15; cycle++)
+            {
+                // Fresh DB or reuse unique IDs? MaterializeDailyScheduleEventsAsync uses INSERT OR IGNORE, so wipe schedule_events per pass
+                await _repo.PurgeAllOperationalAndDemoRecordsAsync();
+                await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "AD-ATM", MediaNumber = "ADV-ATM", Title = "Atomic Ad", CategoryId = 2, FilePath = wav, DurationMs = 30000 });
+                for (int s = 0; s < 15; s++)
+                {
+                    await _repo.UpsertScheduleAsync(new ScheduleDto
+                    {
+                        Id = $"SCH-ATOMIC-{s}", Name = $"Atomic Spot {s}", ScheduleType = "Commercial", MediaId = "AD-ATM",
+                        StartDate = "2026-12-01", EndDate = "2026-12-31", DaysOfWeek = new() { "Thu" },
+                        HourPoints = new() { "10:00", "14:00", "18:00" }, Priority = 2, Status = "active"
+                    });
+                }
+
+                var events = await eval.MaterializeDailyScheduleEventsAsync(evalDay);
+                Assert.Equal(45, events.Count);
+
+                // Every single event within this one cycle must have been converted with the EXACT SAME offset (-1h or +5h)!
+                var distinctOffsets = events
+                    .Select(e =>
+                    {
+                        var localT = evalDay.Date.Add(TimeSpan.ParseExact(e.ScheduledTime, @"hh\:mm", null));
+                        return (e.ScheduledTimestampUtc - localT).TotalHours;
+                    })
+                    .Distinct()
+                    .ToList();
+
+                Assert.Single(distinctOffsets);
+                Assert.True(distinctOffsets[0] is -1.0 or 5.0);
+            }
+        }
+        finally
+        {
+            stopCts.Cancel();
+            await writerTask;
+        }
     }
 
     public void Dispose()

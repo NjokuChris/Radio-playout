@@ -166,3 +166,9 @@ public enum VoiceTrackDistributionStatus
     RequiresAttention = 4
 }
 
+public enum PriorityOneConflictMode
+{
+    NonCompetingCategory = 0,
+    StrictExclusive = 1
+}
+

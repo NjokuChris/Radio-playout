@@ -16,7 +16,10 @@ public sealed class PlayoutOrchestrator : IDisposable
     private readonly PlayoutRepository _repository;
     private readonly BroadcastScheduleEvaluator _scheduler;
     private readonly NowPlayingExporter _nowPlayingExporter;
+    private readonly StationClock _stationClock;
     private readonly SemaphoreSlim _queueLock = new(1, 1);
+
+    public StationClock StationClock => _stationClock;
     private readonly ConcurrentDictionary<string, string> _activeAlerts = new();
 
     private List<QueueItemDto> _queue = new();
@@ -47,12 +50,14 @@ public sealed class PlayoutOrchestrator : IDisposable
         IAudioEngine audioEngine,
         PlayoutRepository repository,
         BroadcastScheduleEvaluator scheduler,
-        NowPlayingExporter? nowPlayingExporter = null)
+        NowPlayingExporter? nowPlayingExporter = null,
+        StationClock? stationClock = null)
     {
         _audioEngine = audioEngine;
         _repository = repository;
         _scheduler = scheduler;
         _nowPlayingExporter = nowPlayingExporter ?? new NowPlayingExporter(repository);
+        _stationClock = stationClock ?? scheduler.Clock;
 
         _audioEngine.PlaybackStarted += OnEnginePlaybackStarted;
         _audioEngine.PlaybackCompleted += OnEnginePlaybackCompleted;
@@ -73,6 +78,9 @@ public sealed class PlayoutOrchestrator : IDisposable
         {
             OperatingMode = mode;
         }
+
+        string? savedTz = await _repository.GetSettingAsync("TimeZoneId", ct);
+        _stationClock.TrySetTimeZone(savedTz);
 
         string? repTrack = await _repository.GetSettingAsync("RepeatTrackEnabled", ct);
         if (bool.TryParse(repTrack, out bool rt)) RepeatTrackEnabled = rt;
@@ -267,7 +275,7 @@ public sealed class PlayoutOrchestrator : IDisposable
             {
                 OriginalItemId = removed.Id,
                 PlaylistId = "__ON_AIR__",
-                PlaylistDate = DateTime.Now.ToString("yyyy-MM-dd"),
+                PlaylistDate = _stationClock.TodayDateString,
                 OriginalPosition = removed.Position,
                 MediaId = removed.MediaId,
                 MediaNumber = removed.MediaNumber,
@@ -980,7 +988,7 @@ public sealed class PlayoutOrchestrator : IDisposable
 
     public async Task<(string SpokenPhrase, long DurationMs)> TriggerTimeAnnouncementAsync(DateTime? customTime = null, string triggeredBy = "OPERATOR", CancellationToken ct = default)
     {
-        DateTime targetTime = customTime ?? DateTime.Now;
+        DateTime targetTime = customTime ?? _stationClock.Now;
         DateTime startedAtUtc = DateTime.UtcNow;
 
         var (phrase, filePath, durationMs) = await _audioEngine.PlayTimeAnnouncementAsync(targetTime, TimeAnnouncerConfig, ct);
@@ -1049,7 +1057,7 @@ public sealed class PlayoutOrchestrator : IDisposable
         if (!TimeAnnouncerConfig.Enabled || TimeAnnouncerConfig.Interval == TimeAnnouncementInterval.Disabled)
             return "Disabled";
 
-        var now = DateTime.Now;
+        var now = _stationClock.Now;
         int intervalMin = (int)TimeAnnouncerConfig.Interval;
         int nextMin = ((now.Minute / intervalMin) + 1) * intervalMin;
         DateTime nextBoundary = nextMin >= 60
@@ -1096,7 +1104,7 @@ public sealed class PlayoutOrchestrator : IDisposable
 
     private void ReindexQueuePositions()
     {
-        DateTime cursor = DateTime.Now.AddMilliseconds(Math.Max(0, _audioEngine.RemainingMs));
+        DateTime cursor = _stationClock.Now.AddMilliseconds(Math.Max(0, _audioEngine.RemainingMs));
         for (int i = 0; i < _queue.Count; i++)
         {
             var q = _queue[i];

@@ -24,17 +24,24 @@ public sealed class RtmsIntegrationAdapter
 {
     private readonly HttpClient _httpClient;
     private readonly PlayoutRepository _repository;
+    private readonly StationClock _stationClock;
     private readonly string _commercialMediaStorageDir;
     private string? _sanctumBearerToken;
 
     public bool IsOnline { get; private set; }
     public DateTime? LastSuccessfulSyncUtc { get; private set; }
     public string LastStatusMessage { get; private set; } = "Standby (Local Autonomous Mode)";
+    public StationClock Clock => _stationClock;
 
-    public RtmsIntegrationAdapter(HttpClient httpClient, PlayoutRepository repository, string? commercialMediaStorageDir = null)
+    public RtmsIntegrationAdapter(
+        HttpClient httpClient,
+        PlayoutRepository repository,
+        string? commercialMediaStorageDir = null,
+        StationClock? stationClock = null)
     {
         _httpClient = httpClient;
         _repository = repository;
+        _stationClock = stationClock ?? new StationClock();
         _commercialMediaStorageDir = commercialMediaStorageDir ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
             "KrystalTechnologies",
@@ -110,6 +117,11 @@ public sealed class RtmsIntegrationAdapter
         int mediaDownloaded = 0;
         int outboundSynced = 0;
 
+        // Hydrate persisted station timezone before contacting RTMS so outages/invalid responses preserve last valid config.
+        string? savedTz = await _repository.GetSettingAsync("TimeZoneId", ct);
+        if (!string.IsNullOrWhiteSpace(savedTz))
+            _stationClock.TrySetTimeZone(savedTz);
+
         try
         {
             // 1. Check RTMS health endpoint: GET /api/health (short 5s timeout so offline detection stays snappy)
@@ -127,6 +139,9 @@ public sealed class RtmsIntegrationAdapter
             }
 
             IsOnline = true;
+
+            // 1b. Sync Authoritative Station Settings (Timezone + Priority 1 Conflict Mode), preserving last valid local value if unavailable or invalid.
+            await SyncStationSettingsFromRtmsAsync(baseUrl, ct);
 
             // 2. Pull Approved Advertising Schedules: GET /api/schedules
             using var schedRes = await _httpClient.GetAsync($"{baseUrl}/schedules", ct);
@@ -168,10 +183,40 @@ public sealed class RtmsIntegrationAdapter
 
                         string clientName = "Commercial Advertiser";
                         string contractNumber = $"CNT-{rtmsScheduleId}";
+                        int? clientCategoryId = null;
+                        string? clientCategoryName = null;
+                        string? competitorGroup = GetOptionalString(item, "competitor_group");
+                        bool exclusivePriorityOne = TryGetBooleanProperty(item, "exclusive_priority_one");
+
                         if (item.TryGetProperty("client", out var clientObj) && clientObj.ValueKind == JsonValueKind.Object)
                         {
                             clientName = GetStringOrDefault(clientObj, "name", clientName);
                             contractNumber = GetStringOrDefault(clientObj, "contract_number", contractNumber);
+                            if (clientObj.TryGetProperty("category_id", out var catIdP) && catIdP.TryGetInt32(out int cid))
+                                clientCategoryId = cid;
+                            if (clientObj.TryGetProperty("category", out var catObj) && catObj.ValueKind == JsonValueKind.Object)
+                                clientCategoryName = GetOptionalString(catObj, "name");
+                            if (string.IsNullOrWhiteSpace(competitorGroup))
+                                competitorGroup = GetOptionalString(clientObj, "competitor_group");
+                        }
+
+                        var weeksOfMonth = new List<string>();
+                        if (item.TryGetProperty("weeks_of_month", out var weeksArr) && weeksArr.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var w in weeksArr.EnumerateArray())
+                            {
+                                if (w.ValueKind == JsonValueKind.Number && w.TryGetInt32(out int wVal))
+                                {
+                                    string numStr = wVal.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                                    weeksOfMonth.Add(StationClock.TryNormalizeWeekToken(numStr, out var canonical) ? canonical : numStr);
+                                }
+                                else if (w.ValueKind == JsonValueKind.String)
+                                {
+                                    string? sVal = w.GetString();
+                                    if (!string.IsNullOrWhiteSpace(sVal))
+                                        weeksOfMonth.Add(StationClock.TryNormalizeWeekToken(sVal, out var canonical) ? canonical : sVal.Trim());
+                                }
+                            }
                         }
 
                         var days = new List<string>();
@@ -294,8 +339,13 @@ public sealed class RtmsIntegrationAdapter
                             StartDate = startDate,
                             EndDate = endDate,
                             DaysOfWeek = days.Count > 0 ? days : new List<string> { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" },
+                            WeeksOfMonth = weeksOfMonth.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
                             // Never fabricate a bogus "08:00" spot when hour_points is empty!
                             HourPoints = hours,
+                            CompetitorGroup = competitorGroup,
+                            ClientCategoryId = clientCategoryId,
+                            ClientCategoryName = clientCategoryName,
+                            ExclusivePriorityOne = exclusivePriorityOne,
                             Priority = priority,
                             GracePeriodSec = 900,
                             InterruptPolicy = ScheduleInterruptPolicy.WaitForCurrentTrack,
@@ -389,10 +439,20 @@ public sealed class RtmsIntegrationAdapter
                     continue;
                 }
 
-                string airDate = log.StartedAtUtc.ToLocalTime().ToString("yyyy-MM-dd");
-                string airTime = log.StartedAtUtc.ToLocalTime().ToString("HH:mm:ss");
+                DateTime utcStartedAt = log.StartedAtUtc.Kind == DateTimeKind.Utc
+                    ? log.StartedAtUtc
+                    : log.StartedAtUtc.Kind == DateTimeKind.Local
+                        ? log.StartedAtUtc.ToUniversalTime()
+                        : DateTime.SpecifyKind(log.StartedAtUtc, DateTimeKind.Utc);
+
+                var clockSnapshot = _stationClock.CaptureSnapshot();
+                DateTime stationStartedAt = _stationClock.ToStationLocal(utcStartedAt, clockSnapshot.Zone);
+                string utcDate = utcStartedAt.ToString("yyyy-MM-dd");
+                string utcTime = utcStartedAt.ToString("HH:mm:ss");
+                string stationLocalDate = stationStartedAt.ToString("yyyy-MM-dd");
+                string stationLocalTime = stationStartedAt.ToString("HH:mm:ss");
                 string scheduledTime = string.IsNullOrWhiteSpace(log.ScheduledTime)
-                    ? log.StartedAtUtc.ToLocalTime().ToString("HH:mm")
+                    ? stationStartedAt.ToString("HH:mm")
                     : log.ScheduledTime;
 
                 string actualFileName = $"{log.MediaNumber}_{log.MediaTitle}";
@@ -419,7 +479,7 @@ public sealed class RtmsIntegrationAdapter
 
                 var requestPayload = new
                 {
-                    date = airDate,
+                    date = utcDate,
                     idempotency_key = item.IdempotencyKey,
                     items = new[]
                     {
@@ -428,7 +488,7 @@ public sealed class RtmsIntegrationAdapter
                             rtms_schedule_id = log.RtmsScheduleId,
                             schedule_event_id = log.ScheduleEventId,
                             contract_number = log.ContractNumber,
-                            air_time = $"{airDate} {airTime}",
+                            air_time = $"{utcDate} {utcTime}",
                             scheduled_time = scheduledTime,
                             product_name = log.MediaTitle,
                             media_number = log.MediaNumber,
@@ -436,7 +496,11 @@ public sealed class RtmsIntegrationAdapter
                             client_name = string.IsNullOrWhiteSpace(log.ClientName) ? log.MediaArtist : log.ClientName,
                             duration = actualDurationSec,
                             status = rtmsStatus,
-                            is_actual_playout = actuallyAiredFull
+                            is_actual_playout = actuallyAiredFull,
+                            station_local_date = stationLocalDate,
+                            station_local_time = stationLocalTime,
+                            station_local_datetime = $"{stationLocalDate} {stationLocalTime}",
+                            station_timezone = clockSnapshot.TimeZoneId
                         }
                     }
                 };
@@ -466,6 +530,50 @@ public sealed class RtmsIntegrationAdapter
         return syncedCount;
     }
 
+    private async Task SyncStationSettingsFromRtmsAsync(string baseUrl, CancellationToken ct)
+    {
+        try
+        {
+            using var res = await _httpClient.GetAsync($"{baseUrl}/station-settings", ct);
+            if (!res.IsSuccessStatusCode)
+                return;
+
+            using var doc = await JsonDocument.ParseAsync(await res.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+            var root = doc.RootElement;
+            JsonElement container = root.TryGetProperty("data", out var dataProp) && dataProp.ValueKind == JsonValueKind.Object
+                ? dataProp
+                : (root.TryGetProperty("setting", out var settingProp) && settingProp.ValueKind == JsonValueKind.Object
+                    ? settingProp
+                    : root);
+
+            string? rtmsTz = GetOptionalString(container, "timezone")
+                             ?? (root.TryGetProperty("setting", out var sObj) && sObj.ValueKind == JsonValueKind.Object
+                                 ? GetOptionalString(sObj, "timezone")
+                                 : null);
+
+            if (!string.IsNullOrWhiteSpace(rtmsTz) && StationClock.TryResolveTimeZone(rtmsTz, out var resolvedTz))
+            {
+                _stationClock.TrySetTimeZone(resolvedTz.Id);
+                await _repository.SetSettingAsync("TimeZoneId", resolvedTz.Id, "RTMS_SYNC", ct);
+            }
+
+            string? conflictMode = GetOptionalString(container, "priority_one_conflict_mode")
+                                   ?? (root.TryGetProperty("setting", out var sObj2) && sObj2.ValueKind == JsonValueKind.Object
+                                       ? GetOptionalString(sObj2, "priority_one_conflict_mode")
+                                       : null);
+
+            if (!string.IsNullOrWhiteSpace(conflictMode) &&
+                Enum.TryParse<PriorityOneConflictMode>(conflictMode.Trim(), ignoreCase: true, out var parsedMode))
+            {
+                await _repository.SetSettingAsync("PriorityOneConflictMode", parsedMode.ToString(), "RTMS_SYNC", ct);
+            }
+        }
+        catch
+        {
+            // Preserve last valid local timezone and conflict mode when RTMS is unreachable or malformed.
+        }
+    }
+
     private static string GetStringOrDefault(JsonElement el, string propName, string defaultValue)
     {
         if (el.TryGetProperty(propName, out var p) && p.ValueKind == JsonValueKind.String)
@@ -473,6 +581,29 @@ public sealed class RtmsIntegrationAdapter
             return p.GetString() ?? defaultValue;
         }
         return defaultValue;
+    }
+
+    private static string? GetOptionalString(JsonElement el, string propName)
+    {
+        if (el.TryGetProperty(propName, out var p) && p.ValueKind == JsonValueKind.String)
+        {
+            string? val = p.GetString();
+            return string.IsNullOrWhiteSpace(val) ? null : val.Trim();
+        }
+        return null;
+    }
+
+    private static bool TryGetBooleanProperty(JsonElement el, string propName)
+    {
+        if (!el.TryGetProperty(propName, out var p)) return false;
+        return p.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            JsonValueKind.Number => p.TryGetInt32(out int i) && i != 0,
+            JsonValueKind.String => bool.TryParse(p.GetString(), out bool b) ? b : string.Equals(p.GetString(), "1", StringComparison.Ordinal),
+            _ => false
+        };
     }
 }
 

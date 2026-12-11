@@ -708,10 +708,10 @@ public sealed class PlayoutRepositoryTests : IDisposable
         Assert.False(string.IsNullOrWhiteSpace(migratedRepo.LastPreMigrationBackupPath));
         Assert.True(File.Exists(migratedRepo.LastPreMigrationBackupPath));
 
-        // 2. Migrations v1..v3 recorded and PRAGMA user_version == 3
+        // 2. Migrations v1..v4 recorded and PRAGMA user_version == 4
         var migrations = await migratedRepo.GetAppliedSchemaMigrationsAsync();
-        Assert.Equal(new[] { 1, 2, 3 }, migrations.Select(m => m.Version).ToArray());
-        Assert.Equal(3, await migratedRepo.GetSchemaUserVersionAsync());
+        Assert.Equal(new[] { 1, 2, 3, 4 }, migrations.Select(m => m.Version).ToArray());
+        Assert.Equal(PlayoutRepository.CurrentSchemaVersion, await migratedRepo.GetSchemaUserVersionAsync());
 
         // 3. Legacy data & queue row preserved cleanly
         var legacyMedia = await migratedRepo.GetMediaByIdAsync("LEG-1");
@@ -725,7 +725,7 @@ public sealed class PlayoutRepositoryTests : IDisposable
         await migratedRepo.PurgeAllOperationalAndDemoRecordsAsync();
         Assert.Empty(await migratedRepo.GetMediaLibraryAsync());
         Assert.Empty(await migratedRepo.GetQueueAsync());
-        Assert.Equal(3, (await migratedRepo.GetAppliedSchemaMigrationsAsync()).Count);
+        Assert.Equal(4, (await migratedRepo.GetAppliedSchemaMigrationsAsync()).Count);
         var (adminOk, _, _, _) = await migratedRepo.AuthenticateUserAsync("admin", "KrystalAdmin!2026");
         Assert.True(adminOk);
     }

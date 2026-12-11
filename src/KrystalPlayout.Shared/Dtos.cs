@@ -1,4 +1,43 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
 namespace KrystalPlayout.Shared;
+
+public sealed class FlexibleStringListJsonConverter : JsonConverter<List<string>>
+{
+    public override List<string> Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        var list = new List<string>();
+        if (reader.TokenType == JsonTokenType.Null)
+            return list;
+        if (reader.TokenType != JsonTokenType.StartArray)
+            throw new JsonException("Expected JSON array.");
+
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndArray)
+                return list;
+            if (reader.TokenType == JsonTokenType.String)
+            {
+                string? s = reader.GetString();
+                if (!string.IsNullOrWhiteSpace(s)) list.Add(s.Trim());
+            }
+            else if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt64(out long num))
+            {
+                list.Add(num.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
+        }
+        return list;
+    }
+
+    public override void Write(Utf8JsonWriter writer, List<string> value, JsonSerializerOptions options)
+    {
+        writer.WriteStartArray();
+        foreach (var item in value)
+            writer.WriteStringValue(item);
+        writer.WriteEndArray();
+    }
+}
 
 public sealed record MediaItemDto
 {
@@ -378,7 +417,13 @@ public sealed record ScheduleDto
     public string StartDate { get; init; } = DateTime.UtcNow.ToString("yyyy-MM-dd");
     public string EndDate { get; init; } = DateTime.UtcNow.AddMonths(1).ToString("yyyy-MM-dd");
     public List<string> DaysOfWeek { get; init; } = new() { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" };
+    [JsonConverter(typeof(FlexibleStringListJsonConverter))]
+    public List<string> WeeksOfMonth { get; init; } = new();
     public List<string> HourPoints { get; init; } = new() { "08:00" };
+    public string? CompetitorGroup { get; init; }
+    public int? ClientCategoryId { get; init; }
+    public string? ClientCategoryName { get; init; }
+    public bool ExclusivePriorityOne { get; init; }
     public int Priority { get; init; } = 5;
     public int GracePeriodSec { get; init; } = 900; // 15 min default grace period
     public ScheduleInterruptPolicy InterruptPolicy { get; init; } = ScheduleInterruptPolicy.WaitForCurrentTrack;

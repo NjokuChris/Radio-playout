@@ -1,0 +1,55 @@
+<UserControl x:Class="KrystalPlayout.Desktop.Controls.BroadcastSchedulerWidget"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid Margin="6">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <Border Grid.Row="0" Background="{StaticResource PanelBgBrush}" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,0,0,8">
+            <StackPanel>
+                <DockPanel Margin="0,0,0,8">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="PROGRAMME &amp; EVENT SCHEDULER" FontWeight="Black" FontSize="14" Foreground="#64B5F6" VerticalAlignment="Center" Margin="0,0,16,0" />
+                        <Button Content="+ CREATE SCHEDULED BREAK / EVENT" Background="#1E88E5" Style="{StaticResource BroadcastTransportButton}" Click="CreateQuickSchedule_Click" />
+                    </StackPanel>
+                    <TextBlock x:Name="SchedulerStatusSummaryText" Text="Deterministic Grace &amp; Priority Engine Active" Foreground="#00E676" FontWeight="Bold" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                </DockPanel>
+
+                <!-- Format Clocks & Music Scheduler Bar -->
+                <Border Background="#0B1220" BorderBrush="#243145" BorderThickness="1" CornerRadius="4" Padding="10,7">
+                    <DockPanel>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Content="⚡ GENERATE &amp; APPEND HOUR" Background="#16A34A" Foreground="White" Style="{StaticResource CompactToolButton}" Padding="10,5" Margin="0,0,6,0" Click="GenerateFormatClockAppend_Click" ToolTip="Generate an hour log from the selected Format Clock enforcing Artist &amp; Title separation and append to the live queue" />
+                            <Button Content="↻ REPLACE QUEUE WITH HOUR" Background="#1E5FA8" Foreground="White" Style="{StaticResource CompactToolButton}" Padding="10,5" Margin="0" Click="GenerateFormatClockReplace_Click" ToolTip="Generate an hour log from the selected Format Clock and replace upcoming queue items" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="FORMAT CLOCK:" FontSize="10.5" FontWeight="Black" Foreground="#FBBF24" VerticalAlignment="Center" Margin="0,0,8,0" />
+                            <ComboBox x:Name="FormatClockCombo" Width="210" DisplayMemberPath="Name" FontSize="11" VerticalAlignment="Center" Margin="0,0,10,0" />
+                            <TextBlock x:Name="FormatClockSummaryText" Text="Artist &amp; Title separation enforced" FontSize="10.5" Foreground="#94A3B8" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
+            </StackPanel>
+        </Border>
+
+        <Border Grid.Row="1" Background="{StaticResource PanelBgBrush}" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="6" Padding="12">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Top" Text="TODAY'S MATERIALIZED BROADCAST EVENTS &amp; PROGRAMME BOUNDARIES" FontWeight="Bold" Foreground="#00E676" Margin="0,0,0,8" />
+                <DataGrid x:Name="ScheduleEventsDataGrid"
+                          ScrollViewer.HorizontalScrollBarVisibility="Visible"
+                          ScrollViewer.VerticalScrollBarVisibility="Auto">
+                    <DataGrid.Columns>
+                        <DataGridTextColumn Header="Time" Binding="{Binding ScheduledTime}" Width="90" />
+                        <DataGridTextColumn Header="Event / Spot Name" Binding="{Binding EventName}" Width="240" MinWidth="160" />
+                        <DataGridTextColumn Header="Type" Binding="{Binding EventType}" Width="120" />
+                        <DataGridTextColumn Header="Priority" Binding="{Binding Priority}" Width="80" />
+                        <DataGridTextColumn Header="Execution Status" Binding="{Binding ExecutionStatus}" Width="135" />
+                        <DataGridTextColumn Header="Notes" Binding="{Binding Notes}" Width="300" />
+                    </DataGrid.Columns>
+                </DataGrid>
+            </DockPanel>
+        </Border>
+    </Grid>
+</UserControl>
