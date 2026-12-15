@@ -237,9 +237,10 @@
                             <TextBlock x:Name="ServiceConnStatusText" Text="SVC: ONLINE" FontSize="10" FontWeight="Bold" Foreground="#00E676" VerticalAlignment="Center" />
                         </StackPanel>
                     </Border>
-                    <Border Background="#131D2B" BorderBrush="#243145" BorderThickness="1" CornerRadius="4" Padding="8,4" Margin="2,0" VerticalAlignment="Center" MaxWidth="190">
+                    <Border x:Name="OutputDeviceBadgeBorder" Background="#131D2B" BorderBrush="#243145" BorderThickness="1" CornerRadius="4" Padding="8,4" Margin="2,0" VerticalAlignment="Center" MaxWidth="190">
                         <TextBlock x:Name="OutputDeviceStatusText" Text="OUT: Default Output" FontSize="10" Foreground="#CBD5E1" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                     </Border>
+                    <Button x:Name="OperatorSessionBtn" Content="👤 admin" Style="{StaticResource BroadcastTransportButton}" Padding="8,4" FontSize="10" Margin="4,0,0,0" VerticalAlignment="Center" Click="OperatorSessionBtn_Click" ToolTip="Switch active Studio Operator session / RBAC role" />
                 </StackPanel>
 
                 <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="8,0,12,0" Width="150">
@@ -322,21 +323,13 @@
                         <controls:BroadcastMediaVaultWidget x:Name="StudioMediaVaultWidget" Grid.Row="1" Visibility="Collapsed" />
                     </Grid>
 
-                    <!-- VIEW 0 / 2: BROADCAST PLAYLIST WIDGET & STATION PLAYLISTS -->
+                    <!-- VIEW 0: ON-AIR LIVE RUNDOWN & HISTORICAL AIR LOG -->
                     <Grid x:Name="ViewPlaylistManager" Visibility="Visible" Margin="0">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
-                        </Grid.RowDefinitions>
-                        <Border Grid.Row="0" Background="#0D1522" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1,1,1,0" CornerRadius="4,4,0,0" Padding="6,4">
-                            <StackPanel Orientation="Horizontal">
-                                <Button x:Name="PlaylistViewAdvancedBtn" Content="☰  BROADCAST PLAYLIST WIDGET" Background="#1E88E5" Foreground="#FFFFFF" Style="{StaticResource PanelTabButton}" Click="PlaylistViewAdvancedBtn_Click" />
-                                <Button x:Name="PlaylistViewStationBtn" Content="♫  STATION PLAYLISTS" Background="#162030" Foreground="#94A3B8" Style="{StaticResource PanelTabButton}" Click="PlaylistViewStationBtn_Click" />
-                            </StackPanel>
-                        </Border>
-                        <controls:BroadcastPlaylistWidget x:Name="AdvancedPlaylistWidget" Grid.Row="1" Visibility="Visible" />
-                        <controls:BroadcastStationPlaylistsWidget x:Name="StudioStationPlaylistsWidget" Grid.Row="1" Visibility="Collapsed" />
+                        <controls:BroadcastPlaylistWidget x:Name="AdvancedPlaylistWidget" Visibility="Visible" />
                     </Grid>
+
+                    <!-- VIEW 2: SAVED STATION PLAYLISTS & SHOW CRATES -->
+                    <controls:BroadcastStationPlaylistsWidget x:Name="StudioStationPlaylistsWidget" Visibility="Collapsed" />
 
                     <!-- VIEW 3: SCHEDULER & FORMAT CLOCKS -->
                     <controls:BroadcastSchedulerWidget x:Name="StudioSchedulerWidget" Visibility="Collapsed" />
@@ -465,7 +458,7 @@
                         </StackPanel>
                     </RadioButton>
 
-                    <RadioButton x:Name="NavPlaylistsRadio" GroupName="MainNav" Tag="2" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Broadcast Playlist Widget &amp; Station Playlists">
+                    <RadioButton x:Name="NavPlaylistsRadio" GroupName="MainNav" Tag="2" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Saved Station Playlists &amp; Show Crates (create, edit &amp; load to On-Air)">
                         <StackPanel>
                             <Border Style="{StaticResource DockIconBadge}">
                                 <Border.Background>

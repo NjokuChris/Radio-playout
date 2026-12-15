@@ -59,10 +59,14 @@ Set-Content -Path "$distDir\Start_Krystal_Playout.bat" -Value $startBat -Encodin
 $stopBat = @'
 @echo off
 title Stop Krystal Playout
-echo Stopping Krystal Playout Studio and Background Service...
-taskkill /F /IM KrystalPlayout.Desktop.exe /T 2>nul
-taskkill /F /IM KrystalPlayout.Service.exe /T 2>nul
-echo Stopped.
+echo Requesting graceful shutdown (flushing broadcast logs and SQLite WAL)...
+powershell -NoProfile -Command "try { Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:5188/api/v1/admin/shutdown' -TimeoutSec 3 | Out-Null } catch {}"
+timeout /t 2 /nobreak >nul
+tasklist /FI "IMAGENAME eq KrystalPlayout.Desktop.exe" 2>NUL | find /I /N "KrystalPlayout.Desktop.exe">NUL
+if "%ERRORLEVEL%"=="0" taskkill /F /IM KrystalPlayout.Desktop.exe /T 2>nul
+tasklist /FI "IMAGENAME eq KrystalPlayout.Service.exe" 2>NUL | find /I /N "KrystalPlayout.Service.exe">NUL
+if "%ERRORLEVEL%"=="0" taskkill /F /IM KrystalPlayout.Service.exe /T 2>nul
+echo Stopped cleanly.
 pause
 '@
 Set-Content -Path "$distDir\Stop_Krystal_Playout.bat" -Value $stopBat -Encoding ASCII

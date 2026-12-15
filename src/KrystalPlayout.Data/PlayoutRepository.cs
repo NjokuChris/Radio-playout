@@ -12,10 +12,12 @@ namespace KrystalPlayout.Data;
 /// RTMS outbox sync queue, silence incidents, and automated backups.
 /// </summary>
 public sealed record SchemaMigrationDto(int Version, string Name, string AppliedAtUtc, string Notes);
+public sealed record ScheduleCancellationResult(List<string> CancelledEventIds, List<string> RemovedQueueItemIds);
+public sealed record RtmsReconciliationResult(List<string> CancelledScheduleIds, List<string> CancelledEventIds, List<string> RemovedQueueItemIds);
 
 public sealed class PlayoutRepository : IDisposable
 {
-    public const int CurrentSchemaVersion = 4;
+    public const int CurrentSchemaVersion = 5;
 
     private readonly string _dbFilePath;
     private readonly string _connectionString;
@@ -34,6 +36,7 @@ public sealed class PlayoutRepository : IDisposable
 
     public string DatabaseFilePath => _dbFilePath;
     public string? LastPreMigrationBackupPath { get; private set; }
+    public long LastCommittedRundownVersion { get; private set; } = 1;
 
     public PlayoutRepository(string? dbFilePath = null)
     {
@@ -669,6 +672,74 @@ public sealed class PlayoutRepository : IDisposable
             await RecordSchemaMigrationAsync(conn, tx, 4, "004_schedule_weeks_and_competitor_group", "Added weeks_of_month_json, competitor_group, client category metadata, and exclusive_priority_one to schedules.", ct);
         }
 
+        // Migration v5: Additive queue lock_kind + item_origin columns, deterministic backfill, and operational indexes
+        if (!applied.Contains(5))
+        {
+            var qCols = await GetTableColumnsAsync(conn, tx, "playback_queue", ct);
+            await EnsureColumnExistsAsync(conn, tx, qCols, "playback_queue", "lock_kind", "INTEGER NOT NULL DEFAULT 0", ct);
+            await EnsureColumnExistsAsync(conn, tx, qCols, "playback_queue", "item_origin", "TEXT NOT NULL DEFAULT ''", ct);
+
+            await using (var lockBackfillCmd = conn.CreateCommand())
+            {
+                lockBackfillCmd.Transaction = tx;
+                lockBackfillCmd.CommandText = @"
+                    UPDATE playback_queue
+                    SET lock_kind = CASE
+                        WHEN source = 2
+                          OR rtms_schedule_id IS NOT NULL
+                          OR EXISTS (
+                              SELECT 1 FROM schedules s
+                              WHERE s.id = playback_queue.schedule_id AND s.rtms_schedule_id IS NOT NULL
+                          ) THEN 2
+                        WHEN source = 1
+                          OR schedule_event_id IS NOT NULL
+                          OR schedule_id IS NOT NULL THEN 1
+                        ELSE 0
+                    END
+                    WHERE lock_kind = 0;
+                ";
+                await lockBackfillCmd.ExecuteNonQueryAsync(ct);
+            }
+
+            await using (var originBackfillCmd = conn.CreateCommand())
+            {
+                originBackfillCmd.Transaction = tx;
+                originBackfillCmd.CommandText = @"
+                    UPDATE playback_queue
+                    SET item_origin = CASE
+                        WHEN is_voice_track = 1 THEN 'VT'
+                        WHEN lock_kind = 2 THEN 'RTMS'
+                        WHEN lock_kind = 1 THEN COALESCE('LOCAL_SCHEDULE:' || schedule_id, 'LOCAL_SCHEDULE')
+                        WHEN UPPER(added_by) LIKE 'CLOCK:%' THEN added_by
+                        WHEN UPPER(added_by) LIKE 'PLAYLIST:%' THEN added_by
+                        WHEN UPPER(added_by) LIKE 'AUTO-ROTATION:%' THEN 'PLAYLIST:' || SUBSTR(added_by, 15)
+                        ELSE 'MANUAL'
+                    END
+                    WHERE item_origin = '';
+                ";
+                await originBackfillCmd.ExecuteNonQueryAsync(ct);
+            }
+
+            await using (var idx5Cmd = conn.CreateCommand())
+            {
+                idx5Cmd.Transaction = tx;
+                idx5Cmd.CommandText = @"
+                    CREATE INDEX IF NOT EXISTS idx_playback_queue_schedule_event ON playback_queue(schedule_event_id);
+                    CREATE INDEX IF NOT EXISTS idx_playback_queue_lock_origin ON playback_queue(lock_kind, item_origin);
+                    CREATE INDEX IF NOT EXISTS idx_schedules_rtms_id ON schedules(rtms_schedule_id);
+                ";
+                await idx5Cmd.ExecuteNonQueryAsync(ct);
+            }
+
+            await RecordSchemaMigrationAsync(
+                conn,
+                tx,
+                5,
+                "005_queue_lock_kind_and_item_origin",
+                "Added lock_kind and item_origin to playback_queue with deterministic RTMS/local/VT/clock/manual backfill and indexes.",
+                ct);
+        }
+
         await using var userVerCmd = conn.CreateCommand();
         userVerCmd.Transaction = tx;
         userVerCmd.CommandText = $"PRAGMA user_version = {CurrentSchemaVersion};";
@@ -837,7 +908,8 @@ public sealed class PlayoutRepository : IDisposable
             ("RtmsBaseUrl", "http://127.0.0.1:8000/api", "API", "Krystal RTMS Server API Base URL"),
             ("RtmsApiKey", "", "API", "Krystal RTMS Server API Bearer Token / Key"),
             ("RtmsSyncIntervalSeconds", "60", "API", "Automatic RTMS Schedule & Log Sync Interval"),
-            ("RtmsAutoSyncEnabled", "true", "API", "Enable Periodic Automatic RTMS Synchronization")
+            ("RtmsAutoSyncEnabled", "true", "API", "Enable Periodic Automatic RTMS Synchronization"),
+            ("RundownVersion", "1", "Rundown", "Monotonic authoritative rundown version")
         };
 
         foreach (var s in defaultSettings)
@@ -1302,7 +1374,108 @@ public sealed class PlayoutRepository : IDisposable
 
 
 
+    private async Task<long> ReadRundownVersionCoreAsync(SqliteConnection conn, SqliteTransaction? tx, CancellationToken ct)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT value FROM system_settings WHERE key = 'RundownVersion' LIMIT 1;";
+        var obj = await cmd.ExecuteScalarAsync(ct);
+        if (obj != null && obj != DBNull.Value && long.TryParse(obj.ToString(), out long parsed) && parsed >= 1)
+            return parsed;
+        return 1L;
+    }
+
+    private async Task<long> AdvanceRundownVersionCoreAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string updatedBy = "SYSTEM",
+        CancellationToken ct = default)
+    {
+        long current = await ReadRundownVersionCoreAsync(conn, tx, ct);
+        long next = Math.Max(current, LastCommittedRundownVersion) + 1;
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = @"
+            INSERT INTO system_settings (key, value, category, description, updated_by, updated_at)
+            VALUES ('RundownVersion', $v, 'Rundown', 'Monotonic authoritative rundown version', $by, $now)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_by = excluded.updated_by,
+                updated_at = excluded.updated_at;
+        ";
+        cmd.Parameters.AddWithValue("$v", next.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        cmd.Parameters.AddWithValue("$by", string.IsNullOrWhiteSpace(updatedBy) ? "SYSTEM" : updatedBy);
+        cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(ct);
+        return next;
+    }
+
+    public async Task<long> GetRundownVersionAsync(CancellationToken ct = default)
+    {
+        await using var conn = OpenConnection();
+        long persisted = await ReadRundownVersionCoreAsync(conn, null, ct);
+        long effective = Math.Max(persisted, LastCommittedRundownVersion);
+        LastCommittedRundownVersion = effective;
+        return effective;
+    }
+
+    public async Task SaveLastStoppedNowPlayingAsync(QueueItemDto? item, string updatedBy = "SYSTEM", CancellationToken ct = default)
+    {
+        string json = item == null ? string.Empty : JsonSerializer.Serialize(item);
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            await using var conn = OpenConnection();
+            await using var tx = conn.BeginTransaction();
+            await using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = @"
+                INSERT INTO system_settings (key, value, category, description, updated_by, updated_at)
+                VALUES ('LastStoppedNowPlayingJson', $v, 'Rundown', 'Last stopped on-air item for restart-safe reload', $by, $now)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    updated_by = excluded.updated_by,
+                    updated_at = excluded.updated_at;
+            ";
+            cmd.Parameters.AddWithValue("$v", json);
+            cmd.Parameters.AddWithValue("$by", string.IsNullOrWhiteSpace(updatedBy) ? "SYSTEM" : updatedBy);
+            cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+            await cmd.ExecuteNonQueryAsync(ct);
+            await tx.CommitAsync(ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
+    public async Task<QueueItemDto?> GetLastStoppedNowPlayingAsync(CancellationToken ct = default)
+    {
+        string? json = await GetSettingAsync("LastStoppedNowPlayingJson", ct);
+        if (string.IsNullOrWhiteSpace(json))
+            return null;
+        try
+        {
+            return JsonSerializer.Deserialize<QueueItemDto>(json);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public async Task SaveQueueAsync(IEnumerable<QueueItemDto> queueItems, CancellationToken ct = default)
+    {
+        await SaveQueueWithVersionAsync(queueItems, ct: ct);
+    }
+
+    public async Task<long> SaveQueueWithVersionAsync(
+        IEnumerable<QueueItemDto> queueItems,
+        IReadOnlyList<DeletedPlaylistItemDto>? archiveDeletedItems = null,
+        IReadOnlyList<string>? markRestoredDeletedIds = null,
+        (string Action, string Details, string EntityType, string EntityId, string OperatedBy)? auditLog = null,
+        string updatedBy = "SYSTEM",
+        CancellationToken ct = default)
     {
         await _writeLock.WaitAsync(ct);
         try
@@ -1330,14 +1503,16 @@ public sealed class PlayoutRepository : IDisposable
                         custom_start_ms, custom_end_ms, crossfade_ms, added_by, created_at,
                         eom_ms, fade_in_ms, fade_out_ms, is_voice_track, has_saved_voice_track,
                         voice_track_session_id, voice_track_distribution_status, linked_prev_media_id,
-                        linked_next_media_id, has_accepted_segue_edit, has_accepted_media_edit, is_copy
+                        linked_next_media_id, has_accepted_segue_edit, has_accepted_media_edit, is_copy,
+                        lock_kind, item_origin
                     ) VALUES (
                         $id, $pos, $mediaId, $evId, $schId, $rtmsId,
                         $client, $contract, $schedTime, $source, $status,
                         $startMs, $endMs, $cfMs, $addedBy, $now,
                         $eomMs, $fadeInMs, $fadeOutMs, $isVt, $hasSavedVt,
                         $vtSessionId, $vtDist, $prevMedId,
-                        $nextMedId, $accSeg, $accMed, $isCopy
+                        $nextMedId, $accSeg, $accMed, $isCopy,
+                        $lockKind, $itemOrigin
                     );
                 ";
                 cmd.Parameters.AddWithValue("$id", q.Id);
@@ -1368,10 +1543,44 @@ public sealed class PlayoutRepository : IDisposable
                 cmd.Parameters.AddWithValue("$accSeg", q.HasAcceptedSegueEdit ? 1 : 0);
                 cmd.Parameters.AddWithValue("$accMed", q.HasAcceptedMediaEdit ? 1 : 0);
                 cmd.Parameters.AddWithValue("$isCopy", q.IsCopy ? 1 : 0);
+                cmd.Parameters.AddWithValue("$lockKind", (int)q.EffectiveLockKind);
+                cmd.Parameters.AddWithValue("$itemOrigin", q.EffectiveOrigin);
                 await cmd.ExecuteNonQueryAsync(ct);
             }
 
+            if (archiveDeletedItems != null)
+            {
+                foreach (var archived in archiveDeletedItems)
+                {
+                    await InsertDeletedPlaylistItemCoreAsync(conn, tx, archived, ct);
+                }
+            }
+
+            if (markRestoredDeletedIds != null)
+            {
+                foreach (var restoredId in markRestoredDeletedIds)
+                {
+                    await using var restCmd = conn.CreateCommand();
+                    restCmd.Transaction = tx;
+                    restCmd.CommandText = "UPDATE deleted_playlist_items SET is_restored = 1 WHERE id = $id;";
+                    restCmd.Parameters.AddWithValue("$id", restoredId);
+                    await restCmd.ExecuteNonQueryAsync(ct);
+                }
+            }
+
+            if (auditLog.HasValue)
+            {
+                await InsertActivityLogCoreAsync(
+                    conn, tx,
+                    auditLog.Value.OperatedBy, "Operator",
+                    auditLog.Value.Action, auditLog.Value.Details,
+                    auditLog.Value.EntityType, auditLog.Value.EntityId, ct);
+            }
+
+            long committedVersion = await AdvanceRundownVersionCoreAsync(conn, tx, auditLog?.OperatedBy ?? updatedBy, ct);
             await tx.CommitAsync(ct);
+            LastCommittedRundownVersion = committedVersion;
+            return committedVersion;
         }
         finally
         {
@@ -1392,7 +1601,8 @@ public sealed class PlayoutRepository : IDisposable
                    COALESCE(q.eom_ms, m.eom_ms, 0), COALESCE(q.fade_in_ms, m.fade_in_ms, 0), COALESCE(q.fade_out_ms, m.fade_out_ms, 1500),
                    m.is_missing, q.is_voice_track, q.has_saved_voice_track, q.voice_track_session_id,
                    q.voice_track_distribution_status, q.linked_prev_media_id, q.linked_next_media_id,
-                   q.has_accepted_segue_edit, q.has_accepted_media_edit, q.is_copy
+                   q.has_accepted_segue_edit, q.has_accepted_media_edit, q.is_copy,
+                   q.lock_kind, q.item_origin
             FROM playback_queue q
             INNER JOIN media_files m ON m.id = q.media_id
             LEFT JOIN media_categories c ON c.id = m.category_id
@@ -1445,7 +1655,9 @@ public sealed class PlayoutRepository : IDisposable
                 LinkedNextMediaId = r.IsDBNull(33) ? null : r.GetString(33),
                 HasAcceptedSegueEdit = !r.IsDBNull(34) && r.GetInt32(34) == 1,
                 HasAcceptedMediaEdit = !r.IsDBNull(35) && r.GetInt32(35) == 1,
-                IsCopy = !r.IsDBNull(36) && r.GetInt32(36) == 1
+                IsCopy = !r.IsDBNull(36) && r.GetInt32(36) == 1,
+                LockKind = !r.IsDBNull(37) ? (QueueLockKind)r.GetInt32(37) : QueueLockKind.None,
+                ItemOrigin = !r.IsDBNull(38) ? r.GetString(38) : string.Empty
             });
         }
         return list;
@@ -1588,7 +1800,9 @@ public sealed class PlayoutRepository : IDisposable
                 await syncCmd.ExecuteNonQueryAsync(ct);
             }
 
+            long committedVersion = await AdvanceRundownVersionCoreAsync(conn, tx, "PLAYBACK_LOG", ct);
             await tx.CommitAsync(ct);
+            LastCommittedRundownVersion = committedVersion;
         }
         finally
         {
@@ -1875,48 +2089,338 @@ public sealed class PlayoutRepository : IDisposable
     }
 
 
-    public async Task CancelObsoleteScheduledEventsForDateAsync(string scheduleId, string dateYyyyMmDd, IReadOnlySet<string> validTimesHhMm, CancellationToken ct = default)
+    public async Task<ScheduleCancellationResult> CancelObsoleteScheduledEventsForDateAsync(
+        string scheduleId,
+        string dateYyyyMmDd,
+        IReadOnlySet<string> validTimesHhMm,
+        string reason = "Cancelled/shifted by schedule update or exception",
+        CancellationToken ct = default)
     {
+        var cancelledEventIds = new List<string>();
+        var removedQueueIds = new List<string>();
+
         await _writeLock.WaitAsync(ct);
         try
         {
             await using var conn = OpenConnection();
+            await using var tx = conn.BeginTransaction();
+
             await using var selCmd = conn.CreateCommand();
+            selCmd.Transaction = tx;
             selCmd.CommandText = @"
-                SELECT id, scheduled_time FROM schedule_events
-                WHERE schedule_id = $sid AND scheduled_date = $date AND execution_status = 'Scheduled';
+                SELECT id, scheduled_time, event_name, execution_status FROM schedule_events
+                WHERE schedule_id = $sid
+                  AND scheduled_date = $date
+                  AND execution_status IN ($scheduledStatus, $queuedStatus);
             ";
             selCmd.Parameters.AddWithValue("$sid", scheduleId);
             selCmd.Parameters.AddWithValue("$date", dateYyyyMmDd);
+            selCmd.Parameters.AddWithValue("$scheduledStatus", (int)PlaybackRecordStatus.Scheduled);
+            selCmd.Parameters.AddWithValue("$queuedStatus", (int)PlaybackRecordStatus.Queued);
 
-            var toCancel = new List<string>();
+            var candidates = new List<(string Id, string Time, string Name)>();
             await using (var r = await selCmd.ExecuteReaderAsync(ct))
             {
                 while (await r.ReadAsync(ct))
                 {
                     string id = r.GetString(0);
                     string time = r.GetString(1);
-                    if (!validTimesHhMm.Contains(time))
-                        toCancel.Add(id);
+                    string name = r.GetString(2);
+                    if (!validTimesHhMm.Contains(StationClock.NormalizeTimeHhMm(time)))
+                        candidates.Add((id, time, name));
                 }
             }
 
-            foreach (var id in toCancel)
+            string nowIso = DateTime.UtcNow.ToString("O");
+            foreach (var c in candidates)
             {
                 await using var updCmd = conn.CreateCommand();
+                updCmd.Transaction = tx;
                 updCmd.CommandText = @"
                     UPDATE schedule_events
-                    SET execution_status = 'Skipped', notes = 'Cancelled/shifted by RTMS schedule exception'
-                    WHERE id = $id AND execution_status = 'Scheduled';
+                    SET execution_status = $skippedStatus,
+                        executed_at_utc = $now,
+                        notes = $reason
+                    WHERE id = $id
+                      AND execution_status IN ($scheduledStatus, $queuedStatus);
                 ";
-                updCmd.Parameters.AddWithValue("$id", id);
-                await updCmd.ExecuteNonQueryAsync(ct);
+                updCmd.Parameters.AddWithValue("$id", c.Id);
+                updCmd.Parameters.AddWithValue("$skippedStatus", (int)PlaybackRecordStatus.Skipped);
+                updCmd.Parameters.AddWithValue("$now", nowIso);
+                updCmd.Parameters.AddWithValue("$reason", reason);
+                updCmd.Parameters.AddWithValue("$scheduledStatus", (int)PlaybackRecordStatus.Scheduled);
+                updCmd.Parameters.AddWithValue("$queuedStatus", (int)PlaybackRecordStatus.Queued);
+                int updatedRows = await updCmd.ExecuteNonQueryAsync(ct);
+                if (updatedRows <= 0)
+                    continue;
+
+                cancelledEventIds.Add(c.Id);
+
+                var qRemoved = await DeleteQueueEntriesForScheduleEventCoreAsync(conn, tx, c.Id, ct);
+                removedQueueIds.AddRange(qRemoved);
+
+                await InsertActivityLogCoreAsync(
+                    conn, tx, "SYSTEM", "Scheduler", "SCHEDULE_EVENT_CANCELLED",
+                    $"Cancelled unaired event '{c.Name}' ({c.Time} on {dateYyyyMmDd}): {reason}" +
+                    (qRemoved.Count > 0 ? $" [Removed {qRemoved.Count} queued entry]" : string.Empty),
+                    "ScheduleEvent", c.Id, ct);
             }
+
+            if (removedQueueIds.Count > 0)
+            {
+                await RenumberQueuePositionsCoreAsync(conn, tx, ct);
+            }
+
+            if (cancelledEventIds.Count > 0 || removedQueueIds.Count > 0)
+            {
+                long committedVersion = await AdvanceRundownVersionCoreAsync(conn, tx, "SCHEDULER", ct);
+                await tx.CommitAsync(ct);
+                LastCommittedRundownVersion = committedVersion;
+            }
+            else
+            {
+                await tx.CommitAsync(ct);
+            }
+            return new ScheduleCancellationResult(cancelledEventIds, removedQueueIds);
         }
         finally
         {
             _writeLock.Release();
         }
+    }
+
+    public async Task<RtmsReconciliationResult> ReconcileDeletedRtmsSchedulesAsync(
+        IReadOnlySet<int> activeRtmsScheduleIds,
+        string stationTodayDate,
+        CancellationToken ct = default)
+    {
+        var cancelledScheduleIds = new List<string>();
+        var cancelledEventIds = new List<string>();
+        var removedQueueIds = new List<string>();
+
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            await using var conn = OpenConnection();
+            await using var tx = conn.BeginTransaction();
+
+            await using var selSchCmd = conn.CreateCommand();
+            selSchCmd.Transaction = tx;
+            selSchCmd.CommandText = @"
+                SELECT id, rtms_schedule_id, name FROM schedules
+                WHERE rtms_schedule_id IS NOT NULL
+                  AND LOWER(status) != 'cancelled';
+            ";
+
+            var obsoleteSchedules = new List<(string Id, int RtmsId, string Name)>();
+            await using (var r = await selSchCmd.ExecuteReaderAsync(ct))
+            {
+                while (await r.ReadAsync(ct))
+                {
+                    int rtmsId = r.GetInt32(1);
+                    if (!activeRtmsScheduleIds.Contains(rtmsId))
+                        obsoleteSchedules.Add((r.GetString(0), rtmsId, r.GetString(2)));
+                }
+            }
+
+            string nowIso = DateTime.UtcNow.ToString("O");
+            foreach (var sch in obsoleteSchedules)
+            {
+                await using (var cancelSchCmd = conn.CreateCommand())
+                {
+                    cancelSchCmd.Transaction = tx;
+                    cancelSchCmd.CommandText = "UPDATE schedules SET status = 'cancelled', updated_at = $now WHERE id = $id;";
+                    cancelSchCmd.Parameters.AddWithValue("$id", sch.Id);
+                    cancelSchCmd.Parameters.AddWithValue("$now", nowIso);
+                    await cancelSchCmd.ExecuteNonQueryAsync(ct);
+                }
+                cancelledScheduleIds.Add(sch.Id);
+
+                await using (var selEvCmd = conn.CreateCommand())
+                {
+                    selEvCmd.Transaction = tx;
+                    selEvCmd.CommandText = @"
+                        SELECT id FROM schedule_events
+                        WHERE schedule_id = $sid
+                          AND scheduled_date >= $today
+                          AND execution_status IN ($scheduledStatus, $queuedStatus);
+                    ";
+                    selEvCmd.Parameters.AddWithValue("$sid", sch.Id);
+                    selEvCmd.Parameters.AddWithValue("$today", stationTodayDate);
+                    selEvCmd.Parameters.AddWithValue("$scheduledStatus", (int)PlaybackRecordStatus.Scheduled);
+                    selEvCmd.Parameters.AddWithValue("$queuedStatus", (int)PlaybackRecordStatus.Queued);
+
+                    await using var er = await selEvCmd.ExecuteReaderAsync(ct);
+                    while (await er.ReadAsync(ct))
+                    {
+                        cancelledEventIds.Add(er.GetString(0));
+                    }
+                }
+
+                await using (var cancelEvCmd = conn.CreateCommand())
+                {
+                    cancelEvCmd.Transaction = tx;
+                    cancelEvCmd.CommandText = @"
+                        UPDATE schedule_events
+                        SET execution_status = $skippedStatus,
+                            executed_at_utc = $now,
+                            notes = 'Cancelled: RTMS schedule deleted upstream'
+                        WHERE schedule_id = $sid
+                          AND scheduled_date >= $today
+                          AND execution_status IN ($scheduledStatus, $queuedStatus);
+                    ";
+                    cancelEvCmd.Parameters.AddWithValue("$sid", sch.Id);
+                    cancelEvCmd.Parameters.AddWithValue("$today", stationTodayDate);
+                    cancelEvCmd.Parameters.AddWithValue("$skippedStatus", (int)PlaybackRecordStatus.Skipped);
+                    cancelEvCmd.Parameters.AddWithValue("$now", nowIso);
+                    cancelEvCmd.Parameters.AddWithValue("$scheduledStatus", (int)PlaybackRecordStatus.Scheduled);
+                    cancelEvCmd.Parameters.AddWithValue("$queuedStatus", (int)PlaybackRecordStatus.Queued);
+                    await cancelEvCmd.ExecuteNonQueryAsync(ct);
+                }
+
+                var qRemoved = await DeleteQueueEntriesForScheduleCoreAsync(conn, tx, sch.Id, sch.RtmsId, ct);
+                removedQueueIds.AddRange(qRemoved);
+
+                await InsertActivityLogCoreAsync(
+                    conn, tx, "RTMS_SYNC", "RTMS", "RTMS_SCHEDULE_CANCELLED",
+                    $"Marked deleted RTMS schedule '{sch.Name}' (RTMS #{sch.RtmsId}) cancelled; preserved logs and cleared {qRemoved.Count} queued entry(s).",
+                    "Schedule", sch.Id, ct);
+            }
+
+            if (removedQueueIds.Count > 0)
+            {
+                await RenumberQueuePositionsCoreAsync(conn, tx, ct);
+            }
+
+            if (cancelledScheduleIds.Count > 0 || cancelledEventIds.Count > 0 || removedQueueIds.Count > 0)
+            {
+                long committedVersion = await AdvanceRundownVersionCoreAsync(conn, tx, "RTMS_SYNC", ct);
+                await tx.CommitAsync(ct);
+                LastCommittedRundownVersion = committedVersion;
+            }
+            else
+            {
+                await tx.CommitAsync(ct);
+            }
+            return new RtmsReconciliationResult(cancelledScheduleIds, cancelledEventIds, removedQueueIds);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
+    private static async Task<List<string>> DeleteQueueEntriesForScheduleEventCoreAsync(SqliteConnection conn, SqliteTransaction tx, string eventId, CancellationToken ct)
+    {
+        var removed = new List<string>();
+        await using (var sel = conn.CreateCommand())
+        {
+            sel.Transaction = tx;
+            sel.CommandText = "SELECT id FROM playback_queue WHERE schedule_event_id = $evId;";
+            sel.Parameters.AddWithValue("$evId", eventId);
+            await using var r = await sel.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+                removed.Add(r.GetString(0));
+        }
+
+        if (removed.Count > 0)
+        {
+            await using var del = conn.CreateCommand();
+            del.Transaction = tx;
+            del.CommandText = "DELETE FROM playback_queue WHERE schedule_event_id = $evId;";
+            del.Parameters.AddWithValue("$evId", eventId);
+            await del.ExecuteNonQueryAsync(ct);
+        }
+
+        return removed;
+    }
+
+    private static async Task<List<string>> DeleteQueueEntriesForScheduleCoreAsync(SqliteConnection conn, SqliteTransaction tx, string scheduleId, int? rtmsScheduleId, CancellationToken ct)
+    {
+        var removed = new List<string>();
+        await using (var sel = conn.CreateCommand())
+        {
+            sel.Transaction = tx;
+            sel.CommandText = @"
+                SELECT id FROM playback_queue
+                WHERE schedule_id = $sid
+                   OR ($rtmsId IS NOT NULL AND rtms_schedule_id = $rtmsId);
+            ";
+            sel.Parameters.AddWithValue("$sid", scheduleId);
+            sel.Parameters.AddWithValue("$rtmsId", rtmsScheduleId.HasValue ? rtmsScheduleId.Value : DBNull.Value);
+            await using var r = await sel.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+                removed.Add(r.GetString(0));
+        }
+
+        if (removed.Count > 0)
+        {
+            await using var del = conn.CreateCommand();
+            del.Transaction = tx;
+            del.CommandText = @"
+                DELETE FROM playback_queue
+                WHERE schedule_id = $sid
+                   OR ($rtmsId IS NOT NULL AND rtms_schedule_id = $rtmsId);
+            ";
+            del.Parameters.AddWithValue("$sid", scheduleId);
+            del.Parameters.AddWithValue("$rtmsId", rtmsScheduleId.HasValue ? rtmsScheduleId.Value : DBNull.Value);
+            await del.ExecuteNonQueryAsync(ct);
+        }
+
+        return removed;
+    }
+
+    private static async Task RenumberQueuePositionsCoreAsync(SqliteConnection conn, SqliteTransaction tx, CancellationToken ct)
+    {
+        var orderedIds = new List<string>();
+        await using (var sel = conn.CreateCommand())
+        {
+            sel.Transaction = tx;
+            sel.CommandText = "SELECT id FROM playback_queue ORDER BY position ASC;";
+            await using var r = await sel.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+                orderedIds.Add(r.GetString(0));
+        }
+
+        int pos = 1;
+        foreach (var qid in orderedIds)
+        {
+            await using var upd = conn.CreateCommand();
+            upd.Transaction = tx;
+            upd.CommandText = "UPDATE playback_queue SET position = $pos WHERE id = $id;";
+            upd.Parameters.AddWithValue("$pos", pos++);
+            upd.Parameters.AddWithValue("$id", qid);
+            await upd.ExecuteNonQueryAsync(ct);
+        }
+    }
+
+    private static async Task InsertActivityLogCoreAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string username,
+        string role,
+        string action,
+        string details,
+        string entityType,
+        string entityId,
+        CancellationToken ct)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = @"
+            INSERT INTO activity_logs (id, user_id, username, role, action, entity_type, entity_id, details, created_at)
+            VALUES ($id, $uid, $user, $role, $act, $etype, $eid, $det, $now);
+        ";
+        cmd.Parameters.AddWithValue("$id", Guid.NewGuid().ToString("N"));
+        cmd.Parameters.AddWithValue("$uid", $"USR-{username.ToUpperInvariant()}");
+        cmd.Parameters.AddWithValue("$user", username);
+        cmd.Parameters.AddWithValue("$role", role);
+        cmd.Parameters.AddWithValue("$act", action);
+        cmd.Parameters.AddWithValue("$etype", entityType);
+        cmd.Parameters.AddWithValue("$eid", entityId);
+        cmd.Parameters.AddWithValue("$det", details);
+        cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(ct);
     }
 
     public async Task UpsertScheduleAsync(ScheduleDto schedule, CancellationToken ct = default)
@@ -1925,7 +2429,9 @@ public sealed class PlayoutRepository : IDisposable
         try
         {
             await using var conn = OpenConnection();
+            await using var tx = conn.BeginTransaction();
             await using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
             string nowIso = DateTime.UtcNow.ToString("O");
             cmd.CommandText = @"
                 INSERT INTO schedules (
@@ -1987,6 +2493,10 @@ public sealed class PlayoutRepository : IDisposable
             cmd.Parameters.AddWithValue("$status", schedule.Status);
             cmd.Parameters.AddWithValue("$now", nowIso);
             await cmd.ExecuteNonQueryAsync(ct);
+
+            long committedVersion = await AdvanceRundownVersionCoreAsync(conn, tx, "SCHEDULER", ct);
+            await tx.CommitAsync(ct);
+            LastCommittedRundownVersion = committedVersion;
         }
         finally
         {
@@ -2076,7 +2586,9 @@ public sealed class PlayoutRepository : IDisposable
         try
         {
             await using var conn = OpenConnection();
+            await using var tx = conn.BeginTransaction();
             await using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
             cmd.CommandText = @"
                 INSERT OR IGNORE INTO schedule_events (
                     id, schedule_id, event_name, event_type, scheduled_date, scheduled_time,
@@ -2104,7 +2616,61 @@ public sealed class PlayoutRepository : IDisposable
             cmd.Parameters.AddWithValue("$notes", ev.Notes);
             cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
             int rows = await cmd.ExecuteNonQueryAsync(ct);
-            return rows > 0;
+            if (rows > 0)
+            {
+                long committedVersion = await AdvanceRundownVersionCoreAsync(conn, tx, "SCHEDULER", ct);
+                await tx.CommitAsync(ct);
+                LastCommittedRundownVersion = committedVersion;
+                return true;
+            }
+
+            // If this slot was previously Skipped by a schedule edit/pause with no playback log yet, re-activate cleanly
+            await using var reopenCmd = conn.CreateCommand();
+            reopenCmd.Transaction = tx;
+            reopenCmd.CommandText = @"
+                UPDATE schedule_events
+                SET execution_status = $scheduledStatus,
+                    event_name = $name,
+                    event_type = $type,
+                    scheduled_timestamp_utc = $tsUtc,
+                    media_id = $mid,
+                    playlist_id = $pid,
+                    priority = $prio,
+                    grace_period_sec = $grace,
+                    interrupt_policy = $policy,
+                    executed_at_utc = NULL,
+                    notes = 'Re-enabled by schedule synchronization'
+                WHERE schedule_id = $schId
+                  AND scheduled_date = $date
+                  AND scheduled_time = $time
+                  AND execution_status = $skippedStatus
+                  AND playback_log_id IS NULL;
+            ";
+            reopenCmd.Parameters.AddWithValue("$schId", ev.ScheduleId);
+            reopenCmd.Parameters.AddWithValue("$date", ev.ScheduledDate);
+            reopenCmd.Parameters.AddWithValue("$time", ev.ScheduledTime);
+            reopenCmd.Parameters.AddWithValue("$scheduledStatus", (int)PlaybackRecordStatus.Scheduled);
+            reopenCmd.Parameters.AddWithValue("$skippedStatus", (int)PlaybackRecordStatus.Skipped);
+            reopenCmd.Parameters.AddWithValue("$name", ev.EventName);
+            reopenCmd.Parameters.AddWithValue("$type", ev.EventType);
+            reopenCmd.Parameters.AddWithValue("$tsUtc", ev.ScheduledTimestampUtc.ToString("O"));
+            reopenCmd.Parameters.AddWithValue("$mid", (object?)ev.MediaId ?? DBNull.Value);
+            reopenCmd.Parameters.AddWithValue("$pid", (object?)ev.PlaylistId ?? DBNull.Value);
+            reopenCmd.Parameters.AddWithValue("$prio", ev.Priority);
+            reopenCmd.Parameters.AddWithValue("$grace", ev.GracePeriodSec);
+            reopenCmd.Parameters.AddWithValue("$policy", (int)ev.InterruptPolicy);
+            int reopenedRows = await reopenCmd.ExecuteNonQueryAsync(ct);
+            if (reopenedRows > 0)
+            {
+                long committedVersion = await AdvanceRundownVersionCoreAsync(conn, tx, "SCHEDULER", ct);
+                await tx.CommitAsync(ct);
+                LastCommittedRundownVersion = committedVersion;
+            }
+            else
+            {
+                await tx.CommitAsync(ct);
+            }
+            return false;
         }
         finally
         {
@@ -2118,7 +2684,9 @@ public sealed class PlayoutRepository : IDisposable
         try
         {
             await using var conn = OpenConnection();
+            await using var tx = conn.BeginTransaction();
             await using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
             cmd.CommandText = @"
                 UPDATE schedule_events
                 SET execution_status = $status,
@@ -2132,7 +2700,17 @@ public sealed class PlayoutRepository : IDisposable
             cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
             cmd.Parameters.AddWithValue("$logId", (object?)playbackLogId ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$notes", (object?)notes ?? DBNull.Value);
-            await cmd.ExecuteNonQueryAsync(ct);
+            int affected = await cmd.ExecuteNonQueryAsync(ct);
+            if (affected > 0)
+            {
+                long committedVersion = await AdvanceRundownVersionCoreAsync(conn, tx, "SCHEDULER", ct);
+                await tx.CommitAsync(ct);
+                LastCommittedRundownVersion = committedVersion;
+            }
+            else
+            {
+                await tx.CommitAsync(ct);
+            }
         }
         finally
         {
@@ -2150,7 +2728,7 @@ public sealed class PlayoutRepository : IDisposable
                    interrupt_policy, execution_status, executed_at_utc, playback_log_id, notes
             FROM schedule_events
             WHERE scheduled_date = $date
-            ORDER BY scheduled_time ASC, priority DESC;
+            ORDER BY scheduled_time ASC, priority ASC, id ASC;
         ";
         cmd.Parameters.AddWithValue("$date", dateYyyyMmDd);
 
@@ -2367,19 +2945,52 @@ public sealed class PlayoutRepository : IDisposable
                 UpdatedAtUtc = DateTime.UtcNow
             };
 
-            await using var ins = conn.CreateCommand();
-            ins.CommandText = @"
-                INSERT INTO cartwall_pages (id, bank_number, name, description, sort_order, is_default, created_by, created_at, updated_at)
-                VALUES ($id, $bank, $name, $desc, $ord, 0, $by, $now, $now);
-            ";
-            ins.Parameters.AddWithValue("$id", page.Id);
-            ins.Parameters.AddWithValue("$bank", page.BankNumber);
-            ins.Parameters.AddWithValue("$name", page.Name);
-            ins.Parameters.AddWithValue("$desc", page.Description);
-            ins.Parameters.AddWithValue("$ord", page.SortOrder);
-            ins.Parameters.AddWithValue("$by", createdBy);
-            ins.Parameters.AddWithValue("$now", nowIso);
-            await ins.ExecuteNonQueryAsync(ct);
+            await using var tx = await conn.BeginTransactionAsync(ct);
+
+            await using (var ins = conn.CreateCommand())
+            {
+                ins.Transaction = (Microsoft.Data.Sqlite.SqliteTransaction)tx;
+                ins.CommandText = @"
+                    INSERT INTO cartwall_pages (id, bank_number, name, description, sort_order, is_default, created_by, created_at, updated_at)
+                    VALUES ($id, $bank, $name, $desc, $ord, 0, $by, $now, $now);
+                ";
+                ins.Parameters.AddWithValue("$id", page.Id);
+                ins.Parameters.AddWithValue("$bank", page.BankNumber);
+                ins.Parameters.AddWithValue("$name", page.Name);
+                ins.Parameters.AddWithValue("$desc", page.Description);
+                ins.Parameters.AddWithValue("$ord", page.SortOrder);
+                ins.Parameters.AddWithValue("$by", createdBy);
+                ins.Parameters.AddWithValue("$now", nowIso);
+                await ins.ExecuteNonQueryAsync(ct);
+            }
+
+            // Seed 8 ready empty pad slots (F1-F8) atomically so new pages are immediately ready in Studio
+            for (int slot = 0; slot < 8; slot++)
+            {
+                await using var slotCmd = conn.CreateCommand();
+                slotCmd.Transaction = (Microsoft.Data.Sqlite.SqliteTransaction)tx;
+                slotCmd.CommandText = @"
+                    INSERT OR IGNORE INTO cart_wall_items (
+                        id, bank_number, slot_index, label, color_hex, shortcut_key,
+                        media_id, playback_behavior, volume_db, updated_at,
+                        text_color_hex, font_size, action_type, fade_out_ms, output_route
+                    )
+                    VALUES (
+                        $id, $bank, $slot, $label, '#1E293B', $key,
+                        '', 0, 0.0, $now,
+                        '#FFFFFF', 12.0, 0, 250, 'Main Program'
+                    );
+                ";
+                slotCmd.Parameters.AddWithValue("$id", $"CART-B{page.BankNumber}-SLOT-{slot + 1}");
+                slotCmd.Parameters.AddWithValue("$bank", page.BankNumber);
+                slotCmd.Parameters.AddWithValue("$slot", slot);
+                slotCmd.Parameters.AddWithValue("$label", $"Slot {slot + 1}");
+                slotCmd.Parameters.AddWithValue("$key", $"F{slot + 1}");
+                slotCmd.Parameters.AddWithValue("$now", nowIso);
+                await slotCmd.ExecuteNonQueryAsync(ct);
+            }
+
+            await tx.CommitAsync(ct);
         }
         finally
         {
@@ -2932,40 +3543,52 @@ public sealed class PlayoutRepository : IDisposable
         _writeLock.Dispose();
     }
 
+    private static async Task InsertDeletedPlaylistItemCoreAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        DeletedPlaylistItemDto item,
+        CancellationToken ct)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = @"
+            INSERT INTO deleted_playlist_items (
+                id, original_item_id, playlist_id, playlist_date, original_position,
+                media_id, media_number, title, artist, category_name, duration_ms,
+                crossfade_ms, scheduled_time, deleted_by, deleted_at_utc, is_restored
+            ) VALUES (
+                $id, $origId, $plId, $plDate, $pos,
+                $mid, $mnum, $title, $artist, $cat, $dur,
+                $cf, $sched, $by, $at, 0
+            );
+        ";
+        cmd.Parameters.AddWithValue("$id", item.Id);
+        cmd.Parameters.AddWithValue("$origId", item.OriginalItemId);
+        cmd.Parameters.AddWithValue("$plId", item.PlaylistId);
+        cmd.Parameters.AddWithValue("$plDate", item.PlaylistDate);
+        cmd.Parameters.AddWithValue("$pos", item.OriginalPosition);
+        cmd.Parameters.AddWithValue("$mid", item.MediaId);
+        cmd.Parameters.AddWithValue("$mnum", item.MediaNumber);
+        cmd.Parameters.AddWithValue("$title", item.Title);
+        cmd.Parameters.AddWithValue("$artist", item.Artist);
+        cmd.Parameters.AddWithValue("$cat", item.CategoryName);
+        cmd.Parameters.AddWithValue("$dur", item.DurationMs);
+        cmd.Parameters.AddWithValue("$cf", item.CrossfadeMs);
+        cmd.Parameters.AddWithValue("$sched", item.ScheduledTime);
+        cmd.Parameters.AddWithValue("$by", item.DeletedBy);
+        cmd.Parameters.AddWithValue("$at", item.DeletedAtUtc.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
     public async Task RecordDeletedPlaylistItemAsync(DeletedPlaylistItemDto item, CancellationToken ct = default)
     {
         await _writeLock.WaitAsync(ct);
         try
         {
             await using var conn = OpenConnection();
-            await using var cmd = conn.CreateCommand();
-            cmd.CommandText = @"
-                INSERT INTO deleted_playlist_items (
-                    id, original_item_id, playlist_id, playlist_date, original_position,
-                    media_id, media_number, title, artist, category_name, duration_ms,
-                    crossfade_ms, scheduled_time, deleted_by, deleted_at_utc, is_restored
-                ) VALUES (
-                    $id, $origId, $plId, $plDate, $pos,
-                    $mid, $mnum, $title, $artist, $cat, $dur,
-                    $cf, $sched, $by, $at, 0
-                );
-            ";
-            cmd.Parameters.AddWithValue("$id", item.Id);
-            cmd.Parameters.AddWithValue("$origId", item.OriginalItemId);
-            cmd.Parameters.AddWithValue("$plId", item.PlaylistId);
-            cmd.Parameters.AddWithValue("$plDate", item.PlaylistDate);
-            cmd.Parameters.AddWithValue("$pos", item.OriginalPosition);
-            cmd.Parameters.AddWithValue("$mid", item.MediaId);
-            cmd.Parameters.AddWithValue("$mnum", item.MediaNumber);
-            cmd.Parameters.AddWithValue("$title", item.Title);
-            cmd.Parameters.AddWithValue("$artist", item.Artist);
-            cmd.Parameters.AddWithValue("$cat", item.CategoryName);
-            cmd.Parameters.AddWithValue("$dur", item.DurationMs);
-            cmd.Parameters.AddWithValue("$cf", item.CrossfadeMs);
-            cmd.Parameters.AddWithValue("$sched", item.ScheduledTime);
-            cmd.Parameters.AddWithValue("$by", item.DeletedBy);
-            cmd.Parameters.AddWithValue("$at", item.DeletedAtUtc.ToString("O"));
-            await cmd.ExecuteNonQueryAsync(ct);
+            await using var tx = conn.BeginTransaction();
+            await InsertDeletedPlaylistItemCoreAsync(conn, tx, item, ct);
+            await tx.CommitAsync(ct);
         }
         finally
         {
@@ -3035,6 +3658,17 @@ public sealed class PlayoutRepository : IDisposable
 
     public async Task<List<PlaybackLogDto>> GetPlaybackLogsByDateAsync(string localDateYyyyMmDd, int limit = 500, CancellationToken ct = default)
     {
+        string? configuredTz = await GetSettingAsync("TimeZoneId", ct);
+        var stationClock = new StationClock(configuredTz);
+        return await GetPlaybackLogsByStationDateAsync(localDateYyyyMmDd, stationClock, limit, ct);
+    }
+
+    public async Task<List<PlaybackLogDto>> GetPlaybackLogsByStationDateAsync(
+        string localDateYyyyMmDd,
+        StationClock stationClock,
+        int limit = 500,
+        CancellationToken ct = default)
+    {
         if (!DateTime.TryParseExact(
                 localDateYyyyMmDd?.Trim(),
                 "yyyy-MM-dd",
@@ -3045,9 +3679,9 @@ public sealed class PlayoutRepository : IDisposable
             return new List<PlaybackLogDto>();
         }
 
-        var localStart = DateTime.SpecifyKind(parsedLocalDate.Date, DateTimeKind.Local);
-        string startUtc = localStart.ToUniversalTime().ToString("O");
-        string endUtc = localStart.AddDays(1).ToUniversalTime().ToString("O");
+        var stationZone = stationClock.CurrentTimeZone;
+        string startUtc = stationClock.ConvertStationLocalToUtc(parsedLocalDate.Date, stationZone).ToString("O");
+        string endUtc = stationClock.ConvertStationLocalToUtc(parsedLocalDate.Date.AddDays(1), stationZone).ToString("O");
 
         await using var conn = OpenConnection();
         await using var cmd = conn.CreateCommand();
@@ -4163,22 +4797,42 @@ public sealed class PlayoutRepository : IDisposable
         await RecordActivityLogAsync(operatedBy, "Operator", "FORMAT_CLOCK_DELETE", $"Deleted Format Clock {clockId}", "Scheduler", clockId, ct);
     }
 
-    public async Task DeleteScheduleAsync(string scheduleId, string operatedBy = "STUDIO_OP", CancellationToken ct = default)
+    public async Task<List<string>> DeleteScheduleAsync(string scheduleId, string operatedBy = "STUDIO_OP", CancellationToken ct = default)
     {
+        var removedQueueIds = new List<string>();
         await _writeLock.WaitAsync(ct);
         try
         {
             await using var conn = OpenConnection();
+            await using var tx = conn.BeginTransaction();
+
+            var qRemoved = await DeleteQueueEntriesForScheduleCoreAsync(conn, tx, scheduleId, null, ct);
+            removedQueueIds.AddRange(qRemoved);
+            if (qRemoved.Count > 0)
+            {
+                await RenumberQueuePositionsCoreAsync(conn, tx, ct);
+            }
+
             await using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
             cmd.CommandText = "DELETE FROM schedules WHERE id = $id;";
             cmd.Parameters.AddWithValue("$id", scheduleId);
             await cmd.ExecuteNonQueryAsync(ct);
+
+            await InsertActivityLogCoreAsync(
+                conn, tx, operatedBy, "Operator", "SCHEDULE_DELETE",
+                $"Deleted schedule {scheduleId}" + (qRemoved.Count > 0 ? $" (removed {qRemoved.Count} queued entry)" : string.Empty),
+                "Schedule", scheduleId, ct);
+
+            long committedVersion = await AdvanceRundownVersionCoreAsync(conn, tx, operatedBy, ct);
+            await tx.CommitAsync(ct);
+            LastCommittedRundownVersion = committedVersion;
         }
         finally
         {
             _writeLock.Release();
         }
-        await RecordActivityLogAsync(operatedBy, "Operator", "SCHEDULE_DELETE", $"Deleted schedule {scheduleId}", "Schedule", scheduleId, ct);
+        return removedQueueIds;
     }
 
     public async Task SetMediaMissingFlagAsync(string mediaId, bool isMissing, CancellationToken ct = default)

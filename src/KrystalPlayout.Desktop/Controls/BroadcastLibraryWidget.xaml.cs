@@ -13,6 +13,7 @@ namespace KrystalPlayout.Desktop.Controls;
 public sealed class LibraryTileVm
 {
     public MediaItemDto Media { get; init; } = new();
+    public TimeZoneInfo? StationTimeZone { get; init; }
     public string Title => Media.Title;
     public string MediaNumber => Media.MediaNumber;
     public string CategoryCode => string.IsNullOrWhiteSpace(Media.CategoryCode) ? "MUS" : Media.CategoryCode;
@@ -27,7 +28,10 @@ public sealed class LibraryTileVm
             if (!string.IsNullOrWhiteSpace(Media.ProductName))
                 who = string.IsNullOrWhiteSpace(who) ? Media.ProductName : $"{who} • {Media.ProductName}";
             string baseSub = string.IsNullOrWhiteSpace(who) ? Media.CategoryName : $"{who} • {Media.CategoryName}";
-            return $"{baseSub}  •  Plays: {Media.PlayCount}  •  Last: {Media.LastPlayedDisplay}";
+            string lastPlayed = Media.LastPlayedUtc.HasValue
+                ? BroadcastDisplayHelper.FormatStationLocalTime(Media.LastPlayedUtc.Value, StationTimeZone ?? TimeZoneInfo.Local, "dd MMM HH:mm")
+                : "Never";
+            return $"{baseSub}  •  Plays: {Media.PlayCount}  •  Last: {lastPlayed}";
         }
     }
 
@@ -52,6 +56,7 @@ public sealed class LibraryTileVm
 public partial class BroadcastLibraryWidget : UserControl
 {
     private StudioServiceClient? _client;
+    private StudioStateStore? _store;
     private readonly DispatcherTimer _searchDebounceTimer;
     private List<MediaCategoryDto> _categories = new();
     private MediaItemDto? _selectedAsset;
@@ -169,14 +174,24 @@ public partial class BroadcastLibraryWidget : UserControl
         };
     }
 
-    public void AttachServiceClient(StudioServiceClient client, string stationName = "KRYSTAL 99.5 FM", UserRole role = UserRole.Administrator, string username = "STUDIO_OP")
+    public void AttachServiceClient(StudioServiceClient client, string stationName = "KRYSTAL 99.5 FM", UserRole role = UserRole.Administrator, string username = "STUDIO_OP", StudioStateStore? stateStore = null)
     {
+        if (_store != null)
+            _store.StationTimeZoneChanged -= OnStoreStationTimeZoneChanged;
+
         _client = client;
+        _store = stateStore;
+        if (_store != null)
+            _store.StationTimeZoneChanged += OnStoreStationTimeZoneChanged;
+
         _currentRole = role;
         _currentUsername = username;
         StationIdentityLabel.Text = stationName.ToUpperInvariant();
         ApplyRolePermissions();
     }
+
+    private void OnStoreStationTimeZoneChanged(string tzId) =>
+        Dispatcher.BeginInvoke(new Action(() => _ = ExecuteSearchAsync()));
 
     public void UpdateStationIdentity(string stationName)
     {
@@ -229,7 +244,7 @@ public partial class BroadcastLibraryWidget : UserControl
             _currentPage = result.Page;
             _totalPages = result.TotalPages;
 
-            AssetTilesListBox.ItemsSource = result.Items.Select(m => new LibraryTileVm { Media = m }).ToList();
+            AssetTilesListBox.ItemsSource = result.Items.Select(m => new LibraryTileVm { Media = m, StationTimeZone = _store?.StationTimeZone }).ToList();
             EmptyStateText.Visibility = result.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
             AssetCountText.Text = string.IsNullOrWhiteSpace(q)
@@ -428,8 +443,8 @@ public partial class BroadcastLibraryWidget : UserControl
         InfoFormatSizeVal.Text = $"{m.Format}  •  {m.FormattedFileSize}";
         InfoAvailVal.Text = m.IsMissing ? "MISSING ON DISK" : "AVAILABLE / READY";
         InfoAvailVal.Foreground = m.IsMissing ? new SolidColorBrush(Color.FromRgb(248, 113, 113)) : new SolidColorBrush(Color.FromRgb(74, 222, 128));
-        InfoDatesVal.Text = $"{m.CreatedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm} / {m.UpdatedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm}";
-        InfoStopDateVal.Text = m.StopDateUtc.HasValue ? m.StopDateUtc.Value.ToLocalTime().ToString("yyyy-MM-dd") : "No Stop Date";
+        InfoDatesVal.Text = $"{BroadcastDisplayHelper.FormatStationDateTime(m.CreatedAtUtc, _store, "yyyy-MM-dd HH:mm")} / {BroadcastDisplayHelper.FormatStationDateTime(m.UpdatedAtUtc, _store, "yyyy-MM-dd HH:mm")}";
+        InfoStopDateVal.Text = m.StopDateUtc.HasValue ? BroadcastDisplayHelper.FormatStationDateTime(m.StopDateUtc.Value, _store, "yyyy-MM-dd") : "No Stop Date";
         InfoOrigFileVal.Text = string.IsNullOrWhiteSpace(m.OriginalFilename) ? System.IO.Path.GetFileName(m.FilePath) : m.OriginalFilename;
         InfoPathVal.Text = m.FilePath;
         InfoDescVal.Text = string.IsNullOrWhiteSpace(m.Description) && string.IsNullOrWhiteSpace(m.Keywords)
@@ -558,7 +573,13 @@ public partial class BroadcastLibraryWidget : UserControl
         var row4 = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2 };
         var stopSp = new StackPanel { Margin = new Thickness(0, 0, 6, 0) };
         stopSp.Children.Add(new TextBlock { Text = "Stop Date (optional):", Foreground = Brushes.LightGray, FontSize = 11 });
-        var stopPicker = new DatePicker { SelectedDate = existing?.StopDateUtc?.ToLocalTime(), Margin = new Thickness(0, 2, 0, 8) };
+        var stopPicker = new DatePicker
+        {
+            SelectedDate = existing?.StopDateUtc.HasValue == true
+                ? BroadcastDisplayHelper.ConvertToStationLocal(existing.StopDateUtc.Value, _store)
+                : null,
+            Margin = new Thickness(0, 2, 0, 8)
+        };
         stopSp.Children.Add(stopPicker);
         var gainSp = new StackPanel();
         gainSp.Children.Add(new TextBlock { Text = "Track Gain (dB):", Foreground = Brushes.LightGray, FontSize = 11 });
@@ -615,7 +636,9 @@ public partial class BroadcastLibraryWidget : UserControl
             Description = descBox.Text.Trim(),
             Keywords = kwBox.Text.Trim(),
             Year = yearVal,
-            StopDateUtc = stopPicker.SelectedDate?.ToUniversalTime(),
+            StopDateUtc = stopPicker.SelectedDate.HasValue
+                ? new StationClock(_store?.StationTimeZoneId).ConvertStationLocalToUtc(stopPicker.SelectedDate.Value.Date)
+                : null,
             TrackGainDb = Math.Clamp(gainDb, -24.0, 12.0)
         };
 

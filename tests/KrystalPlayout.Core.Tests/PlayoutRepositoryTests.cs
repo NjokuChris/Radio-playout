@@ -708,9 +708,9 @@ public sealed class PlayoutRepositoryTests : IDisposable
         Assert.False(string.IsNullOrWhiteSpace(migratedRepo.LastPreMigrationBackupPath));
         Assert.True(File.Exists(migratedRepo.LastPreMigrationBackupPath));
 
-        // 2. Migrations v1..v4 recorded and PRAGMA user_version == 4
+        // 2. Migrations v1..v5 recorded and PRAGMA user_version == 5
         var migrations = await migratedRepo.GetAppliedSchemaMigrationsAsync();
-        Assert.Equal(new[] { 1, 2, 3, 4 }, migrations.Select(m => m.Version).ToArray());
+        Assert.Equal(new[] { 1, 2, 3, 4, 5 }, migrations.Select(m => m.Version).ToArray());
         Assert.Equal(PlayoutRepository.CurrentSchemaVersion, await migratedRepo.GetSchemaUserVersionAsync());
 
         // 3. Legacy data & queue row preserved cleanly
@@ -725,9 +725,182 @@ public sealed class PlayoutRepositoryTests : IDisposable
         await migratedRepo.PurgeAllOperationalAndDemoRecordsAsync();
         Assert.Empty(await migratedRepo.GetMediaLibraryAsync());
         Assert.Empty(await migratedRepo.GetQueueAsync());
-        Assert.Equal(4, (await migratedRepo.GetAppliedSchemaMigrationsAsync()).Count);
+        Assert.Equal(5, (await migratedRepo.GetAppliedSchemaMigrationsAsync()).Count);
         var (adminOk, _, _, _) = await migratedRepo.AuthenticateUserAsync("admin", "KrystalAdmin!2026");
         Assert.True(adminOk);
+    }
+
+    [Fact]
+    public async Task Step1_MigrationV4ToV5_BackfillsLockKindsAndOriginsPreservingAllRecords()
+    {
+        string v4Db = Path.Combine(_tempDir, "studio_v4.db");
+        string wav = Path.Combine(_tempDir, "v4_audio.wav");
+        await File.WriteAllBytesAsync(wav, new byte[] { 1, 2, 3, 4 });
+
+        // First create a clean repository so we have baseline schema, then downgrade schema_migrations/playback_queue to authentic v4 state
+        using (var seedRepo = new PlayoutRepository(v4Db))
+        {
+            await seedRepo.InitializeDatabaseAsync();
+        }
+
+        var cs = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = v4Db, Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadWrite }.ToString();
+        await using (var raw = new Microsoft.Data.Sqlite.SqliteConnection(cs))
+        {
+            await raw.OpenAsync();
+            await using var cmd = raw.CreateCommand();
+            cmd.CommandText = @"
+                DELETE FROM schema_migrations WHERE version >= 5;
+                PRAGMA user_version = 4;
+                DROP INDEX IF EXISTS idx_playback_queue_lock_origin;
+                DROP INDEX IF EXISTS idx_playback_queue_schedule_event;
+                DROP INDEX IF EXISTS idx_schedules_rtms_id;
+                ALTER TABLE playback_queue DROP COLUMN lock_kind;
+                ALTER TABLE playback_queue DROP COLUMN item_origin;
+
+                INSERT INTO media_files (id, media_number, title, artist, category_id, file_path, duration_ms, created_at, updated_at)
+                VALUES
+                    ('MED-V4-1', 'MUS-1', 'Song One', 'Artist', 1, $wav, 180000, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
+                    ('MED-V4-AD', 'ADV-1', 'RTMS Ad', 'Sponsor', 2, $wav, 30000, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');
+
+                INSERT INTO schedules (id, rtms_schedule_id, name, schedule_type, start_date, end_date, status, created_at, updated_at)
+                VALUES
+                    ('SCH-LOCAL-1', NULL, 'Morning News', 'Programme', '2026-12-01', '2026-12-31', 'active', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'),
+                    ('RTMS-SCH-501', 501, 'Sponsor Campaign', 'Commercial', '2026-12-01', '2026-12-31', 'active', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');
+
+                INSERT INTO playback_queue (id, position, media_id, schedule_event_id, schedule_id, rtms_schedule_id, scheduled_time, source, queue_status, added_by, is_voice_track, created_at)
+                VALUES
+                    ('Q-V4-RTMS', 1, 'MED-V4-AD', 'EV-R-1', 'RTMS-SCH-501', 501, '10:00', 2, 1, 'SCHEDULER:10:00', 0, '2026-12-01T00:00:00Z'),
+                    ('Q-V4-LOCAL', 2, 'MED-V4-1', 'EV-L-1', 'SCH-LOCAL-1', NULL, '11:00', 1, 1, 'SCHEDULER:11:00', 0, '2026-12-01T00:00:00Z'),
+                    ('Q-V4-VT', 3, 'MED-V4-1', NULL, NULL, NULL, '', 0, 1, 'CLOCK:Morning', 1, '2026-12-01T00:00:00Z'),
+                    ('Q-V4-CLK', 4, 'MED-V4-1', NULL, NULL, NULL, '', 0, 1, 'CLOCK:Afternoon', 0, '2026-12-01T00:00:00Z'),
+                    ('Q-V4-PL', 5, 'MED-V4-1', NULL, NULL, NULL, '', 0, 1, 'PLAYLIST:Top40', 0, '2026-12-01T00:00:00Z'),
+                    ('Q-V4-MAN', 6, 'MED-V4-1', NULL, NULL, NULL, '', 0, 1, 'OPERATOR', 0, '2026-12-01T00:00:00Z');
+            ";
+            cmd.Parameters.AddWithValue("$wav", wav);
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        using var migrated = new PlayoutRepository(v4Db);
+        await migrated.InitializeDatabaseAsync();
+
+        Assert.Equal(5, await migrated.GetSchemaUserVersionAsync());
+        Assert.False(string.IsNullOrWhiteSpace(migrated.LastPreMigrationBackupPath));
+        Assert.True(File.Exists(migrated.LastPreMigrationBackupPath));
+
+        await using (var chkConn = new Microsoft.Data.Sqlite.SqliteConnection(cs))
+        {
+            await chkConn.OpenAsync();
+            await using var chkCmd = chkConn.CreateCommand();
+            chkCmd.CommandText = "PRAGMA integrity_check;";
+            Assert.Equal("ok", Convert.ToString(await chkCmd.ExecuteScalarAsync()));
+        }
+
+        var queue = await migrated.GetQueueAsync();
+        Assert.Equal(6, queue.Count);
+
+        var qRtms = queue.Single(q => q.Id == "Q-V4-RTMS");
+        Assert.Equal(QueueLockKind.RtmsCommercialLocked, qRtms.LockKind);
+        Assert.True(qRtms.IsRtmsLocked);
+        Assert.Equal("RTMS", qRtms.ItemOrigin);
+
+        var qLocal = queue.Single(q => q.Id == "Q-V4-LOCAL");
+        Assert.Equal(QueueLockKind.LocalScheduled, qLocal.LockKind);
+        Assert.True(qLocal.IsLocalScheduledLocked);
+        Assert.True(qLocal.IsProtected);
+        Assert.False(qLocal.IsRtmsLocked);
+        Assert.Equal("LOCAL_SCHEDULE:SCH-LOCAL-1", qLocal.ItemOrigin);
+
+        var qVt = queue.Single(q => q.Id == "Q-V4-VT");
+        Assert.Equal(QueueLockKind.None, qVt.LockKind);
+        Assert.True(qVt.IsVoiceTrack);
+        Assert.Equal("VT", qVt.ItemOrigin);
+
+        var qClk = queue.Single(q => q.Id == "Q-V4-CLK");
+        Assert.Equal(QueueLockKind.None, qClk.LockKind);
+        Assert.True(qClk.IsGeneratedClockItem);
+        Assert.Equal("CLOCK:Afternoon", qClk.ItemOrigin);
+
+        var qPl = queue.Single(q => q.Id == "Q-V4-PL");
+        Assert.Equal("PLAYLIST:Top40", qPl.ItemOrigin);
+
+        var qMan = queue.Single(q => q.Id == "Q-V4-MAN");
+        Assert.Equal(QueueLockKind.None, qMan.LockKind);
+        Assert.Equal("MANUAL", qMan.ItemOrigin);
+    }
+
+    [Fact]
+    public async Task Step1_CancelObsoleteScheduledEvents_UsesIntegerStatusAndRemovesUnstartedQueueEntries()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string wav = Path.Combine(_tempDir, "cancel.wav");
+        await File.WriteAllBytesAsync(wav, new byte[] { 1, 2, 3, 4 });
+
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MED-C1", MediaNumber = "ADV-C1", Title = "Ad C1", CategoryId = 2, FilePath = wav, DurationMs = 30000 });
+        await _repo.UpsertScheduleAsync(new ScheduleDto
+        {
+            Id = "SCH-C1", Name = "Cancel Test", ScheduleType = "Commercial", MediaId = "MED-C1",
+            StartDate = "2026-12-10", EndDate = "2026-12-20", HourPoints = new() { "09:00", "10:00", "11:00", "12:00", "13:00", "14:00" },
+            Status = "active"
+        });
+
+        await _repo.TryInsertOrGetScheduleEventAsync(new ScheduleEventDto { Id = "EV-SCHED", ScheduleId = "SCH-C1", EventName = "Scheduled Spot", ScheduledDate = "2026-12-14", ScheduledTime = "14:00", ScheduledTimestampUtc = DateTime.UtcNow, MediaId = "MED-C1", ExecutionStatus = PlaybackRecordStatus.Scheduled });
+        await _repo.TryInsertOrGetScheduleEventAsync(new ScheduleEventDto { Id = "EV-QUEUED", ScheduleId = "SCH-C1", EventName = "Queued Spot", ScheduledDate = "2026-12-14", ScheduledTime = "13:00", ScheduledTimestampUtc = DateTime.UtcNow, MediaId = "MED-C1", ExecutionStatus = PlaybackRecordStatus.Queued });
+        await _repo.TryInsertOrGetScheduleEventAsync(new ScheduleEventDto { Id = "EV-STARTED", ScheduleId = "SCH-C1", EventName = "Started Spot", ScheduledDate = "2026-12-14", ScheduledTime = "12:00", ScheduledTimestampUtc = DateTime.UtcNow, MediaId = "MED-C1", ExecutionStatus = PlaybackRecordStatus.Started });
+        await _repo.TryInsertOrGetScheduleEventAsync(new ScheduleEventDto { Id = "EV-DONE", ScheduleId = "SCH-C1", EventName = "Completed Spot", ScheduledDate = "2026-12-14", ScheduledTime = "11:00", ScheduledTimestampUtc = DateTime.UtcNow, MediaId = "MED-C1", ExecutionStatus = PlaybackRecordStatus.Completed });
+        await _repo.TryInsertOrGetScheduleEventAsync(new ScheduleEventDto { Id = "EV-INT", ScheduleId = "SCH-C1", EventName = "Interrupted Spot", ScheduledDate = "2026-12-14", ScheduledTime = "10:00", ScheduledTimestampUtc = DateTime.UtcNow, MediaId = "MED-C1", ExecutionStatus = PlaybackRecordStatus.Interrupted });
+        await _repo.TryInsertOrGetScheduleEventAsync(new ScheduleEventDto { Id = "EV-MISS", ScheduleId = "SCH-C1", EventName = "Missed Spot", ScheduledDate = "2026-12-14", ScheduledTime = "09:00", ScheduledTimestampUtc = DateTime.UtcNow, MediaId = "MED-C1", ExecutionStatus = PlaybackRecordStatus.Missed });
+
+        await _repo.SaveQueueAsync(new[]
+        {
+            new QueueItemDto { Id = "Q-PROMOTED-QUEUED", Position = 1, MediaId = "MED-C1", ScheduleEventId = "EV-QUEUED", ScheduleId = "SCH-C1", Source = PlaybackSourceType.CommercialBreak, LockKind = QueueLockKind.RtmsCommercialLocked },
+            new QueueItemDto { Id = "Q-MANUAL-KEEP", Position = 2, MediaId = "MED-C1", Source = PlaybackSourceType.LiveAssistManual, AddedBy = "OPERATOR" }
+        });
+
+        var res = await _repo.CancelObsoleteScheduledEventsForDateAsync("SCH-C1", "2026-12-14", new HashSet<string>(), "Schedule cancelled in test");
+
+        Assert.Equal(2, res.CancelledEventIds.Count);
+        Assert.Contains("EV-SCHED", res.CancelledEventIds);
+        Assert.Contains("EV-QUEUED", res.CancelledEventIds);
+        Assert.Single(res.RemovedQueueItemIds);
+        Assert.Equal("Q-PROMOTED-QUEUED", res.RemovedQueueItemIds[0]);
+
+        var events = await _repo.GetScheduleEventsForDateAsync("2026-12-14");
+        Assert.Equal(PlaybackRecordStatus.Skipped, events.Single(e => e.Id == "EV-SCHED").ExecutionStatus);
+        Assert.Equal(PlaybackRecordStatus.Skipped, events.Single(e => e.Id == "EV-QUEUED").ExecutionStatus);
+        Assert.Equal(PlaybackRecordStatus.Started, events.Single(e => e.Id == "EV-STARTED").ExecutionStatus);
+        Assert.Equal(PlaybackRecordStatus.Completed, events.Single(e => e.Id == "EV-DONE").ExecutionStatus);
+        Assert.Equal(PlaybackRecordStatus.Interrupted, events.Single(e => e.Id == "EV-INT").ExecutionStatus);
+        Assert.Equal(PlaybackRecordStatus.Missed, events.Single(e => e.Id == "EV-MISS").ExecutionStatus);
+
+        var remainingQueue = await _repo.GetQueueAsync();
+        Assert.Single(remainingQueue);
+        Assert.Equal("Q-MANUAL-KEEP", remainingQueue[0].Id);
+        Assert.Equal(1, remainingQueue[0].Position);
+
+        var logs = await _repo.GetActivityLogsAsync(50);
+        Assert.Contains(logs, l => l.Action == "SCHEDULE_EVENT_CANCELLED" && l.Title.Contains("Queued Spot"));
+    }
+
+    [Fact]
+    public async Task Step1_GetScheduleEventsForDateAsync_OrdersByScheduledTimeAscPriorityAscAndIdAsc()
+    {
+        await _repo.InitializeDatabaseAsync();
+        foreach (var sid in new[] { "SCH-ORD-A", "SCH-ORD-B", "SCH-ORD-C", "SCH-ORD-D" })
+        {
+            await _repo.UpsertScheduleAsync(new ScheduleDto { Id = sid, Name = sid, ScheduleType = "Commercial", StartDate = "2026-12-01", EndDate = "2026-12-31", Status = "active" });
+        }
+
+        await _repo.TryInsertOrGetScheduleEventAsync(new ScheduleEventDto { Id = "EV-10-P10", ScheduleId = "SCH-ORD-A", EventName = "10:00 P10", ScheduledDate = "2026-12-14", ScheduledTime = "10:00", ScheduledTimestampUtc = DateTime.UtcNow, Priority = 10 });
+        await _repo.TryInsertOrGetScheduleEventAsync(new ScheduleEventDto { Id = "EV-10-P2B", ScheduleId = "SCH-ORD-B", EventName = "10:00 P2B", ScheduledDate = "2026-12-14", ScheduledTime = "10:00", ScheduledTimestampUtc = DateTime.UtcNow, Priority = 2 });
+        await _repo.TryInsertOrGetScheduleEventAsync(new ScheduleEventDto { Id = "EV-10-P1", ScheduleId = "SCH-ORD-C", EventName = "10:00 P1", ScheduledDate = "2026-12-14", ScheduledTime = "10:00", ScheduledTimestampUtc = DateTime.UtcNow, Priority = 1 });
+        await _repo.TryInsertOrGetScheduleEventAsync(new ScheduleEventDto { Id = "EV-10-P2A", ScheduleId = "SCH-ORD-D", EventName = "10:00 P2A", ScheduledDate = "2026-12-14", ScheduledTime = "10:00", ScheduledTimestampUtc = DateTime.UtcNow, Priority = 2 });
+        await _repo.TryInsertOrGetScheduleEventAsync(new ScheduleEventDto { Id = "EV-09-P5", ScheduleId = "SCH-ORD-A", EventName = "09:00 P5", ScheduledDate = "2026-12-14", ScheduledTime = "09:00", ScheduledTimestampUtc = DateTime.UtcNow, Priority = 5 });
+        await _repo.TryInsertOrGetScheduleEventAsync(new ScheduleEventDto { Id = "EV-09-P1", ScheduleId = "SCH-ORD-B", EventName = "09:00 P1", ScheduledDate = "2026-12-14", ScheduledTime = "09:00", ScheduledTimestampUtc = DateTime.UtcNow, Priority = 1 });
+
+        var ordered = await _repo.GetScheduleEventsForDateAsync("2026-12-14");
+        Assert.Equal(
+            new[] { "EV-09-P1", "EV-09-P5", "EV-10-P1", "EV-10-P2A", "EV-10-P2B", "EV-10-P10" },
+            ordered.Select(e => e.Id).ToArray());
     }
 
     public void Dispose()

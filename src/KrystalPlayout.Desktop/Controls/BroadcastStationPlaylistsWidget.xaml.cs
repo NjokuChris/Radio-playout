@@ -11,7 +11,9 @@ public partial class BroadcastStationPlaylistsWidget : UserControl
 {
     private StudioStateStore? _store;
     private List<PlaylistDto> _playlists = new();
+    private List<MediaItemDto> _libraryMedia = new();
     private string? _selectedPlaylistId;
+    private bool _libraryPickerExpanded;
 
     public Func<(int CategoryId, string CategoryName)>? ImportCategoryProvider { get; set; }
     public event Func<string, long?, Task>? CueMediaRequested;
@@ -51,9 +53,60 @@ public partial class BroadcastStationPlaylistsWidget : UserControl
 
     private void ApplyLibraryPicker(IReadOnlyList<MediaItemDto> media)
     {
-        PlaylistLibraryPickerCombo.ItemsSource = media;
-        if (media.Count > 0 && PlaylistLibraryPickerCombo.SelectedItem == null)
-            PlaylistLibraryPickerCombo.SelectedIndex = 0;
+        _libraryMedia = media.ToList();
+        RefreshLibrarySearchResults();
+    }
+
+    public void SetLibraryPickerSearch(string searchText, bool expandResults = true)
+    {
+        if (LibraryPickerSearchBox != null && LibraryPickerSearchBox.Text != searchText)
+            LibraryPickerSearchBox.Text = searchText;
+        _libraryPickerExpanded = expandResults;
+        RefreshLibrarySearchResults();
+    }
+
+    private void RefreshLibrarySearchResults()
+    {
+        if (LibrarySearchResultsGrid == null) return;
+        string q = LibraryPickerSearchBox?.Text?.Trim() ?? string.Empty;
+        IEnumerable<MediaItemDto> matches = _libraryMedia;
+        if (!string.IsNullOrWhiteSpace(q))
+        {
+            matches = matches.Where(m =>
+                m.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                m.Artist.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                m.MediaNumber.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                m.CategoryName.Contains(q, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var list = matches.ToList();
+        LibrarySearchResultsGrid.ItemsSource = list;
+        if (list.Count > 0 && LibrarySearchResultsGrid.SelectedItem == null)
+            LibrarySearchResultsGrid.SelectedIndex = 0;
+
+        bool showGrid = _libraryPickerExpanded || !string.IsNullOrWhiteSpace(q);
+        LibrarySearchResultsGrid.Visibility = showGrid ? Visibility.Visible : Visibility.Collapsed;
+        if (LibraryPickerToggleBtn != null)
+            LibraryPickerToggleBtn.Content = showGrid ? "▴ Hide" : $"▾ Browse ({_libraryMedia.Count})";
+    }
+
+    private void LibraryPickerSearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!string.IsNullOrWhiteSpace(LibraryPickerSearchBox.Text))
+            _libraryPickerExpanded = true;
+        RefreshLibrarySearchResults();
+    }
+
+    private void LibraryPickerToggleBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _libraryPickerExpanded = !_libraryPickerExpanded;
+        RefreshLibrarySearchResults();
+    }
+
+    private async void LibrarySearchResultsGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (LibrarySearchResultsGrid.SelectedItem is MediaItemDto media)
+            await AddMediaToSelectedPlaylistAsync(media);
     }
 
     private void ApplyPlaylists(IReadOnlyList<PlaylistDto> playlists)
@@ -118,14 +171,24 @@ public partial class BroadcastStationPlaylistsWidget : UserControl
                     _selectedPlaylistId = playlist.Id;
                     await _store.RefreshPlaylistsAsync();
                 };
-                var load = new MenuItem { Header = "Load to On-Air" };
+                var load = new MenuItem { Header = "Load to On-Air (Replace Unlocked)" };
                 load.Click += async (_, _) =>
                 {
                     if (_store == null) return;
-                    await _store.Client.LoadPlaylistToQueueAsync(playlist.Id, replace: true);
-                    await _store.RefreshQueueAsync();
+                    var res = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+                    {
+                        Command = RundownCommandType.LoadPlaylist,
+                        PlaylistId = playlist.Id,
+                        ReplacementPolicy = QueueReplacementPolicy.ReplaceUnlockedPreserveProtectedAndVoiceTracks,
+                        OperatedBy = "STUDIO_OP"
+                    });
+                    if (!res.Ok)
+                    {
+                        StatusMessageChanged?.Invoke($"⚠ Failed to load '{playlist.Name}': {res.Message}");
+                        return;
+                    }
                     PlaylistLoadedToOnAir?.Invoke();
-                    StatusMessageChanged?.Invoke($"Loaded '{playlist.Name}' to On-Air Broadcast Playlist.");
+                    StatusMessageChanged?.Invoke(res.Message);
                 };
                 var del = new MenuItem { Header = "Delete" };
                 del.Click += async (_, _) =>
@@ -175,9 +238,20 @@ public partial class BroadcastStationPlaylistsWidget : UserControl
     private async void LoadSelectedPlaylist_Click(object sender, RoutedEventArgs e)
     {
         if (_store == null || SelectedPlaylist == null) return;
-        await _store.Client.LoadPlaylistToQueueAsync(SelectedPlaylist.Id, replace: false);
-        await _store.RefreshQueueAsync();
-        StatusMessageChanged?.Invoke($"Loaded playlist '{SelectedPlaylist.Name}' ({SelectedPlaylist.Items.Count} tracks) into Broadcast Playlist.");
+        var res = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+        {
+            Command = RundownCommandType.LoadPlaylist,
+            PlaylistId = SelectedPlaylist.Id,
+            ReplacementPolicy = QueueReplacementPolicy.Append,
+            OperatedBy = "STUDIO_OP"
+        });
+        if (!res.Ok)
+        {
+            StatusMessageChanged?.Invoke($"⚠ Failed to load '{SelectedPlaylist.Name}': {res.Message}");
+            return;
+        }
+        StatusMessageChanged?.Invoke($"✔ Loaded '{SelectedPlaylist.Name}' into Today's Air Log.");
+        PlaylistLoadedToOnAir?.Invoke();
     }
 
     public async Task AddMediaToSelectedPlaylistAsync(MediaItemDto media)
@@ -214,12 +288,45 @@ public partial class BroadcastStationPlaylistsWidget : UserControl
 
     private async void AddComboTrackToPlaylist_Click(object sender, RoutedEventArgs e)
     {
-        if (PlaylistLibraryPickerCombo.SelectedItem is not MediaItemDto media)
+        if (LibrarySearchResultsGrid.SelectedItem is not MediaItemDto media)
         {
-            MessageBox.Show("Select a track from the 'Library' dropdown (or click '+ Add Files' above to pick audio files directly from your computer).", "Select Track", MessageBoxButton.OK, MessageBoxImage.Information);
+            _libraryPickerExpanded = true;
+            RefreshLibrarySearchResults();
+            MessageBox.Show("Search or select a track from the Library picker (or double-click any match).", "Select Track", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         await AddMediaToSelectedPlaylistAsync(media);
+    }
+
+    private async void SendSelectedToOnAir_Click(object sender, RoutedEventArgs e)
+    {
+        if (_store == null) return;
+        var items = PlaylistItemsDataGrid.SelectedItems.OfType<PlaylistItemDto>().ToList();
+        if (items.Count == 0)
+        {
+            StatusMessageChanged?.Invoke("Select one or more playlist tracks first, then click '↦ Send to On-Air'.");
+            return;
+        }
+
+        int sent = 0;
+        string lastMsg = string.Empty;
+        foreach (var item in items)
+        {
+            var res = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+            {
+                Command = RundownCommandType.Insert,
+                MediaId = item.MediaId,
+                PositionMode = RundownInsertPositionMode.End,
+                Source = PlaybackSourceType.LiveAssistManual,
+                OperatedBy = "STATION_PLAYLIST"
+            });
+            if (res.Ok) sent++;
+            lastMsg = res.Message;
+        }
+
+        StatusMessageChanged?.Invoke(sent > 0
+            ? $"↦ Sent {sent} track(s) from '{SelectedPlaylist?.Name}' to On-Air queue."
+            : $"⚠ {lastMsg}");
     }
 
     private async void AddAllLibraryTracksToPlaylist_Click(object sender, RoutedEventArgs e)
@@ -327,12 +434,25 @@ public partial class BroadcastStationPlaylistsWidget : UserControl
 
     private async void PlaylistItemsDataGrid_Drop(object sender, DragEventArgs e)
     {
+        if (e.Data.GetDataPresent(typeof(MediaItemDto)) &&
+            e.Data.GetData(typeof(MediaItemDto)) is MediaItemDto draggedMedia)
+        {
+            await AddMediaToSelectedPlaylistAsync(draggedMedia);
+            return;
+        }
+
         if (e.Data.GetDataPresent(DataFormats.FileDrop) &&
             e.Data.GetData(DataFormats.FileDrop) is string[] paths &&
             paths.Length > 0)
         {
             await AddExternalPathsToSelectedPlaylistAsync(paths);
         }
+    }
+
+    private async void PlaylistItemsDataGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (PlaylistItemsDataGrid.SelectedItem is PlaylistItemDto pItem && CueMediaRequested != null)
+            await CueMediaRequested(pItem.MediaId, pItem.CustomCueInMs > 0 ? pItem.CustomCueInMs : null);
     }
 
     private async void PrelistenSelectedPlaylistItem_Click(object sender, RoutedEventArgs e)

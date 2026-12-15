@@ -83,7 +83,9 @@ public sealed class FormatClockGenerator
                     Source = PlaybackSourceType.AutomatedPlaylist,
                     Status = PlaybackRecordStatus.Queued,
                     IsVoiceTrack = true,
-                    AddedBy = $"CLOCK:{clock.Name}"
+                    AddedBy = $"CLOCK:{clock.Name}",
+                    LockKind = QueueLockKind.None,
+                    ItemOrigin = "VT"
                 };
                 generated.Add(vtItem);
                 accumulatedMs += 15_000;
@@ -161,7 +163,9 @@ public sealed class FormatClockGenerator
                 TrackGainDb = chosen.TrackGainDb,
                 Source = PlaybackSourceType.AutomatedPlaylist,
                 Status = PlaybackRecordStatus.Queued,
-                AddedBy = $"CLOCK:{clock.Name}"
+                AddedBy = $"CLOCK:{clock.Name}",
+                LockKind = QueueLockKind.None,
+                ItemOrigin = $"CLOCK:{clock.Id}"
             });
 
             if (!string.IsNullOrWhiteSpace(chosen.Artist))

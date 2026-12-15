@@ -64,4 +64,21 @@ public sealed class SessionTokenService
 
         return defaultLoopbackRole;
     }
+
+    /// <summary>
+    /// Resolves authoritative command actor identity and role without trusting any client-supplied role claim.
+    /// </summary>
+    public (string Username, UserRole Role, bool IsAuthenticated) ResolveCommandActor(
+        HttpContext context,
+        UserRole defaultLoopbackRole = UserRole.Administrator)
+    {
+        if (TryGetSession(context, out var session) && session != null)
+            return (session.Username, session.Role, true);
+
+        bool isLoopback = context.Connection.RemoteIpAddress == null ||
+                          System.Net.IPAddress.IsLoopback(context.Connection.RemoteIpAddress);
+        return isLoopback
+            ? ("STUDIO_OP", defaultLoopbackRole, false)
+            : ("REMOTE_OPERATOR", UserRole.PresenterDj, false);
+    }
 }

@@ -172,3 +172,53 @@ public enum PriorityOneConflictMode
     StrictExclusive = 1
 }
 
+public enum QueueLockKind
+{
+    None = 0,
+    LocalScheduled = 1,
+    RtmsCommercialLocked = 2
+}
+
+public enum QueueReplacementPolicy
+{
+    Append = 0,
+    ReplaceUnlockedPreserveProtectedAndVoiceTracks = 1,
+    ReplaceClockOnly = 2,
+    ReplaceAutomationOnly = 3,
+    ReplaceUnlockedIncludingVoiceTracks = 4
+}
+
+public enum RundownEntryKind
+{
+    Historical = 0,
+    OnAir = 1,
+    Queued = 2,
+    ScheduledFuture = 3
+}
+
+public enum RundownCommandType
+{
+    Insert = 0,
+    Move = 1,
+    Reorder = 2,
+    Copy = 3,
+    Remove = 4,
+    Jump = 5,
+    Shuffle = 6,
+    PlayNow = 7,
+    Skip = 8,
+    ClearEligibleUpcoming = 9,
+    LoadPlaylist = 10,
+    ApplyFormatClock = 11,
+    ReloadLastStopped = 12
+}
+
+public enum RundownInsertPositionMode
+{
+    Next = 0,
+    End = 1,
+    BeforeItem = 2,
+    AfterItem = 3,
+    AtIndex = 4
+}
+

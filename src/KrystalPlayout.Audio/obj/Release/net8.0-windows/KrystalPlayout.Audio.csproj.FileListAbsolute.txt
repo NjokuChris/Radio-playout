@@ -28,3 +28,9 @@ c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_v2\Release\
 c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22a\Release\net8.0-windows\KrystalPlayout.Audio.deps.json
 c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22a\Release\net8.0-windows\KrystalPlayout.Audio.dll
 c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22a\Release\net8.0-windows\KrystalPlayout.Audio.pdb
+c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22b\Release\net8.0-windows\KrystalPlayout.Audio.deps.json
+c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22b\Release\net8.0-windows\KrystalPlayout.Audio.dll
+c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22b\Release\net8.0-windows\KrystalPlayout.Audio.pdb
+c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22c\Release\net8.0-windows\KrystalPlayout.Audio.deps.json
+c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22c\Release\net8.0-windows\KrystalPlayout.Audio.dll
+c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22c\Release\net8.0-windows\KrystalPlayout.Audio.pdb

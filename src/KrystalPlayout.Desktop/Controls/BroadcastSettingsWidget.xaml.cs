@@ -286,6 +286,7 @@ public partial class BroadcastSettingsWidget : UserControl
         }
 
         _store.SetStationName(dict["StationName"]);
+        _store.SetStationTimeZone(dict["TimeZoneId"]);
 
         try
         {

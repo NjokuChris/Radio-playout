@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using KrystalPlayout.Shared;
 
@@ -23,25 +24,63 @@ public partial class BroadcastRtmsAdsWidget : UserControl
         {
             _store.SchedulesChanged -= OnStoreSchedulesChanged;
             _store.TelemetryChanged -= OnStoreTelemetryChanged;
+            _store.StationTimeZoneChanged -= OnStationTimeZoneChanged;
         }
 
         _store = store;
         _store.SchedulesChanged += OnStoreSchedulesChanged;
         _store.TelemetryChanged += OnStoreTelemetryChanged;
+        _store.StationTimeZoneChanged += OnStationTimeZoneChanged;
         ApplySchedules(_store.Schedules, _store.ScheduleEvents);
     }
 
+    private void OnStationTimeZoneChanged(string _) =>
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (_store != null)
+                ApplySchedules(_store.Schedules, _store.ScheduleEvents);
+        });
+
     private void OnStoreSchedulesChanged(IReadOnlyList<ScheduleDto> schedules, IReadOnlyList<ScheduleEventDto> events) =>
-        Dispatcher.BeginInvoke(() => ApplySchedules(schedules, events));
+        Dispatcher.InvokeAsync(() => ApplySchedules(schedules, events));
 
     private void OnStoreTelemetryChanged(PlaybackTelemetryDto t) =>
-        Dispatcher.BeginInvoke(() =>
+        Dispatcher.InvokeAsync(() =>
             RtmsDedicatedStatusText.Text = $"{t.RtmsSyncStatus} • Pending Outbox: {t.PendingRtmsSyncCount}");
 
     private void ApplySchedules(IReadOnlyList<ScheduleDto> schedules, IReadOnlyList<ScheduleEventDto> events)
     {
-        SchedulesDataGrid.ItemsSource = schedules;
-        RtmsTodayAdEventsGrid.ItemsSource = events;
+        if (_store != null)
+            RtmsStationTzText.Text = $"TZ: {_store.StationTimeZoneId}";
+
+        SchedulesDataGrid.ItemsSource = schedules.Select(s => new RtmsScheduleRow(
+            s,
+            s.Id,
+            s.Name,
+            s.ClientName,
+            s.ContractNumber,
+            s.HourPoints.Count > 0 ? string.Join(", ", s.HourPoints) : "--",
+            BroadcastDisplayHelper.FormatDaysSummary(s.DaysOfWeek),
+            BroadcastDisplayHelper.FormatWeeksSummary(s.WeeksOfMonth),
+            s.Priority,
+            BroadcastDisplayHelper.FormatScheduleConflictSummary(s),
+            $"{s.StartDate} → {s.EndDate}",
+            s.Status)).ToList();
+
+        RtmsTodayAdEventsGrid.ItemsSource = events
+            .OrderBy(e => e.ScheduledTimestampUtc == default ? DateTime.MaxValue : e.ScheduledTimestampUtc)
+            .ThenBy(e => e.ScheduledTime, StringComparer.Ordinal)
+            .Select(e => new RtmsAdEventRow(
+                e,
+                BroadcastDisplayHelper.FormatEventStationTime(e, _store),
+                BroadcastDisplayHelper.FormatEventUtcTime(e),
+                e.EventName,
+                e.EventType,
+                e.Priority,
+                BroadcastDisplayHelper.FormatPlaybackRecordStatus(e.ExecutionStatus),
+                BroadcastDisplayHelper.GetStatusBrush(e.ExecutionStatus),
+                e.Notes))
+            .ToList();
     }
 
     public async Task SyncRtmsAsync()
@@ -122,114 +161,56 @@ public partial class BroadcastRtmsAdsWidget : UserControl
         win.ShowDialog();
     }
 
-    private async void CreateAdCampaignDialog_Click(object sender, RoutedEventArgs e)
+    private void CreateAdCampaignDialog_Click(object sender, RoutedEventArgs e)
     {
         if (_store == null) return;
-        var allMedia = await _store.Client.GetMediaAsync();
-        var win = new Window
+        var dlg = new ScheduleEditorDialog(
+            _store,
+            existing: null,
+            defaultScheduleType: "Commercial",
+            titleOverride: "Schedule Commercial Ad Campaign (RTMS Priority-1 Protected)")
         {
-            Title = "Schedule Commercial Ad Campaign (RTMS Priority-1 Protected)",
-            Width = 480,
-            Height = 460,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Owner = Window.GetWindow(this),
-            ResizeMode = ResizeMode.NoResize,
-            Background = new SolidColorBrush(Color.FromRgb(15, 23, 42)),
-            Foreground = Brushes.White
+            Owner = Window.GetWindow(this)
         };
-
-        var sp = new StackPanel { Margin = new Thickness(16) };
-        sp.Children.Add(new TextBlock { Text = "Campaign / Product Title:", Foreground = Brushes.LightGray, Margin = new Thickness(0, 0, 0, 2) });
-        var nameBox = new TextBox { Text = "Morning Drive Sponsor Spot", Background = new SolidColorBrush(Color.FromRgb(8, 12, 18)), Foreground = Brushes.White, Padding = new Thickness(8, 5, 8, 5), Margin = new Thickness(0, 0, 0, 8) };
-        sp.Children.Add(nameBox);
-
-        sp.Children.Add(new TextBlock { Text = "Client Name:", Foreground = Brushes.LightGray, Margin = new Thickness(0, 0, 0, 2) });
-        var clientBox = new TextBox { Text = "MTN / Local Advertiser", Background = new SolidColorBrush(Color.FromRgb(8, 12, 18)), Foreground = Brushes.White, Padding = new Thickness(8, 5, 8, 5), Margin = new Thickness(0, 0, 0, 8) };
-        sp.Children.Add(clientBox);
-
-        sp.Children.Add(new TextBlock { Text = "Contract Number:", Foreground = Brushes.LightGray, Margin = new Thickness(0, 0, 0, 2) });
-        var contractBox = new TextBox { Text = $"CNT-{DateTime.Now:yyyyMMdd}", Background = new SolidColorBrush(Color.FromRgb(8, 12, 18)), Foreground = Brushes.White, Padding = new Thickness(8, 5, 8, 5), Margin = new Thickness(0, 0, 0, 8) };
-        sp.Children.Add(contractBox);
-
-        sp.Children.Add(new TextBlock { Text = "Commercial Audio Spot:", Foreground = Brushes.LightGray, Margin = new Thickness(0, 0, 0, 2) });
-        var mediaCombo = new ComboBox { ItemsSource = allMedia, DisplayMemberPath = "Title", SelectedIndex = Math.Max(0, allMedia.FindIndex(m => m.CategoryId == 2)), Margin = new Thickness(0, 0, 0, 8) };
-        if (mediaCombo.SelectedIndex < 0 && allMedia.Count > 0) mediaCombo.SelectedIndex = 0;
-        sp.Children.Add(mediaCombo);
-
-        var row = new Grid { Margin = new Thickness(0, 0, 0, 8) };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(70) });
-        var startBox = new TextBox { Text = DateTime.Now.ToString("yyyy-MM-dd"), Background = new SolidColorBrush(Color.FromRgb(8, 12, 18)), Foreground = Brushes.White, Padding = new Thickness(6, 5, 6, 5) };
-        var endBox = new TextBox { Text = DateTime.Now.AddDays(30).ToString("yyyy-MM-dd"), Background = new SolidColorBrush(Color.FromRgb(8, 12, 18)), Foreground = Brushes.White, Padding = new Thickness(6, 5, 6, 5) };
-        var prioBox = new TextBox { Text = "1", Background = new SolidColorBrush(Color.FromRgb(8, 12, 18)), Foreground = Brushes.White, Padding = new Thickness(6, 5, 6, 5) };
-        Grid.SetColumn(startBox, 0); Grid.SetColumn(endBox, 2); Grid.SetColumn(prioBox, 4);
-        row.Children.Add(startBox); row.Children.Add(endBox); row.Children.Add(prioBox);
-        sp.Children.Add(new TextBlock { Text = "Start Date  |  End Date  |  Priority (1 = Pod Leader):", Foreground = Brushes.LightGray, Margin = new Thickness(0, 0, 0, 2) });
-        sp.Children.Add(row);
-
-        sp.Children.Add(new TextBlock { Text = "Hour Slots (comma-separated HH:mm):", Foreground = Brushes.LightGray, Margin = new Thickness(0, 0, 0, 2) });
-        var hoursBox = new TextBox { Text = $"{DateTime.Now.AddMinutes(5):HH:mm},{DateTime.Now.AddHours(1):HH}:00", Background = new SolidColorBrush(Color.FromRgb(8, 12, 18)), Foreground = Brushes.White, Padding = new Thickness(8, 5, 8, 5), Margin = new Thickness(0, 0, 0, 10) };
-        sp.Children.Add(hoursBox);
-
-        var errText = new TextBlock { Text = "", Foreground = new SolidColorBrush(Color.FromRgb(248, 113, 113)), FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6) };
-        sp.Children.Add(errText);
-
-        var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        var saveBtn = new Button { Content = "✔ Save Ad Campaign", Background = new SolidColorBrush(Color.FromRgb(217, 119, 6)), Foreground = Brushes.White, Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(0, 0, 8, 0) };
-        var cancelBtn = new Button { Content = "Cancel", Background = new SolidColorBrush(Color.FromRgb(30, 41, 59)), Foreground = Brushes.White, Padding = new Thickness(12, 6, 12, 6), IsCancel = true };
-        saveBtn.Click += async (_, _) =>
+        if (dlg.ShowDialog() == true && dlg.SavedSchedule != null)
         {
-            if (mediaCombo.SelectedItem is not MediaItemDto spot)
-            {
-                errText.Text = "Select an audio file for the commercial spot.";
-                return;
-            }
-            var hours = hoursBox.Text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
-            int.TryParse(prioBox.Text, out int prio);
-            if (prio <= 0) prio = 5;
+            RtmsDedicatedStatusText.Text = $"✔ Saved ad campaign '{dlg.SavedSchedule.Name}'";
+            StatusMessageChanged?.Invoke(RtmsDedicatedStatusText.Text);
+        }
+    }
 
-            var sch = new ScheduleDto
-            {
-                Id = $"SCH-AD-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}",
-                Name = nameBox.Text.Trim(),
-                ScheduleType = "Commercial",
-                ClientName = clientBox.Text.Trim(),
-                ProductName = nameBox.Text.Trim(),
-                ContractNumber = contractBox.Text.Trim(),
-                MediaId = spot.Id,
-                StartDate = startBox.Text.Trim(),
-                EndDate = endBox.Text.Trim(),
-                DaysOfWeek = new List<string> { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" },
-                HourPoints = hours,
-                Priority = prio,
-                GracePeriodSec = 900,
-                InterruptPolicy = ScheduleInterruptPolicy.WaitForCurrentTrack,
-                Status = "active"
-            };
-            var (ok, msg) = await _store.Client.SaveValidatedScheduleAsync(sch);
-            if (!ok)
-            {
-                errText.Text = msg;
-                return;
-            }
-            RtmsDedicatedStatusText.Text = $"✔ {msg}";
-            StatusMessageChanged?.Invoke($"✔ {msg}");
-            await _store.RefreshSchedulesAsync();
-            win.Close();
+    private void SchedulesDataGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e) =>
+        EditAdCampaignDialog_Click(sender, e);
+
+    private void EditAdCampaignDialog_Click(object sender, RoutedEventArgs e)
+    {
+        if (_store == null) return;
+        if (SchedulesDataGrid.SelectedItem is not RtmsScheduleRow row)
+        {
+            RtmsDedicatedStatusText.Text = "⚠ Select an ad campaign row to edit.";
+            StatusMessageChanged?.Invoke(RtmsDedicatedStatusText.Text);
+            return;
+        }
+
+        var dlg = new ScheduleEditorDialog(
+            _store,
+            existing: row.Schedule,
+            defaultScheduleType: row.Schedule.ScheduleType,
+            titleOverride: $"Edit Ad Campaign — {row.Name}")
+        {
+            Owner = Window.GetWindow(this)
         };
-        btns.Children.Add(saveBtn);
-        btns.Children.Add(cancelBtn);
-        sp.Children.Add(btns);
-        win.Content = sp;
-        win.ShowDialog();
+        if (dlg.ShowDialog() == true && dlg.SavedSchedule != null)
+        {
+            RtmsDedicatedStatusText.Text = $"✔ Updated ad campaign '{dlg.SavedSchedule.Name}'";
+            StatusMessageChanged?.Invoke(RtmsDedicatedStatusText.Text);
+        }
     }
 
     private async void DeleteSelectedSchedule_Click(object sender, RoutedEventArgs e)
     {
-        if (_store == null || SchedulesDataGrid.SelectedItem is not ScheduleDto sch) return;
+        if (_store == null || SchedulesDataGrid.SelectedItem is not RtmsScheduleRow row) return;
+        var sch = row.Schedule;
         if (MessageBox.Show($"Delete ad campaign '{sch.Name}'?", "Confirm Delete", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
         var res = await _store.Client.DeleteScheduleWithResultAsync(sch.Id);
         if (!res.Ok)
@@ -260,8 +241,8 @@ public partial class BroadcastRtmsAdsWidget : UserControl
 
     private async void FireSelectedAdEventNext_Click(object sender, RoutedEventArgs e)
     {
-        if (_store == null || RtmsTodayAdEventsGrid.SelectedItem is not ScheduleEventDto ev) return;
-        var (ok, msg) = await _store.Client.QueueScheduledAdEventNextAsync(ev.Id);
+        if (_store == null || RtmsTodayAdEventsGrid.SelectedItem is not RtmsAdEventRow row) return;
+        var (ok, msg) = await _store.Client.QueueScheduledAdEventNextAsync(row.Event.Id);
         RtmsDedicatedStatusText.Text = ok ? $"✔ {msg}" : $"⚠ {msg}";
         StatusMessageChanged?.Invoke(RtmsDedicatedStatusText.Text);
         if (ok)
@@ -270,4 +251,29 @@ public partial class BroadcastRtmsAdsWidget : UserControl
             await _store.RefreshSchedulesAsync();
         }
     }
+
+    public sealed record RtmsScheduleRow(
+        ScheduleDto Schedule,
+        string Id,
+        string Name,
+        string ClientName,
+        string ContractNumber,
+        string TimesSummary,
+        string DaysSummary,
+        string WeeksSummary,
+        int Priority,
+        string ConflictSummary,
+        string DateWindow,
+        string Status);
+
+    public sealed record RtmsAdEventRow(
+        ScheduleEventDto Event,
+        string StationLocalTime,
+        string UtcTime,
+        string EventName,
+        string EventType,
+        int Priority,
+        string StatusLabel,
+        Brush StatusBrush,
+        string Notes);
 }

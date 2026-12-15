@@ -1,17 +1,17 @@
 {
   "format": 1,
   "restore": {
-    "c:\\projects\\radio_playout\\tests\\KrystalPlayout.Audio.Tests\\KrystalPlayout.Audio.Tests.csproj": {}
+    "C:\\projects\\radio_playout\\tests\\KrystalPlayout.Audio.Tests\\KrystalPlayout.Audio.Tests.csproj": {}
   },
   "projects": {
-    "c:\\projects\\radio_playout\\src\\KrystalPlayout.Audio\\KrystalPlayout.Audio.csproj": {
+    "C:\\projects\\radio_playout\\src\\KrystalPlayout.Audio\\KrystalPlayout.Audio.csproj": {
       "version": "1.0.0",
       "restore": {
-        "projectUniqueName": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Audio\\KrystalPlayout.Audio.csproj",
+        "projectUniqueName": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Audio\\KrystalPlayout.Audio.csproj",
         "projectName": "KrystalPlayout.Audio",
-        "projectPath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Audio\\KrystalPlayout.Audio.csproj",
+        "projectPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Audio\\KrystalPlayout.Audio.csproj",
         "packagesPath": "C:\\Users\\CHRIS\\.nuget\\packages\\",
-        "outputPath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Audio\\obj\\",
+        "outputPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Audio\\obj\\",
         "projectStyle": "PackageReference",
         "configFilePaths": [
           "C:\\Users\\CHRIS\\AppData\\Roaming\\NuGet\\NuGet.Config"
@@ -26,11 +26,11 @@
           "net8.0-windows7.0": {
             "targetAlias": "net8.0-windows",
             "projectReferences": {
-              "c:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj": {
-                "projectPath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj"
+              "C:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj": {
+                "projectPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj"
               },
-              "c:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj": {
-                "projectPath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj"
+              "C:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj": {
+                "projectPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj"
               }
             }
           }
@@ -87,14 +87,14 @@
         }
       }
     },
-    "c:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj": {
+    "C:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj": {
       "version": "1.0.0",
       "restore": {
-        "projectUniqueName": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj",
+        "projectUniqueName": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj",
         "projectName": "KrystalPlayout.Core",
-        "projectPath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj",
+        "projectPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj",
         "packagesPath": "C:\\Users\\CHRIS\\.nuget\\packages\\",
-        "outputPath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\obj\\",
+        "outputPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\obj\\",
         "projectStyle": "PackageReference",
         "configFilePaths": [
           "C:\\Users\\CHRIS\\AppData\\Roaming\\NuGet\\NuGet.Config"
@@ -109,8 +109,8 @@
           "net8.0": {
             "targetAlias": "net8.0",
             "projectReferences": {
-              "c:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj": {
-                "projectPath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj"
+              "C:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj": {
+                "projectPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj"
               }
             }
           }
@@ -149,14 +149,14 @@
         }
       }
     },
-    "c:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj": {
+    "C:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj": {
       "version": "1.0.0",
       "restore": {
-        "projectUniqueName": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj",
+        "projectUniqueName": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj",
         "projectName": "KrystalPlayout.Shared",
-        "projectPath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj",
+        "projectPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj",
         "packagesPath": "C:\\Users\\CHRIS\\.nuget\\packages\\",
-        "outputPath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\obj\\",
+        "outputPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\obj\\",
         "projectStyle": "PackageReference",
         "configFilePaths": [
           "C:\\Users\\CHRIS\\AppData\\Roaming\\NuGet\\NuGet.Config"
@@ -207,14 +207,14 @@
         }
       }
     },
-    "c:\\projects\\radio_playout\\tests\\KrystalPlayout.Audio.Tests\\KrystalPlayout.Audio.Tests.csproj": {
+    "C:\\projects\\radio_playout\\tests\\KrystalPlayout.Audio.Tests\\KrystalPlayout.Audio.Tests.csproj": {
       "version": "1.0.0",
       "restore": {
-        "projectUniqueName": "c:\\projects\\radio_playout\\tests\\KrystalPlayout.Audio.Tests\\KrystalPlayout.Audio.Tests.csproj",
+        "projectUniqueName": "C:\\projects\\radio_playout\\tests\\KrystalPlayout.Audio.Tests\\KrystalPlayout.Audio.Tests.csproj",
         "projectName": "KrystalPlayout.Audio.Tests",
-        "projectPath": "c:\\projects\\radio_playout\\tests\\KrystalPlayout.Audio.Tests\\KrystalPlayout.Audio.Tests.csproj",
+        "projectPath": "C:\\projects\\radio_playout\\tests\\KrystalPlayout.Audio.Tests\\KrystalPlayout.Audio.Tests.csproj",
         "packagesPath": "C:\\Users\\CHRIS\\.nuget\\packages\\",
-        "outputPath": "c:\\projects\\radio_playout\\tests\\KrystalPlayout.Audio.Tests\\obj\\",
+        "outputPath": "C:\\projects\\radio_playout\\tests\\KrystalPlayout.Audio.Tests\\obj\\",
         "projectStyle": "PackageReference",
         "configFilePaths": [
           "C:\\Users\\CHRIS\\AppData\\Roaming\\NuGet\\NuGet.Config"
@@ -229,14 +229,14 @@
           "net8.0-windows7.0": {
             "targetAlias": "net8.0-windows",
             "projectReferences": {
-              "c:\\projects\\radio_playout\\src\\KrystalPlayout.Audio\\KrystalPlayout.Audio.csproj": {
-                "projectPath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Audio\\KrystalPlayout.Audio.csproj"
+              "C:\\projects\\radio_playout\\src\\KrystalPlayout.Audio\\KrystalPlayout.Audio.csproj": {
+                "projectPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Audio\\KrystalPlayout.Audio.csproj"
               },
-              "c:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj": {
-                "projectPath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj"
+              "C:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj": {
+                "projectPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Core\\KrystalPlayout.Core.csproj"
               },
-              "c:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj": {
-                "projectPath": "c:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj"
+              "C:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj": {
+                "projectPath": "C:\\projects\\radio_playout\\src\\KrystalPlayout.Shared\\KrystalPlayout.Shared.csproj"
               }
             }
           }

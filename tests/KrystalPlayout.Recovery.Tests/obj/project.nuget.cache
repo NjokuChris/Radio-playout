@@ -1,8 +1,8 @@
 {
   "version": 2,
-  "dgSpecHash": "bltDxWeL49s=",
+  "dgSpecHash": "jpHz1PAFacg=",
   "success": true,
-  "projectFilePath": "c:\\projects\\radio_playout\\tests\\KrystalPlayout.Recovery.Tests\\KrystalPlayout.Recovery.Tests.csproj",
+  "projectFilePath": "C:\\projects\\radio_playout\\tests\\KrystalPlayout.Recovery.Tests\\KrystalPlayout.Recovery.Tests.csproj",
   "expectedPackageFiles": [
     "C:\\Users\\CHRIS\\.nuget\\packages\\microsoft.codecoverage\\17.11.1\\microsoft.codecoverage.17.11.1.nupkg.sha512",
     "C:\\Users\\CHRIS\\.nuget\\packages\\microsoft.data.sqlite\\8.0.10\\microsoft.data.sqlite.8.0.10.nupkg.sha512",

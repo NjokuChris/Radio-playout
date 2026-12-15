@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 using KrystalPlayout.API;
@@ -1263,7 +1264,7 @@ public sealed class PlayoutAndRtmsIntegrationTests : IDisposable
     public async Task P21_RtmsTimezoneSync_AndPriorityOneConflictRules_PreserveLocalTimezoneAcrossOutages()
     {
         await _repo.InitializeDatabaseAsync();
-        Assert.Equal(4, await _repo.GetSchemaUserVersionAsync());
+        Assert.Equal(PlayoutRepository.CurrentSchemaVersion, await _repo.GetSchemaUserVersionAsync());
 
         string wav = Path.Combine(_tempDir, "p21_rtms.wav");
         BroadcastTestSignalGenerator.GenerateWavSineFile(wav, 1500, 440.0);
@@ -1626,7 +1627,6 @@ public sealed class PlayoutAndRtmsIntegrationTests : IDisposable
                 {
                     try
                     {
-
                         await using var client = new StudioServiceClient(baseAddress);
                         using var store = new StudioStateStore(client);
                         Assert.True(await client.ConnectAsync());
@@ -1766,6 +1766,2611 @@ public sealed class PlayoutAndRtmsIntegrationTests : IDisposable
             var uiException = await tcs.Task;
             Assert.Null(uiException);
             staThread.Join(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task P22B_CartwallAudioEditorVoiceTrackerAndPfl_ShareStateStore_RemainIsolatedFromOnAirDeck()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string wavOnAir = Path.Combine(_tempDir, "p22b_onair.wav");
+        string wavMusic2 = Path.Combine(_tempDir, "p22b_mus2.wav");
+        string wavMusic3 = Path.Combine(_tempDir, "p22b_mus3.wav");
+        string wavJingle = Path.Combine(_tempDir, "p22b_jingle.wav");
+        string wavUnsavedTake = Path.Combine(_tempDir, "p22b_editor_take.wav");
+        string wavVtTake = Path.Combine(_tempDir, "p22b_vt_take.wav");
+
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavOnAir, 30000, 440.0);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavMusic2, 20000, 523.25);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavMusic3, 20000, 587.33);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavJingle, 20000, 659.25);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavUnsavedTake, 15000, 783.99);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavVtTake, 4000, 880.0);
+
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MED-P22B-AIR", MediaNumber = "MUS-2211", Title = "On-Air Anchor", Artist = "Live Band", CategoryId = 1, FilePath = wavOnAir, DurationMs = 30000 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MED-P22B-MUS2", MediaNumber = "MUS-2212", Title = "Pre-Cut Track", Artist = "Artist Two", CategoryId = 1, FilePath = wavMusic2, DurationMs = 20000 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MED-P22B-MUS3", MediaNumber = "MUS-2213", Title = "Post-Cut Track", Artist = "Artist Three", CategoryId = 1, FilePath = wavMusic3, DurationMs = 20000 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MED-P22B-VT-PLACEHOLDER", MediaNumber = "VT-2214", Title = "VT Link Slot", Artist = "Presenter", CategoryId = 5, FilePath = wavMusic2, DurationMs = 1500 });
+
+        // Verify real WAV peak extraction produces actual audio waveform envelope on unsaved takes
+        double[] realPeaks = KrystalPlayout.Desktop.Controls.BroadcastVoiceTrackerWidget.ExtractLocalWavPeaks(wavUnsavedTake, 48);
+        Assert.Equal(48, realPeaks.Length);
+        Assert.All(realPeaks, p => Assert.InRange(p, 0.05, 1.0));
+
+        // Verify Audio Editor date+time restriction helper preserves selected local HH:mm
+        var utcStart = KrystalPlayout.Desktop.Controls.BroadcastAudioEditorWidget.CombineLocalDateAndTimeToUtc(new DateTime(2026, 12, 20), "08:30", defaultEndOfDay: false);
+        var utcEnd = KrystalPlayout.Desktop.Controls.BroadcastAudioEditorWidget.CombineLocalDateAndTimeToUtc(new DateTime(2026, 12, 20), "17:45", defaultEndOfDay: true);
+        Assert.NotNull(utcStart);
+        Assert.NotNull(utcEnd);
+        Assert.Equal(TimeSpan.FromMinutes(9 * 60 + 15), utcEnd!.Value - utcStart!.Value);
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton(_repo);
+        builder.Services.AddSingleton<IAudioEngine>(new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0 });
+        builder.Services.AddSingleton<IAudioProductionService>(new AudioProductionService(_tempDir));
+        builder.Services.AddSingleton<BroadcastScheduleEvaluator>();
+        builder.Services.AddSingleton<FormatClockGenerator>();
+        builder.Services.AddSingleton<NowPlayingExporter>();
+        builder.Services.AddSingleton<PlayoutOrchestrator>();
+        builder.Services.AddSingleton<BroadcastMaintenanceService>();
+        builder.Services.AddSingleton<SessionTokenService>();
+        builder.Services.AddHttpClient<RtmsIntegrationAdapter>();
+        builder.Services.AddSignalR();
+
+        await using var app = builder.Build();
+        app.MapKrystalPlayoutApi();
+        await app.StartAsync();
+
+        try
+        {
+            string baseAddress = app.Services.GetRequiredService<IServer>()
+                .Features.Get<IServerAddressesFeature>()!
+                .Addresses.First();
+
+            var engine = app.Services.GetRequiredService<IAudioEngine>();
+            await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+            var orchestrator = app.Services.GetRequiredService<PlayoutOrchestrator>();
+            await orchestrator.InitializeAsync();
+            var hub = app.Services.GetRequiredService<IHubContext<PlayoutHub>>();
+            orchestrator.TelemetryUpdated += async (_, t) => { try { await hub.Clients.All.SendAsync("TelemetryUpdated", t); } catch { } };
+            orchestrator.QueueUpdated += async (_, q) => { try { await hub.Clients.All.SendAsync("QueueUpdated", q); } catch { } };
+            orchestrator.PlaybackLogged += async (_, l) => { try { await hub.Clients.All.SendAsync("PlaybackLogged", l); } catch { } };
+            orchestrator.DomainStateChanged += async (_, d) => { try { await hub.Clients.All.SendAsync("DomainStateChanged", d); } catch { } };
+
+            await orchestrator.EnqueueMediaAsync((await _repo.GetMediaByIdAsync("MED-P22B-AIR"))!, PlaybackSourceType.LiveAssistManual, false, "P22B");
+            await orchestrator.EnqueueMediaAsync((await _repo.GetMediaByIdAsync("MED-P22B-MUS2"))!, PlaybackSourceType.LiveAssistManual, false, "P22B");
+            await orchestrator.InsertMediaAtPositionAsync((await _repo.GetMediaByIdAsync("MED-P22B-VT-PLACEHOLDER"))!, 2, PlaybackSourceType.LiveAssistManual, isVoiceTrack: true, linkedPrevMediaId: "MED-P22B-MUS2", linkedNextMediaId: "MED-P22B-MUS3", addedBy: "P22B");
+            await orchestrator.EnqueueMediaAsync((await _repo.GetMediaByIdAsync("MED-P22B-MUS3"))!, PlaybackSourceType.LiveAssistManual, false, "P22B");
+
+            var qSnapshot = await orchestrator.GetQueueSnapshotAsync();
+            string vtQueueItemId = qSnapshot.First(q => q.IsVoiceTrack).Id;
+
+            await orchestrator.PlayNextFromQueueAsync(crossfade: false);
+            Assert.Equal("MED-P22B-AIR", engine.CurrentItem?.MediaId);
+            Assert.Equal(PlaybackStatus.Playing, engine.Status);
+
+            var tcs = new TaskCompletionSource<Exception?>();
+            var staThread = new Thread(() =>
+            {
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
+
+                if (System.Windows.Application.Current == null)
+                {
+                    if (System.Windows.Application.ResourceAssembly == null)
+                        System.Windows.Application.ResourceAssembly = typeof(KrystalPlayout.Desktop.App).Assembly;
+                    var wpfApp = new System.Windows.Application
+                    {
+                        ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown
+                    };
+                    wpfApp.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+                    {
+                        Source = new Uri("/KrystalPlayout.Desktop;component/Themes/StudioTheme.xaml", UriKind.Relative)
+                    });
+                }
+
+                dispatcher.InvokeAsync(async () =>
+                {
+                    try
+                    {
+                        await using var client = new StudioServiceClient(baseAddress);
+                        using var store = new StudioStateStore(client);
+                        Assert.True(await client.ConnectAsync());
+                        await store.RefreshAllAsync();
+
+                        var cartwall = new KrystalPlayout.Desktop.Controls.BroadcastCartwallWidget();
+                        var pflDeck = new KrystalPlayout.Desktop.Controls.BroadcastPflDeckWidget();
+                        var audioEditor = new KrystalPlayout.Desktop.Controls.BroadcastAudioEditorWidget();
+                        var voiceTracker = new KrystalPlayout.Desktop.Controls.BroadcastVoiceTrackerWidget();
+
+                        cartwall.AttachStateStore(store);
+                        pflDeck.AttachStateStore(store);
+                        audioEditor.AttachStateStore(store);
+                        voiceTracker.AttachStateStore(store);
+
+                        cartwall.CueFileRequested += (fp, title, dur) => pflDeck.StartPrelistenFileAsync(fp, title, dur);
+                        voiceTracker.CueFileRequested += (fp, title, dur) => pflDeck.StartPrelistenFileAsync(fp, title, dur);
+
+                        string? vtWorkflowCode = null;
+                        voiceTracker.EmbeddedCartWorkflowRequested += code =>
+                        {
+                            vtWorkflowCode = code;
+                            return Task.CompletedTask;
+                        };
+
+                        var hostWindow = new System.Windows.Window
+                        {
+                            Width = 1400,
+                            Height = 820,
+                            ShowActivated = false,
+                            ShowInTaskbar = false,
+                            WindowStyle = System.Windows.WindowStyle.None,
+                            Left = -32000,
+                            Top = -32000,
+                            Content = new System.Windows.Controls.StackPanel
+                            {
+                                Children = { pflDeck, cartwall, audioEditor, voiceTracker }
+                            }
+                        };
+                        hostWindow.Show();
+                        await Task.Delay(200);
+
+                        // 1. CARTWALL: Jingle import resolves CategoryId 3 (never Advertisements=2), hotkey triggers independently, PFL cue opens PflDeck
+                        var importedJingle = await cartwall.ImportAudioFileToLibraryAsync(wavJingle);
+                        Assert.NotNull(importedJingle);
+                        Assert.Equal(3, importedJingle!.CategoryId);
+
+                        await cartwall.RefreshAsync();
+                        var bank1 = await client.GetCartsAsync(1);
+                        var slot1 = bank1.OrderBy(c => c.SlotIndex).FirstOrDefault() ?? new CartWallItemDto { BankNumber = 1, SlotIndex = 0 };
+                        await client.SaveCartAsync(slot1 with
+                        {
+                            MediaId = importedJingle.Id,
+                            MediaTitle = importedJingle.Title,
+                            Label = "Station Jingle F1",
+                            FilePath = importedJingle.FilePath,
+                            DurationMs = importedJingle.DurationMs,
+                            ShortcutKey = "F1"
+                        });
+                        await cartwall.RefreshAsync();
+
+                        bool fired = await cartwall.TriggerByHotkeySlotAsync(1);
+                        Assert.True(fired);
+                        for (int i = 0; i < 20 && cartwall.ActiveCartsCountText.Text != "1 PLAYING"; i++)
+                            await Task.Delay(50);
+                        Assert.Equal("1 PLAYING", cartwall.ActiveCartsCountText.Text);
+                        Assert.Equal("MED-P22B-AIR", engine.CurrentItem?.MediaId);
+                        Assert.Equal(PlaybackStatus.Playing, engine.Status);
+
+                        // Trigger right-click PFL cue on Cartwall -> opens PFL deck while Cartwall and Main On-Air both keep playing
+                        var refreshedBank1 = await client.GetCartsAsync(1);
+                        await cartwall.CueCartItemAsync(refreshedBank1.OrderBy(c => c.SlotIndex).First(), "Station Jingle F1");
+                        for (int i = 0; i < 20 && store.PrelistenStatus?.Status != PlaybackStatus.Playing; i++)
+                            await Task.Delay(50);
+                        Assert.Equal(System.Windows.Visibility.Visible, pflDeck.Visibility);
+                        Assert.Equal("PLAYING", pflDeck.PrelistenStateBadgeText.Text);
+                        Assert.Equal("MED-P22B-AIR", engine.CurrentItem?.MediaId);
+                        Assert.Single(engine.GetActiveCartPlaybacks());
+
+                        // Stopping all carts preserves both On-Air Main Deck AND PFL Monitor
+                        await client.StopAllCartsWithResultAsync();
+                        for (int i = 0; i < 20 && cartwall.ActiveCartsCountText.Text != "0 ACTIVE"; i++)
+                            await Task.Delay(50);
+                        Assert.Equal("0 ACTIVE", cartwall.ActiveCartsCountText.Text);
+                        Assert.Equal(PlaybackStatus.Playing, engine.Status);
+                        Assert.Equal(PlaybackStatus.Playing, store.PrelistenStatus?.Status);
+                        await pflDeck.StopPrelistenAsync();
+
+                        // 2. AUDIO EDITOR: Previews unsaved audio file on isolated PFL, reindexes & reverts Rotator members without touching On-Air
+                        await audioEditor.StartNewAssetAsync(MediaAssetType.StandardAudio);
+                        audioEditor.StageWorkingAudioFile(wavUnsavedTake, 15000);
+                        await audioEditor.PreviewWorkingAssetAsync();
+                        Assert.Equal(PlaybackStatus.Playing, store.PrelistenStatus?.Status);
+                        Assert.Equal("MED-P22B-AIR", engine.CurrentItem?.MediaId);
+                        Assert.Equal(PlaybackStatus.Playing, engine.Status);
+                        await pflDeck.StopPrelistenAsync();
+
+                        await audioEditor.StartNewAssetAsync(MediaAssetType.Rotator);
+                        var mus2 = store.MediaLibrary.First(m => m.Id == "MED-P22B-MUS2");
+                        var mus3 = store.MediaLibrary.First(m => m.Id == "MED-P22B-MUS3");
+                        audioEditor.AddRotatorMember(mus2);
+                        audioEditor.AddRotatorMember(mus3);
+                        audioEditor.MoveRotatorMemberUp(1);
+                        Assert.Equal("MED-P22B-MUS3", audioEditor.RotatorMembers[0].MemberMediaId);
+                        Assert.Equal(0, audioEditor.RotatorMembers[0].SortOrder);
+                        Assert.Equal(1, audioEditor.RotatorMembers[1].SortOrder);
+                        audioEditor.RemoveRotatorMemberAt(0);
+                        Assert.Single(audioEditor.RotatorMembers);
+                        Assert.Equal(0, audioEditor.RotatorMembers[0].SortOrder);
+                        audioEditor.RevertUnsavedChanges();
+                        Assert.Empty(audioEditor.RotatorMembers);
+
+                        // 3. VOICE TRACKER: Loads queued VT, fires embedded workflow, saves recorded take non-disruptively while On-Air keeps playing
+                        await voiceTracker.EmbeddedCartwallWidget.InvokeWorkflowAsync("STOP_ALL_CARTS");
+                        Assert.Equal("STOP_ALL_CARTS", vtWorkflowCode);
+
+                        await voiceTracker.LoadVoiceTrackEntryAsync(vtQueueItemId);
+                        voiceTracker.StageRecordedTakeForTest(wavVtTake, 4000);
+                        bool vtSaved = await voiceTracker.TriggerSaveForTestAsync();
+                        Assert.True(vtSaved);
+                        Assert.Equal(VoiceTrackSessionState.Saved, voiceTracker.CurrentState);
+                        Assert.True(store.LiveQueue.First(q => q.Id == vtQueueItemId).HasSavedVoiceTrack);
+
+                        // Confirm Main On-Air Deck remained completely uninterrupted across all Cartwall, PFL, Audio Editor, and VT actions
+                        Assert.Equal("MED-P22B-AIR", engine.CurrentItem?.MediaId);
+                        Assert.Equal(PlaybackStatus.Playing, engine.Status);
+                        await client.StopWithResultAsync(0);
+
+                        hostWindow.Close();
+                        tcs.TrySetResult(null);
+                    }
+                    catch (Exception ex)
+                    {
+                        tcs.TrySetResult(ex);
+                    }
+                    finally
+                    {
+                        dispatcher.InvokeShutdown();
+                    }
+                });
+
+                System.Windows.Threading.Dispatcher.Run();
+            });
+            staThread.SetApartmentState(ApartmentState.STA);
+            staThread.Start();
+
+            var uiException = await tcs.Task;
+            Assert.Null(uiException);
+            staThread.Join(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task P22C_SchedulerAndFormatClocks_StationLocalConflictRulesStatusTransitionsAndQueueCorrespondence()
+    {
+        await _repo.InitializeDatabaseAsync();
+        await _repo.SetSettingAsync("TimeZoneId", "America/New_York");
+
+        string wavMusic = Path.Combine(_tempDir, "p22c_music.wav");
+        string wavAd = Path.Combine(_tempDir, "p22c_ad.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavMusic, 25000, 440.0);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavAd, 15000, 660.0);
+
+        await _repo.UpsertMediaItemAsync(new MediaItemDto
+        {
+            Id = "MED-P22C-MUS1",
+            MediaNumber = "MUS-2201",
+            Title = "Station Rotation Hit",
+            Artist = "Studio Band",
+            CategoryId = (int)MediaCategoryType.Music,
+            CategoryName = "Music",
+            FilePath = wavMusic,
+            DurationMs = 25000
+        });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto
+        {
+            Id = "MED-P22C-AD1",
+            MediaNumber = "ADV-2202",
+            Title = "Telecom Morning Promo",
+            Artist = "Telecom Sponsor",
+            CategoryId = (int)MediaCategoryType.Advertisements,
+            CategoryName = "Advertisements",
+            FilePath = wavAd,
+            DurationMs = 15000
+        });
+
+        var clock = new FormatClockDto
+        {
+            Id = "CLK-P22C-1",
+            Name = "Drive Time Wheel",
+            Description = "Music + Jingle + VT Rotation",
+            TargetDurationMinutes = 10,
+            ArtistSeparationMinutes = 30,
+            TitleSeparationMinutes = 60,
+            Slots = new List<FormatClockSlotDto>
+            {
+                new() { ClockId = "CLK-P22C-1", SlotOrder = 1, CategoryId = (int)MediaCategoryType.Music, CategoryName = "Music", SlotType = "Category", CrossfadeMs = 1500 },
+                new() { ClockId = "CLK-P22C-1", SlotOrder = 2, CategoryId = (int)MediaCategoryType.VoiceTracks, CategoryName = "Voice Tracks", SlotType = "VoiceTrack", CrossfadeMs = 1000 }
+            }
+        };
+        await _repo.SaveFormatClockAsync(clock);
+
+        var nyZone = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
+        var nyNow = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, nyZone);
+        var nyToday = nyNow.ToString("yyyy-MM-dd");
+        var nyDays = new List<string> { "Mon", "Wed", "Fri" };
+        string nyDow3 = nyNow.ToString("ddd", System.Globalization.CultureInfo.InvariantCulture);
+        if (!nyDays.Contains(nyDow3, StringComparer.OrdinalIgnoreCase))
+            nyDays.Add(nyDow3);
+        var nyWeeks = new List<string> { "1st", "3rd" };
+        foreach (var wt in StationClock.GetWeekTokensForDate(nyNow))
+        {
+            if (!nyWeeks.Contains(wt, StringComparer.OrdinalIgnoreCase))
+                nyWeeks.Add(wt);
+        }
+
+        var strictSchedule = new ScheduleDto
+        {
+            Id = "SCH-P22C-P1",
+            RtmsScheduleId = 9101,
+            Name = "Telecom Break Opener",
+            ScheduleType = "Commercial",
+            ClientName = "Telecom Corp",
+            ProductName = "5G Fiber",
+            ContractNumber = "CNT-9101",
+            MediaId = "MED-P22C-AD1",
+            StartDate = nyToday,
+            EndDate = DateTime.UtcNow.AddDays(14).ToString("yyyy-MM-dd"),
+            DaysOfWeek = nyDays,
+            WeeksOfMonth = nyWeeks,
+            HourPoints = new List<string> { "10:00", "10:05" },
+            CompetitorGroup = "Telecom",
+            ExclusivePriorityOne = true,
+            Priority = 1,
+            Status = "active"
+        };
+        await _repo.UpsertScheduleAsync(strictSchedule);
+
+        // Seed 4 events showing every required execution status transition and a UTC timestamp converted to station-local (America/New_York = UTC-5 in Dec)
+        var utc1500 = new DateTime(2026, 12, 11, 15, 0, 0, DateTimeKind.Utc);
+        foreach (var ev in new[]
+        {
+            new ScheduleEventDto { Id = "EVT-P22C-SCH", ScheduleId = strictSchedule.Id, EventName = "Spot A (Scheduled)", EventType = "Commercial", ScheduledDate = nyToday, ScheduledTime = "10:00", ScheduledTimestampUtc = utc1500, Priority = 1, ExecutionStatus = PlaybackRecordStatus.Scheduled, Notes = "Upcoming pod" },
+            new ScheduleEventDto { Id = "EVT-P22C-QUE", ScheduleId = strictSchedule.Id, EventName = "Spot B (Queued)", EventType = "Commercial", ScheduledDate = nyToday, ScheduledTime = "10:05", ScheduledTimestampUtc = utc1500.AddMinutes(5), Priority = 1, ExecutionStatus = PlaybackRecordStatus.Queued, Notes = "In live queue" },
+            new ScheduleEventDto { Id = "EVT-P22C-MIS", ScheduleId = strictSchedule.Id, EventName = "Spot C (Missed)", EventType = "Commercial", ScheduledDate = nyToday, ScheduledTime = "09:00", ScheduledTimestampUtc = utc1500.AddHours(-1), Priority = 2, ExecutionStatus = PlaybackRecordStatus.Missed, Notes = "Grace window expired" },
+            new ScheduleEventDto { Id = "EVT-P22C-PLY", ScheduleId = strictSchedule.Id, EventName = "Spot D (Played)", EventType = "Commercial", ScheduledDate = nyToday, ScheduledTime = "08:00", ScheduledTimestampUtc = utc1500.AddHours(-2), Priority = 1, ExecutionStatus = PlaybackRecordStatus.Completed, Notes = "Verified airplay" }
+        })
+        {
+            await _repo.TryInsertOrGetScheduleEventAsync(ev);
+        }
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton(_repo);
+        builder.Services.AddSingleton<IAudioEngine>(new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0 });
+        builder.Services.AddSingleton<IAudioProductionService>(new AudioProductionService(_tempDir));
+        builder.Services.AddSingleton<BroadcastScheduleEvaluator>();
+        builder.Services.AddSingleton<FormatClockGenerator>();
+        builder.Services.AddSingleton<NowPlayingExporter>();
+        builder.Services.AddSingleton<PlayoutOrchestrator>();
+        builder.Services.AddSingleton<BroadcastMaintenanceService>();
+        builder.Services.AddSingleton<SessionTokenService>();
+        builder.Services.AddHttpClient<RtmsIntegrationAdapter>();
+        builder.Services.AddSignalR();
+
+        await using var app = builder.Build();
+        app.MapKrystalPlayoutApi();
+        await app.StartAsync();
+
+        try
+        {
+            string baseAddress = app.Services.GetRequiredService<IServer>()
+                .Features.Get<IServerAddressesFeature>()!
+                .Addresses.First();
+
+            var engine = app.Services.GetRequiredService<IAudioEngine>();
+            await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+            var orchestrator = app.Services.GetRequiredService<PlayoutOrchestrator>();
+            await orchestrator.InitializeAsync();
+
+            // Pre-enqueue an RTMS-locked spot so we verify clock replace preserves RTMS commercial items
+            await orchestrator.EnqueueItemInternalAsync(new QueueItemDto
+            {
+                Id = "Q-RTMS-LOCK-P22C",
+                MediaId = "MED-P22C-AD1",
+                MediaNumber = "ADV-2202",
+                Title = "Telecom Locked Commercial",
+                Artist = "Telecom Sponsor",
+                CategoryName = "Advertisements",
+                FilePath = wavAd,
+                DurationMs = 15000,
+                Source = PlaybackSourceType.CommercialBreak,
+                ScheduleEventId = "EVT-P22C-QUE",
+                ScheduleId = strictSchedule.Id,
+                RtmsScheduleId = 9101,
+                AddedBy = "RTMS_SCHEDULER"
+            });
+
+            await using var client = new KrystalPlayout.Desktop.StudioServiceClient(baseAddress);
+            await client.ConnectAsync();
+
+            // Verify Priority 1 conflict rule enforcement through client API (409 rejection for overlapping StrictExclusive P1)
+            var overlappingP1 = new ScheduleDto
+            {
+                Id = "SCH-P22C-CONFLICT",
+                Name = "Non-Competing Beverage Spot",
+                ScheduleType = "Commercial",
+                ClientName = "Beverage Brand",
+                StartDate = nyToday,
+                EndDate = DateTime.UtcNow.AddDays(14).ToString("yyyy-MM-dd"),
+                DaysOfWeek = new List<string> { "Mon" },
+                WeeksOfMonth = new List<string> { "3rd" },
+                HourPoints = new List<string> { "10:00" },
+                CompetitorGroup = "Beverages",
+                Priority = 1,
+                Status = "active"
+            };
+            var conflictResult = await client.SaveValidatedScheduleAsync(overlappingP1);
+            Assert.False(conflictResult.Ok);
+            Assert.Contains("Priority 1 Conflict", conflictResult.Message, StringComparison.OrdinalIgnoreCase);
+
+            // Generate & replace queue with clock -> verifies Format Clock correspondence + RTMS protection
+            var clockGenResult = await client.GenerateFormatClockLogWithResultAsync("CLK-P22C-1", loadToQueue: true, replaceQueue: true);
+            Assert.True(clockGenResult.Ok);
+            Assert.NotNull(clockGenResult.Data);
+            Assert.True(clockGenResult.Data!.Ok);
+
+            var tcs = new TaskCompletionSource<Exception?>();
+            var staThread = new Thread(() =>
+            {
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
+                if (System.Windows.Application.Current == null)
+                {
+                    if (System.Windows.Application.ResourceAssembly == null)
+                        System.Windows.Application.ResourceAssembly = typeof(KrystalPlayout.Desktop.App).Assembly;
+                    var wpfApp = new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+                    wpfApp.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+                    {
+                        Source = new Uri("/KrystalPlayout.Desktop;component/Themes/StudioTheme.xaml", UriKind.Relative)
+                    });
+                }
+                _ = dispatcher.InvokeAsync(async () =>
+                {
+                    try
+                    {
+                        using var store = new KrystalPlayout.Desktop.StudioStateStore(client);
+                        await store.RefreshAllAsync();
+
+                        Assert.Equal("America/New_York", store.StationTimeZoneId);
+                        Assert.Single(store.FormatClocks);
+
+                        var schedulerWidget = new KrystalPlayout.Desktop.Controls.BroadcastSchedulerWidget();
+                        var rtmsWidget = new KrystalPlayout.Desktop.Controls.BroadcastRtmsAdsWidget();
+                        schedulerWidget.AttachStateStore(store);
+                        rtmsWidget.AttachStateStore(store);
+
+                        var hostWindow = new System.Windows.Window
+                        {
+                            Width = 1000,
+                            Height = 760,
+                            ShowInTaskbar = false,
+                            WindowStyle = System.Windows.WindowStyle.None,
+                            Left = -32000,
+                            Top = -32000,
+                            Content = new System.Windows.Controls.StackPanel
+                            {
+                                Children = { schedulerWidget, rtmsWidget }
+                            }
+                        };
+                        hostWindow.Show();
+                        hostWindow.UpdateLayout();
+
+                        // Wait briefly for Dispatcher BeginInvoke UI bindings
+                        await Task.Delay(120);
+
+                        // 1. Scheduler exposes DaysOfWeek, WeeksOfMonth, and Priority 1 conflict rule
+                        var schRows = schedulerWidget.SchedulesOverviewDataGrid.ItemsSource
+                            .Cast<KrystalPlayout.Desktop.Controls.BroadcastSchedulerWidget.ScheduleOverviewRow>()
+                            .ToList();
+                        Assert.Single(schRows);
+                        Assert.Contains("Mon", schRows[0].DaysSummary);
+                        Assert.Contains("1st", schRows[0].WeeksSummary);
+                        Assert.Contains("Strict Exclusive", schRows[0].ConflictSummary);
+                        Assert.Contains("Telecom", schRows[0].ConflictSummary);
+
+                        // 2. Materialized events show station-local NY time (15:00 UTC -> 10:00:00 EST) and distinct statuses
+                        var evtRows = schedulerWidget.ScheduleEventsDataGrid.ItemsSource
+                            .Cast<KrystalPlayout.Desktop.Controls.BroadcastSchedulerWidget.ScheduleEventRow>()
+                            .ToList();
+                        Assert.Equal(4, evtRows.Count);
+                        var scheduledEvt = evtRows.First(r => r.Event.Id == "EVT-P22C-SCH");
+                        Assert.Equal("10:00:00", scheduledEvt.StationLocalTime);
+                        Assert.Equal("15:00:00", scheduledEvt.UtcTime);
+                        Assert.Equal("Scheduled", scheduledEvt.StatusLabel);
+                        Assert.Equal("Queued", evtRows.First(r => r.Event.Id == "EVT-P22C-QUE").StatusLabel);
+                        Assert.Equal("Missed", evtRows.First(r => r.Event.Id == "EVT-P22C-MIS").StatusLabel);
+                        Assert.Equal("Played", evtRows.First(r => r.Event.Id == "EVT-P22C-PLY").StatusLabel);
+
+                        // Filter to Missed only
+                        schedulerWidget.EventStatusFilterCombo.SelectedIndex = 3; // Missed
+                        var missedFiltered = schedulerWidget.ScheduleEventsDataGrid.ItemsSource
+                            .Cast<KrystalPlayout.Desktop.Controls.BroadcastSchedulerWidget.ScheduleEventRow>()
+                            .ToList();
+                        Assert.Single(missedFiltered);
+                        Assert.Equal("EVT-P22C-MIS", missedFiltered[0].Event.Id);
+
+                        // 3. Format Clock wheel & Queue correspondence
+                        Assert.Contains("#1 Music", schedulerWidget.ClockSlotBreakdownText.Text);
+                        Assert.Contains("[VT]", schedulerWidget.ClockSlotBreakdownText.Text);
+                        Assert.Contains("Live Queue Match:", schedulerWidget.ClockQueueCorrespondenceText.Text);
+                        Assert.DoesNotContain("0 item", schedulerWidget.ClockQueueCorrespondenceText.Text);
+                        Assert.Contains(store.LiveQueue, q => q.Id == "Q-RTMS-LOCK-P22C");
+
+                        // 4. RTMS Ads grid matches authoritative StudioStateStore
+                        var rtmsSchRows = rtmsWidget.SchedulesDataGrid.ItemsSource
+                            .Cast<KrystalPlayout.Desktop.Controls.BroadcastRtmsAdsWidget.RtmsScheduleRow>()
+                            .ToList();
+                        Assert.Single(rtmsSchRows);
+                        Assert.Contains("Strict Exclusive", rtmsSchRows[0].ConflictSummary);
+                        Assert.Equal("TZ: America/New_York", rtmsWidget.RtmsStationTzText.Text);
+
+                        hostWindow.Close();
+                        tcs.TrySetResult(null);
+                    }
+                    catch (Exception ex)
+                    {
+                        tcs.TrySetResult(ex);
+                    }
+                    finally
+                    {
+                        dispatcher.InvokeShutdown();
+                    }
+                });
+
+                System.Windows.Threading.Dispatcher.Run();
+            });
+            staThread.SetApartmentState(ApartmentState.STA);
+            staThread.Start();
+
+            var uiException = await tcs.Task;
+            Assert.Null(uiException);
+            staThread.Join(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task P22C_BroadcastLogs_CanonicalUtcPreservedStationLocalRenderedStatusDistinguishedDateFilteredAndCsvExported()
+    {
+        await _repo.InitializeDatabaseAsync();
+        await _repo.SetSettingAsync("TimeZoneId", "America/New_York");
+
+        var dec10Utc = new DateTime(2026, 12, 10, 23, 30, 0, DateTimeKind.Utc); // 18:30:00 in America/New_York
+        var nov15Utc = new DateTime(2026, 11, 15, 16, 15, 0, DateTimeKind.Utc); // 11:15:00 in America/New_York
+
+        await _repo.RecordPlaybackLogAsync(new PlaybackLogDto
+        {
+            Id = "LOG-P22C-PLAYED",
+            MediaNumber = "ADV-3001",
+            MediaTitle = "MTN Promo, \"Morning\" Spot",
+            ClientName = "MTN Nigeria",
+            ContractNumber = "CNT-3001",
+            RtmsScheduleId = 501,
+            StartedAtUtc = dec10Utc,
+            EndedAtUtc = dec10Utc.AddSeconds(30),
+            PlayedDurationMs = 30000,
+            ExpectedDurationMs = 30000,
+            CompletionStatus = PlaybackRecordStatus.Completed,
+            PlaybackSource = PlaybackSourceType.CommercialBreak,
+            OutputDevice = "VirtualBroadcastClock",
+            SyncedToRtms = true
+        }, enqueueRtmsSyncIfCommercial: false);
+        await _repo.RecordPlaybackLogAsync(new PlaybackLogDto
+        {
+            Id = "LOG-P22C-PARTIAL",
+            MediaNumber = "MUS-3002",
+            MediaTitle = "Fade Out Early Track",
+            MediaArtist = "Artist Alpha",
+            StartedAtUtc = dec10Utc.AddMinutes(-10),
+            EndedAtUtc = dec10Utc.AddMinutes(-9),
+            PlayedDurationMs = 60000,
+            ExpectedDurationMs = 180000,
+            CompletionStatus = PlaybackRecordStatus.PartiallyPlayed,
+            PlaybackSource = PlaybackSourceType.AutomatedPlaylist,
+            OutputDevice = "VirtualBroadcastClock",
+            SyncedToRtms = false
+        }, enqueueRtmsSyncIfCommercial: false);
+        await _repo.RecordPlaybackLogAsync(new PlaybackLogDto
+        {
+            Id = "LOG-P22C-MISSED",
+            MediaNumber = "ADV-3003",
+            MediaTitle = "Missed Grace Spot",
+            ClientName = "Beta Client",
+            StartedAtUtc = dec10Utc.AddMinutes(-20),
+            ExpectedDurationMs = 30000,
+            CompletionStatus = PlaybackRecordStatus.Missed,
+            PlaybackSource = PlaybackSourceType.ScheduledEvent,
+            OutputDevice = "VirtualBroadcastClock",
+            ErrorMessage = "Missed grace window"
+        }, enqueueRtmsSyncIfCommercial: false);
+        await _repo.RecordPlaybackLogAsync(new PlaybackLogDto
+        {
+            Id = "LOG-P22C-FAILED",
+            MediaNumber = "ADV-3004",
+            MediaTitle = "Corrupt Spot Failed",
+            ClientName = "Gamma Client",
+            StartedAtUtc = dec10Utc.AddMinutes(-30),
+            ExpectedDurationMs = 30000,
+            CompletionStatus = PlaybackRecordStatus.Failed,
+            PlaybackSource = PlaybackSourceType.CommercialBreak,
+            OutputDevice = "VirtualBroadcastClock",
+            ErrorMessage = "File decode failure"
+        }, enqueueRtmsSyncIfCommercial: false);
+        await _repo.RecordPlaybackLogAsync(new PlaybackLogDto
+        {
+            Id = "LOG-P22C-CANCELLED",
+            MediaNumber = "JNG-3005",
+            MediaTitle = "Cancelled Override Jingle",
+            MediaArtist = "Station Imaging",
+            StartedAtUtc = dec10Utc.AddMinutes(-40),
+            ExpectedDurationMs = 15000,
+            CompletionStatus = PlaybackRecordStatus.Cancelled,
+            PlaybackSource = PlaybackSourceType.ScheduledEvent,
+            OutputDevice = "VirtualBroadcastClock"
+        }, enqueueRtmsSyncIfCommercial: false);
+        await _repo.RecordPlaybackLogAsync(new PlaybackLogDto
+        {
+            Id = "LOG-P22C-HIST-NOV15",
+            MediaNumber = "MUS-1999",
+            MediaTitle = "Historical November Track",
+            MediaArtist = "Legacy Artist",
+            StartedAtUtc = nov15Utc,
+            EndedAtUtc = nov15Utc.AddMinutes(3),
+            PlayedDurationMs = 180000,
+            ExpectedDurationMs = 180000,
+            CompletionStatus = PlaybackRecordStatus.Completed,
+            PlaybackSource = PlaybackSourceType.AutomatedPlaylist,
+            OutputDevice = "VirtualBroadcastClock"
+        }, enqueueRtmsSyncIfCommercial: false);
+
+        await _repo.RecordActivityLogAsync(
+            "STUDIO_OP",
+            "Administrator",
+            "SYNC",
+            "Synced RTMS Commercial Schedules",
+            "RTMS",
+            "ACT-P22C-1");
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton(_repo);
+        builder.Services.AddSingleton<IAudioEngine>(new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0 });
+        builder.Services.AddSingleton<IAudioProductionService>(new AudioProductionService(_tempDir));
+        builder.Services.AddSingleton<BroadcastScheduleEvaluator>();
+        builder.Services.AddSingleton<FormatClockGenerator>();
+        builder.Services.AddSingleton<NowPlayingExporter>();
+        builder.Services.AddSingleton<PlayoutOrchestrator>();
+        builder.Services.AddSingleton<BroadcastMaintenanceService>();
+        builder.Services.AddSingleton<SessionTokenService>();
+        builder.Services.AddHttpClient<RtmsIntegrationAdapter>();
+        builder.Services.AddSignalR();
+
+        await using var app = builder.Build();
+        app.MapKrystalPlayoutApi();
+        await app.StartAsync();
+
+        try
+        {
+            string baseAddress = app.Services.GetRequiredService<IServer>()
+                .Features.Get<IServerAddressesFeature>()!
+                .Addresses.First();
+
+            var engine = app.Services.GetRequiredService<IAudioEngine>();
+            await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+            await app.Services.GetRequiredService<PlayoutOrchestrator>().InitializeAsync();
+
+            await using var client = new KrystalPlayout.Desktop.StudioServiceClient(baseAddress);
+            await client.ConnectAsync();
+
+            var tcs = new TaskCompletionSource<Exception?>();
+            var staThread = new Thread(() =>
+            {
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
+                if (System.Windows.Application.Current == null)
+                {
+                    if (System.Windows.Application.ResourceAssembly == null)
+                        System.Windows.Application.ResourceAssembly = typeof(KrystalPlayout.Desktop.App).Assembly;
+                    var wpfApp = new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+                    wpfApp.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+                    {
+                        Source = new Uri("/KrystalPlayout.Desktop;component/Themes/StudioTheme.xaml", UriKind.Relative)
+                    });
+                }
+                _ = dispatcher.InvokeAsync(async () =>
+                {
+                    try
+                    {
+                        using var store = new KrystalPlayout.Desktop.StudioStateStore(client);
+                        await store.RefreshAllAsync();
+
+                        var logsWidget = new KrystalPlayout.Desktop.Controls.BroadcastLogsWidget();
+                        logsWidget.AttachStateStore(store);
+
+                        var hostWindow = new System.Windows.Window
+                        {
+                            Width = 1000,
+                            Height = 720,
+                            ShowInTaskbar = false,
+                            WindowStyle = System.Windows.WindowStyle.None,
+                            Left = -32000,
+                            Top = -32000,
+                            Content = logsWidget
+                        };
+                        hostWindow.Show();
+                        hostWindow.UpdateLayout();
+                        await Task.Delay(120);
+
+                        // 1. Activity Log converts CreatedAtUtc to configured Station Local (America/New_York)
+                        var nyTz = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
+                        var actRows = logsWidget.GetDisplayedActivityRows();
+                        var actRow = actRows.First(r => r.Activity.Title.Contains("Synced RTMS Commercial Schedules"));
+                        var expectedNyLocal = StationClock.TryResolveTimeZone("America/New_York", out var resolvedNy)
+                            ? TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(actRow.Activity.CreatedAtUtc, DateTimeKind.Utc), resolvedNy)
+                            : DateTime.SpecifyKind(actRow.Activity.CreatedAtUtc, DateTimeKind.Utc);
+                        Assert.Equal(expectedNyLocal.ToString("yyyy-MM-dd"), actRow.StationDate);
+                        Assert.Equal(expectedNyLocal.ToString("HH:mm:ss"), actRow.StationTime);
+
+                        // Switch to Playback Logs tab
+                        logsWidget.ActivatePlaybackLogsTab();
+                        var allPlayRows = logsWidget.GetDisplayedPlaybackRows();
+                        Assert.True(allPlayRows.Count >= 6);
+
+                        // 2. Canonical UTC preserved + Station-Local converted + All 5 outcomes distinguished
+                        var playedRow = allPlayRows.First(r => r.Log.Id == "LOG-P22C-PLAYED");
+                        Assert.Equal("2026-12-10 18:30:00", playedRow.StationLocalDisplay);
+                        Assert.Equal("2026-12-10 23:30:00", playedRow.UtcTimestampDisplay);
+                        Assert.Equal("Played", playedRow.StatusLabel);
+                        Assert.True(playedRow.SyncedToRtms);
+
+                        Assert.Equal("Partially Played", allPlayRows.First(r => r.Log.Id == "LOG-P22C-PARTIAL").StatusLabel);
+                        Assert.Equal("Missed", allPlayRows.First(r => r.Log.Id == "LOG-P22C-MISSED").StatusLabel);
+                        Assert.Equal("Failed", allPlayRows.First(r => r.Log.Id == "LOG-P22C-FAILED").StatusLabel);
+                        Assert.Equal("Cancelled", allPlayRows.First(r => r.Log.Id == "LOG-P22C-CANCELLED").StatusLabel);
+
+                        // 3. Outcome filter + Search filter + Active Tab CSV Export (RFC-4180 escaping)
+                        logsWidget.PlaybackStatusFilterCombo.SelectedIndex = 1; // Played
+                        logsWidget.ActivityLogSearchBox.Text = "CNT-3001";
+                        var filteredRows = logsWidget.GetDisplayedPlaybackRows();
+                        Assert.Single(filteredRows);
+                        Assert.Equal("LOG-P22C-PLAYED", filteredRows[0].Log.Id);
+
+                        var playbackCsv = logsWidget.BuildActiveTabCsvLines();
+                        Assert.Equal(2, playbackCsv.Count);
+                        Assert.Contains("StartedAtUtc", playbackCsv[0]);
+                        Assert.Contains("StationLocalTime", playbackCsv[0]);
+                        Assert.Contains("America/New_York", playbackCsv[1]);
+                        Assert.Contains("2026-12-10T23:30:00", playbackCsv[1]);
+                        Assert.Contains("\"MTN Promo, \"\"Morning\"\" Spot\"", playbackCsv[1]);
+
+                        // 4. Historical Date Filter queries GetPlaybackLogsByDateAsync cleanly
+                        logsWidget.ActivityLogSearchBox.Text = string.Empty;
+                        logsWidget.PlaybackStatusFilterCombo.SelectedIndex = 0; // ALL
+                        logsWidget.PlaybackDatePicker.SelectedDate = new DateTime(2026, 11, 15);
+                        logsWidget.FilterByDateCheck.IsChecked = true;
+                        await logsWidget.LoadFilteredPlaybackDateAsync();
+
+                        var nov15Rows = logsWidget.GetDisplayedPlaybackRows();
+                        Assert.Single(nov15Rows);
+                        Assert.Equal("LOG-P22C-HIST-NOV15", nov15Rows[0].Log.Id);
+                        Assert.Equal("2026-11-15 11:15:00", nov15Rows[0].StationLocalDisplay);
+                        Assert.Equal("2026-11-15 16:15:00", nov15Rows[0].UtcTimestampDisplay);
+
+                        hostWindow.Close();
+                        tcs.TrySetResult(null);
+                    }
+                    catch (Exception ex)
+                    {
+                        tcs.TrySetResult(ex);
+                    }
+                    finally
+                    {
+                        dispatcher.InvokeShutdown();
+                    }
+                });
+
+                System.Windows.Threading.Dispatcher.Run();
+            });
+            staThread.SetApartmentState(ApartmentState.STA);
+            staThread.Start();
+
+            var uiException = await tcs.Task;
+            Assert.Null(uiException);
+            staThread.Join(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task P22A_MergedStationPlaylistsTabAndSafePerRowPlayTrigger()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string wav1 = Path.Combine(_tempDir, "pl_row1.wav");
+        string wav2 = Path.Combine(_tempDir, "pl_row2.wav");
+        string wav3 = Path.Combine(_tempDir, "pl_row3.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wav1, 20000, 440.0);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wav2, 20000, 523.25);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wav3, 20000, 659.25);
+
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MED-PL-1", MediaNumber = "MUS-701", Title = "First Queued", Artist = "Artist 1", CategoryId = 1, FilePath = wav1, DurationMs = 20000 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MED-PL-2", MediaNumber = "MUS-702", Title = "Second Activated", Artist = "Artist 2", CategoryId = 1, FilePath = wav2, DurationMs = 20000 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MED-PL-3", MediaNumber = "MUS-703", Title = "Third Promoted", Artist = "Artist 3", CategoryId = 1, FilePath = wav3, DurationMs = 20000 });
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton(_repo);
+        builder.Services.AddSingleton<IAudioEngine>(new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0 });
+        builder.Services.AddSingleton<IAudioProductionService>(new AudioProductionService(_tempDir));
+        builder.Services.AddSingleton<BroadcastScheduleEvaluator>();
+        builder.Services.AddSingleton<FormatClockGenerator>();
+        builder.Services.AddSingleton<NowPlayingExporter>();
+        builder.Services.AddSingleton<PlayoutOrchestrator>();
+        builder.Services.AddSingleton<BroadcastMaintenanceService>();
+        builder.Services.AddSingleton<SessionTokenService>();
+        builder.Services.AddHttpClient<RtmsIntegrationAdapter>();
+        builder.Services.AddSignalR();
+
+        await using var app = builder.Build();
+        app.MapKrystalPlayoutApi();
+        await app.StartAsync();
+
+        try
+        {
+            string baseAddress = app.Services.GetRequiredService<IServer>()
+                .Features.Get<IServerAddressesFeature>()!
+                .Addresses.First();
+
+            var engine = app.Services.GetRequiredService<IAudioEngine>();
+            await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+            var orchestrator = app.Services.GetRequiredService<PlayoutOrchestrator>();
+            await orchestrator.InitializeAsync();
+            var hub = app.Services.GetRequiredService<IHubContext<PlayoutHub>>();
+            orchestrator.TelemetryUpdated += async (_, t) => { try { await hub.Clients.All.SendAsync("TelemetryUpdated", t); } catch { } };
+            orchestrator.QueueUpdated += async (_, q) => { try { await hub.Clients.All.SendAsync("QueueUpdated", q); } catch { } };
+
+            await orchestrator.EnqueueMediaAsync((await _repo.GetMediaByIdAsync("MED-PL-1"))!, PlaybackSourceType.LiveAssistManual, false, "TEST");
+            await orchestrator.EnqueueMediaAsync((await _repo.GetMediaByIdAsync("MED-PL-2"))!, PlaybackSourceType.LiveAssistManual, false, "TEST");
+            await orchestrator.EnqueueMediaAsync((await _repo.GetMediaByIdAsync("MED-PL-3"))!, PlaybackSourceType.LiveAssistManual, false, "TEST");
+
+            await using var client = new KrystalPlayout.Desktop.StudioServiceClient(baseAddress);
+            await client.ConnectAsync();
+
+            var tcs = new TaskCompletionSource<Exception?>();
+            var staThread = new Thread(() =>
+            {
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
+                if (System.Windows.Application.Current == null)
+                {
+                    if (System.Windows.Application.ResourceAssembly == null)
+                        System.Windows.Application.ResourceAssembly = typeof(KrystalPlayout.Desktop.App).Assembly;
+                    var wpfApp = new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+                    wpfApp.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+                    {
+                        Source = new Uri("/KrystalPlayout.Desktop;component/Themes/StudioTheme.xaml", UriKind.Relative)
+                    });
+                }
+
+                _ = dispatcher.InvokeAsync(async () =>
+                {
+                    try
+                    {
+                        using var store = new KrystalPlayout.Desktop.StudioStateStore(client);
+                        await store.RefreshAllAsync();
+
+                        var playlistWidget = new KrystalPlayout.Desktop.Controls.BroadcastPlaylistWidget();
+                        playlistWidget.AttachStateStore(store);
+
+                        var hostWindow = new System.Windows.Window
+                        {
+                            Width = 900,
+                            Height = 620,
+                            ShowInTaskbar = false,
+                            WindowStyle = System.Windows.WindowStyle.None,
+                            Left = -32000,
+                            Top = -32000,
+                            Content = playlistWidget
+                        };
+                        hostWindow.Show();
+                        hostWindow.UpdateLayout();
+                        await Task.Delay(120);
+
+                        // 1. Live Air Log tab strip separates Templates into Quick Load menu + Manage Saved Playlists event
+                        bool managePlaylistsTriggered = false;
+                        playlistWidget.ManagePlaylistsRequested += () => managePlaylistsTriggered = true;
+                        var quickMenu = playlistWidget.BuildQuickLoadPlaylistMenu();
+                        Assert.Contains(quickMenu.Items.OfType<System.Windows.Controls.MenuItem>(),
+                            m => m.Header?.ToString()?.Contains("Manage Saved Playlists", StringComparison.OrdinalIgnoreCase) == true);
+                        var manageMenuItem = quickMenu.Items.OfType<System.Windows.Controls.MenuItem>()
+                            .Last(m => m.Header?.ToString()?.Contains("Manage Saved Playlists", StringComparison.OrdinalIgnoreCase) == true);
+                        manageMenuItem.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));
+                        Assert.True(managePlaylistsTriggered);
+
+                        // 2. Per-row Play button visibility & immediate play when Standby
+                        var rows = playlistWidget.PlaylistGrid.ItemsSource
+                            .Cast<KrystalPlayout.Desktop.Controls.PlaylistGridRow>()
+                            .ToList();
+                        var targetRow2 = rows.First(r => r.MediaId == "MED-PL-2");
+                        Assert.True(targetRow2.CanTriggerPlay);
+                        Assert.Equal(System.Windows.Visibility.Visible, targetRow2.PlayButtonVisibility);
+
+                        var (playOk, _) = await playlistWidget.ActivateQueueRowPlaySafeAsync(targetRow2);
+                        Assert.True(playOk);
+                        await Task.Delay(180);
+                        Assert.Equal("MED-PL-2", engine.CurrentItem?.MediaId);
+                        Assert.Equal(PlaybackStatus.Playing, engine.Status);
+
+                        // 3. Safe guard when already On-Air: choosing QueueNext promotes MED-PL-3 without cutting MED-PL-2
+                        await store.RefreshAllAsync();
+                        await Task.Delay(120);
+                        rows = playlistWidget.PlaylistGrid.ItemsSource
+                            .Cast<KrystalPlayout.Desktop.Controls.PlaylistGridRow>()
+                            .ToList();
+                        var activeRow = rows.FirstOrDefault(r => r.IsCurrentPlaying);
+                        Assert.NotNull(activeRow);
+                        Assert.False(activeRow!.CanTriggerPlay);
+                        Assert.Equal(System.Windows.Visibility.Collapsed, activeRow.PlayButtonVisibility);
+
+                        var targetRow3 = rows.First(r => r.MediaId == "MED-PL-3");
+                        var (queueOk, _) = await playlistWidget.ActivateQueueRowPlaySafeAsync(
+                            targetRow3,
+                            KrystalPlayout.Desktop.Controls.OnAirInterruptChoice.QueueNext);
+                        Assert.True(queueOk);
+                        Assert.Equal("MED-PL-2", engine.CurrentItem?.MediaId); // still on air uninterrupted
+
+                        await client.StopWithResultAsync(0);
+                        hostWindow.Close();
+                        tcs.TrySetResult(null);
+                    }
+                    catch (Exception ex)
+                    {
+                        tcs.TrySetResult(ex);
+                    }
+                    finally
+                    {
+                        dispatcher.InvokeShutdown();
+                    }
+                });
+
+                System.Windows.Threading.Dispatcher.Run();
+            });
+            staThread.SetApartmentState(ApartmentState.STA);
+            staThread.Start();
+
+            var uiException = await tcs.Task;
+            Assert.Null(uiException);
+            staThread.Join(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task P22C_StationTimezoneIsolation_WorkstationTimeDoesNotAffectStationDisplay()
+    {
+        await _repo.InitializeDatabaseAsync();
+        await _repo.SetSettingAsync("TimeZoneId", "Pacific/Auckland");
+
+        string wav1 = Path.Combine(_tempDir, "tz_iso_1.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wav1, 20000, 440.0);
+
+        // 10:15 UTC on Dec 11 = 23:15 in Pacific/Auckland (UTC+13 NZDT), 05:15 in America/New_York (UTC-5 EST)
+        var lastPlayedUtc = new DateTime(2026, 12, 11, 10, 15, 0, DateTimeKind.Utc);
+        await _repo.UpsertMediaItemAsync(new MediaItemDto
+        {
+            Id = "MED-TZ-1",
+            MediaNumber = "MUS-901",
+            Title = "Station Clock Verification Track",
+            Artist = "Clock Artist",
+            CategoryId = 1,
+            CategoryName = "Music",
+            FilePath = wav1,
+            DurationMs = 20000,
+            CreatedAtUtc = lastPlayedUtc,
+            UpdatedAtUtc = lastPlayedUtc
+        });
+        await _repo.RecordPlaybackLogAsync(new PlaybackLogDto
+        {
+            Id = "LOG-TZ-HIST",
+            MediaId = "MED-TZ-1",
+            MediaNumber = "MUS-901",
+            MediaTitle = "Station Clock Verification Track",
+            MediaArtist = "Clock Artist",
+            MediaCategory = "Music",
+            StartedAtUtc = lastPlayedUtc,
+            EndedAtUtc = lastPlayedUtc.AddSeconds(20),
+            PlayedDurationMs = 20000,
+            ExpectedDurationMs = 20000,
+            CompletionStatus = PlaybackRecordStatus.Completed,
+            PlaybackSource = PlaybackSourceType.AutomatedPlaylist,
+            OutputDevice = "VirtualBroadcastClock"
+        }, enqueueRtmsSyncIfCommercial: false);
+
+        // DTO default LastPlayedDisplay must remain UTC-grounded (no implicit workstation ToLocalTime)
+        var rawQueueDto = new QueueItemDto { MediaId = "MED-TZ-1", Title = "Check", LastPlayedUtc = lastPlayedUtc };
+        Assert.Equal("11 Dec 10:15 UTC", rawQueueDto.LastPlayedDisplay);
+        var nzTz = TimeZoneInfo.FindSystemTimeZoneById("Pacific/Auckland");
+        Assert.Equal("11 Dec 23:15", rawQueueDto.FormatLastPlayed(nzTz));
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton(_repo);
+        builder.Services.AddSingleton<IAudioEngine>(new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0 });
+        builder.Services.AddSingleton<IAudioProductionService>(new AudioProductionService(_tempDir));
+        builder.Services.AddSingleton<BroadcastScheduleEvaluator>();
+        builder.Services.AddSingleton<FormatClockGenerator>();
+        builder.Services.AddSingleton<NowPlayingExporter>();
+        builder.Services.AddSingleton<PlayoutOrchestrator>();
+        builder.Services.AddSingleton<BroadcastMaintenanceService>();
+        builder.Services.AddSingleton<SessionTokenService>();
+        builder.Services.AddHttpClient<RtmsIntegrationAdapter>();
+        builder.Services.AddSignalR();
+
+        await using var app = builder.Build();
+        app.MapKrystalPlayoutApi();
+        await app.StartAsync();
+
+        try
+        {
+            string baseAddress = app.Services.GetRequiredService<IServer>()
+                .Features.Get<IServerAddressesFeature>()!
+                .Addresses.First();
+
+            var engine = app.Services.GetRequiredService<IAudioEngine>();
+            await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+            var orchestrator = app.Services.GetRequiredService<PlayoutOrchestrator>();
+            await orchestrator.InitializeAsync();
+            Assert.Equal("Pacific/Auckland", orchestrator.StationClock.CurrentTimeZoneId);
+
+            await orchestrator.EnqueueMediaAsync((await _repo.GetMediaByIdAsync("MED-TZ-1"))!, PlaybackSourceType.LiveAssistManual, false, "TZ_TEST");
+            var expectedNzHourPrefix = orchestrator.StationClock.Now.Hour.ToString("00");
+            var qSnap = await orchestrator.GetQueueSnapshotAsync();
+            Assert.StartsWith(expectedNzHourPrefix, qSnap[0].EstimatedAirTime);
+
+            await using var client = new KrystalPlayout.Desktop.StudioServiceClient(baseAddress);
+            await client.ConnectAsync();
+
+            var tcs = new TaskCompletionSource<Exception?>();
+            var staThread = new Thread(() =>
+            {
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
+                if (System.Windows.Application.Current == null)
+                {
+                    if (System.Windows.Application.ResourceAssembly == null)
+                        System.Windows.Application.ResourceAssembly = typeof(KrystalPlayout.Desktop.App).Assembly;
+                    var wpfApp = new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+                    wpfApp.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+                    {
+                        Source = new Uri("/KrystalPlayout.Desktop;component/Themes/StudioTheme.xaml", UriKind.Relative)
+                    });
+                }
+
+                _ = dispatcher.InvokeAsync(async () =>
+                {
+                    try
+                    {
+                        using var store = new KrystalPlayout.Desktop.StudioStateStore(client);
+                        await store.RefreshAllAsync();
+                        Assert.Equal("Pacific/Auckland", store.StationTimeZoneId);
+
+                        var playlistWidget = new KrystalPlayout.Desktop.Controls.BroadcastPlaylistWidget();
+                        var mediaVaultWidget = new KrystalPlayout.Desktop.Controls.BroadcastMediaVaultWidget();
+                        var libraryWidget = new KrystalPlayout.Desktop.Controls.BroadcastLibraryWidget();
+                        playlistWidget.AttachStateStore(store);
+                        mediaVaultWidget.AttachStateStore(store);
+                        libraryWidget.AttachServiceClient(client, "KRYSTAL 99.5 FM", stateStore: store);
+
+                        var hostWindow = new System.Windows.Window
+                        {
+                            Width = 980,
+                            Height = 640,
+                            ShowInTaskbar = false,
+                            WindowStyle = System.Windows.WindowStyle.None,
+                            Left = -32000,
+                            Top = -32000,
+                            Content = new System.Windows.Controls.StackPanel
+                            {
+                                Children = { playlistWidget, mediaVaultWidget }
+                            }
+                        };
+                        hostWindow.Show();
+                        hostWindow.UpdateLayout();
+                        await Task.Delay(150);
+
+                        // PlaylistGrid & MediaVault render Pacific/Auckland time (11 Dec 23:15), ignoring workstation timezone
+                        var plRows = playlistWidget.PlaylistGrid.ItemsSource
+                            .Cast<KrystalPlayout.Desktop.Controls.PlaylistGridRow>()
+                            .ToList();
+                        Assert.Equal("11 Dec 23:15", plRows.First(r => r.MediaId == "MED-TZ-1").LastPlayedDisplay);
+
+                        var mvObj = mediaVaultWidget.MediaLibraryDataGrid.ItemsSource.Cast<object>().First();
+                        string? mvLastPlayed = mvObj.GetType().GetProperty("LastPlayedDisplay")?.GetValue(mvObj) as string;
+                        Assert.Equal("11 Dec 23:15", mvLastPlayed);
+
+                        // Switch live station timezone to America/New_York -> immediate update to 11 Dec 05:15
+                        Assert.True(store.SetStationTimeZone("America/New_York"));
+                        await Task.Delay(150);
+
+                        plRows = playlistWidget.PlaylistGrid.ItemsSource
+                            .Cast<KrystalPlayout.Desktop.Controls.PlaylistGridRow>()
+                            .ToList();
+                        Assert.Equal("11 Dec 05:15", plRows.First(r => r.MediaId == "MED-TZ-1").LastPlayedDisplay);
+                        var mvObjNy = mediaVaultWidget.MediaLibraryDataGrid.ItemsSource.Cast<object>().First();
+                        string? mvLastPlayedNy = mvObjNy.GetType().GetProperty("LastPlayedDisplay")?.GetValue(mvObjNy) as string;
+                        Assert.Equal("11 Dec 05:15", mvLastPlayedNy);
+
+                        // Storage remains canonical UTC
+                        var persistedMedia = await _repo.GetMediaByIdAsync("MED-TZ-1");
+                        Assert.Equal(lastPlayedUtc, persistedMedia!.LastPlayedUtc);
+
+                        hostWindow.Close();
+                        tcs.TrySetResult(null);
+                    }
+                    catch (Exception ex)
+                    {
+                        tcs.TrySetResult(ex);
+                    }
+                    finally
+                    {
+                        dispatcher.InvokeShutdown();
+                    }
+                });
+
+                System.Windows.Threading.Dispatcher.Run();
+            });
+            staThread.SetApartmentState(ApartmentState.STA);
+            staThread.Start();
+
+            var uiException = await tcs.Task;
+            Assert.Null(uiException);
+            staThread.Join(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task P22C_ModalWorkflowVerification_ScheduleAndFormatClockDialogs()
+    {
+        await _repo.InitializeDatabaseAsync();
+        await _repo.SetSettingAsync("TimeZoneId", "America/New_York");
+
+        string wavMusic = Path.Combine(_tempDir, "modal_mus.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavMusic, 20000, 440.0);
+        await _repo.UpsertMediaItemAsync(new MediaItemDto
+        {
+            Id = "MED-MOD-1",
+            MediaNumber = "MUS-801",
+            Title = "Modal Audio Asset",
+            Artist = "Modal Artist",
+            CategoryId = 1,
+            FilePath = wavMusic,
+            DurationMs = 20000
+        });
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton(_repo);
+        builder.Services.AddSingleton<IAudioEngine>(new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0 });
+        builder.Services.AddSingleton<IAudioProductionService>(new AudioProductionService(_tempDir));
+        builder.Services.AddSingleton<BroadcastScheduleEvaluator>();
+        builder.Services.AddSingleton<FormatClockGenerator>();
+        builder.Services.AddSingleton<NowPlayingExporter>();
+        builder.Services.AddSingleton<PlayoutOrchestrator>();
+        builder.Services.AddSingleton<BroadcastMaintenanceService>();
+        builder.Services.AddSingleton<SessionTokenService>();
+        builder.Services.AddHttpClient<RtmsIntegrationAdapter>();
+        builder.Services.AddSignalR();
+
+        await using var app = builder.Build();
+        app.MapKrystalPlayoutApi();
+        await app.StartAsync();
+
+        try
+        {
+            string baseAddress = app.Services.GetRequiredService<IServer>()
+                .Features.Get<IServerAddressesFeature>()!
+                .Addresses.First();
+
+            var engine = app.Services.GetRequiredService<IAudioEngine>();
+            await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+            await app.Services.GetRequiredService<PlayoutOrchestrator>().InitializeAsync();
+
+            await using var client = new KrystalPlayout.Desktop.StudioServiceClient(baseAddress);
+            await client.ConnectAsync();
+
+            var tcs = new TaskCompletionSource<Exception?>();
+            var staThread = new Thread(() =>
+            {
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
+                if (System.Windows.Application.Current == null)
+                {
+                    if (System.Windows.Application.ResourceAssembly == null)
+                        System.Windows.Application.ResourceAssembly = typeof(KrystalPlayout.Desktop.App).Assembly;
+                    var wpfApp = new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+                    wpfApp.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+                    {
+                        Source = new Uri("/KrystalPlayout.Desktop;component/Themes/StudioTheme.xaml", UriKind.Relative)
+                    });
+                }
+
+                _ = dispatcher.InvokeAsync(async () =>
+                {
+                    try
+                    {
+                        using var store = new KrystalPlayout.Desktop.StudioStateStore(client);
+                        await store.RefreshAllAsync();
+
+                        // 1. ScheduleEditorDialog CREATE
+                        var createDlg = new KrystalPlayout.Desktop.ScheduleEditorDialog(store, existing: null, defaultScheduleType: "Commercial");
+                        createDlg.Left = -32000; createDlg.Top = -32000; createDlg.Show();
+                        createDlg._nameBox.Text = "Strict Exclusive Telecom Pod";
+                        createDlg._clientBox.Text = "Telecom Giant";
+                        createDlg._hourPointsBox.Text = "11:30";
+                        foreach (var cb in createDlg._dayChecks.Values) cb.IsChecked = false;
+                        createDlg._dayChecks["Tue"].IsChecked = true;
+                        createDlg._dayChecks["Thu"].IsChecked = true;
+                        createDlg._weekChecks["2nd"].IsChecked = true;
+                        createDlg._weekChecks["4th"].IsChecked = true;
+                        createDlg._priorityCombo.SelectedItem = "1";
+                        createDlg._competitorGroupBox.Text = "Telecom";
+                        createDlg._strictExclusiveCheck.IsChecked = true;
+
+                        bool createdOk = await createDlg.TrySaveAsync();
+                        Assert.True(createdOk);
+                        Assert.NotNull(createDlg.SavedSchedule);
+                        Assert.Contains(store.Schedules, s => s.Id == createDlg.SavedSchedule!.Id && s.ExclusivePriorityOne);
+
+                        // 2. ScheduleEditorDialog HTTP 409 CONFLICT -> preserves all entered form values
+                        var conflictDlg = new KrystalPlayout.Desktop.ScheduleEditorDialog(store, existing: null, defaultScheduleType: "Commercial");
+                        conflictDlg.Left = -32000; conflictDlg.Top = -32000; conflictDlg.Show();
+                        conflictDlg._nameBox.Text = "Overlapping Beverage Spot";
+                        conflictDlg._hourPointsBox.Text = "11:30";
+                        foreach (var cb in conflictDlg._dayChecks.Values) cb.IsChecked = false;
+                        conflictDlg._dayChecks["Tue"].IsChecked = true;
+                        conflictDlg._weekChecks["2nd"].IsChecked = true;
+                        conflictDlg._priorityCombo.SelectedItem = "1";
+                        conflictDlg._competitorGroupBox.Text = "Beverages";
+                        conflictDlg._strictExclusiveCheck.IsChecked = false;
+
+                        bool conflictOk = await conflictDlg.TrySaveAsync();
+                        Assert.False(conflictOk);
+                        Assert.Null(conflictDlg.SavedSchedule);
+                        Assert.Equal(System.Windows.Visibility.Visible, conflictDlg._validationBanner.Visibility);
+                        Assert.Contains("Priority 1 Conflict", conflictDlg._validationBanner.Text);
+                        Assert.Equal("Overlapping Beverage Spot", conflictDlg._nameBox.Text);
+                        Assert.Equal("11:30", conflictDlg._hourPointsBox.Text);
+                        Assert.Equal("Beverages", conflictDlg._competitorGroupBox.Text);
+                        Assert.True(conflictDlg._dayChecks["Tue"].IsChecked);
+                        Assert.True(conflictDlg._weekChecks["2nd"].IsChecked);
+                        conflictDlg.Close();
+
+                        // 3. ScheduleEditorDialog EDIT existing schedule
+                        var editDlg = new KrystalPlayout.Desktop.ScheduleEditorDialog(store, existing: createDlg.SavedSchedule, defaultScheduleType: "Commercial");
+                        editDlg.Left = -32000; editDlg.Top = -32000; editDlg.Show();
+                        Assert.Equal("Strict Exclusive Telecom Pod", editDlg._nameBox.Text);
+                        Assert.True(editDlg._dayChecks["Tue"].IsChecked);
+                        Assert.True(editDlg._weekChecks["2nd"].IsChecked);
+                        editDlg._nameBox.Text = "Strict Telecom Pod Edited";
+                        editDlg._dayChecks["Fri"].IsChecked = true;
+                        bool editOk = await editDlg.TrySaveAsync();
+                        Assert.True(editOk);
+                        var updatedSched = (await client.GetSchedulesAsync()).First(s => s.Id == createDlg.SavedSchedule!.Id);
+                        Assert.Equal("Strict Telecom Pod Edited", updatedSched.Name);
+                        Assert.Contains("Fri", updatedSched.DaysOfWeek);
+
+                        // 4. FormatClockEditorDialog CREATE + segment add / reorder / remove + EDIT + persistence
+                        var clkCreate = new KrystalPlayout.Desktop.FormatClockEditorDialog(store, existing: null);
+                        clkCreate.Left = -32000; clkCreate.Top = -32000; clkCreate.Show();
+                        clkCreate._nameBox.Text = "Evening Rotation Wheel";
+                        clkCreate._durationBox.Text = "45";
+                        clkCreate._artistSepBox.Text = "45";
+                        clkCreate._titleSepBox.Text = "90";
+                        int initialSlots = clkCreate._slots.Count; // 2 default slots: Music, Jingles
+                        clkCreate._slotTypeCombo.SelectedItem = "VoiceTrack";
+                        clkCreate.AddSlot(); // slot #3 VoiceTrack
+                        clkCreate._slotTypeCombo.SelectedItem = "Category";
+                        clkCreate.AddSlot(); // slot #4 Music
+                        Assert.Equal(initialSlots + 2, clkCreate._slots.Count);
+
+                        // Move last slot (#4) up above #3 -> becomes #3
+                        clkCreate._slotsListBox.SelectedIndex = 3;
+                        clkCreate.MoveSelectedSlot(-1);
+                        Assert.Equal("Category", clkCreate._slots[2].SlotType);
+                        Assert.Equal(3, clkCreate._slots[2].SlotOrder);
+
+                        // Remove slot #2 (Jingles) and verify renumbering 1..3
+                        clkCreate._slotsListBox.SelectedIndex = 1;
+                        clkCreate.RemoveSelectedSlot();
+                        Assert.Equal(3, clkCreate._slots.Count);
+                        Assert.Equal(new[] { 1, 2, 3 }, clkCreate._slots.Select(s => s.SlotOrder).ToArray());
+
+                        bool clkSaved = await clkCreate.TrySaveAsync();
+                        Assert.True(clkSaved);
+                        Assert.NotNull(clkCreate.SavedClock);
+
+                        var persistedClk = (await client.GetFormatClocksAsync()).First(c => c.Id == clkCreate.SavedClock!.Id);
+                        Assert.Equal("Evening Rotation Wheel", persistedClk.Name);
+                        Assert.Equal(45, persistedClk.TargetDurationMinutes);
+                        Assert.Equal(3, persistedClk.Slots.Count);
+
+                        // Edit saved Format Clock & persist changes
+                        var clkEdit = new KrystalPlayout.Desktop.FormatClockEditorDialog(store, existing: persistedClk);
+                        clkEdit.Left = -32000; clkEdit.Top = -32000; clkEdit.Show();
+                        clkEdit._artistSepBox.Text = "50";
+                        clkEdit.AddSlot();
+                        bool clkEdited = await clkEdit.TrySaveAsync();
+                        Assert.True(clkEdited);
+                        var reLoadedClk = (await client.GetFormatClocksAsync()).First(c => c.Id == persistedClk.Id);
+                        Assert.Equal(50, reLoadedClk.ArtistSeparationMinutes);
+                        Assert.Equal(4, reLoadedClk.Slots.Count);
+
+                        tcs.TrySetResult(null);
+                    }
+                    catch (Exception ex)
+                    {
+                        tcs.TrySetResult(ex);
+                    }
+                    finally
+                    {
+                        dispatcher.InvokeShutdown();
+                    }
+                });
+
+                System.Windows.Threading.Dispatcher.Run();
+            });
+            staThread.SetApartmentState(ApartmentState.STA);
+            staThread.Start();
+
+            var uiException = await tcs.Task;
+            Assert.Null(uiException);
+            staThread.Join(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task P22C_FormatClockQueueReplacement_ProtectsPlayingAndRtmsRemovesOldClockOrdersNewNoDuplicates()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string wavPlaying = Path.Combine(_tempDir, "fc_playing.wav");
+        string wavMusicA = Path.Combine(_tempDir, "fc_mus_a.wav");
+        string wavMusicB = Path.Combine(_tempDir, "fc_mus_b.wav");
+        string wavAd = Path.Combine(_tempDir, "fc_ad.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavPlaying, 30000, 440.0);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavMusicA, 25000, 523.25);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavMusicB, 25000, 587.33);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavAd, 15000, 659.25);
+
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MED-FC-AIR", MediaNumber = "MUS-1", Title = "Currently Airing Track", Artist = "Live Band", CategoryId = 1, FilePath = wavPlaying, DurationMs = 30000 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MED-FC-A", MediaNumber = "MUS-2", Title = "Clock Song Alpha", Artist = "Artist A", CategoryId = 1, FilePath = wavMusicA, DurationMs = 25000 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MED-FC-B", MediaNumber = "MUS-3", Title = "Clock Song Beta", Artist = "Artist B", CategoryId = 1, FilePath = wavMusicB, DurationMs = 25000 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MED-FC-AD", MediaNumber = "ADV-9", Title = "RTMS Protected Spot", Artist = "Sponsor", CategoryId = 2, FilePath = wavAd, DurationMs = 15000 });
+
+        var newClock = new FormatClockDto
+        {
+            Id = "CLK-REPLACE-TEST",
+            Name = "Clean Replacement Hour",
+            TargetDurationMinutes = 5,
+            ArtistSeparationMinutes = 30,
+            TitleSeparationMinutes = 60,
+            Slots = new List<FormatClockSlotDto>
+            {
+                new() { ClockId = "CLK-REPLACE-TEST", SlotOrder = 1, CategoryId = 1, CategoryName = "Music", SlotType = "Category", CrossfadeMs = 1500 },
+                new() { ClockId = "CLK-REPLACE-TEST", SlotOrder = 2, CategoryId = 10, CategoryName = "Voice Tracks", SlotType = "VoiceTrack", CrossfadeMs = 1000 }
+            }
+        };
+        await _repo.SaveFormatClockAsync(newClock);
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton(_repo);
+        builder.Services.AddSingleton<IAudioEngine>(new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0 });
+        builder.Services.AddSingleton<IAudioProductionService>(new AudioProductionService(_tempDir));
+        builder.Services.AddSingleton<BroadcastScheduleEvaluator>();
+        builder.Services.AddSingleton<FormatClockGenerator>();
+        builder.Services.AddSingleton<NowPlayingExporter>();
+        builder.Services.AddSingleton<PlayoutOrchestrator>();
+        builder.Services.AddSingleton<BroadcastMaintenanceService>();
+        builder.Services.AddSingleton<SessionTokenService>();
+        builder.Services.AddHttpClient<RtmsIntegrationAdapter>();
+        builder.Services.AddSignalR();
+
+        await using var app = builder.Build();
+        app.MapKrystalPlayoutApi();
+        await app.StartAsync();
+
+        try
+        {
+            string baseAddress = app.Services.GetRequiredService<IServer>()
+                .Features.Get<IServerAddressesFeature>()!
+                .Addresses.First();
+
+            var engine = app.Services.GetRequiredService<IAudioEngine>();
+            await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+            var orchestrator = app.Services.GetRequiredService<PlayoutOrchestrator>();
+            await orchestrator.InitializeAsync();
+
+            await using var client = new KrystalPlayout.Desktop.StudioServiceClient(baseAddress);
+            await client.ConnectAsync();
+
+            // 1. Start playing anchor track on-air
+            await orchestrator.EnqueueMediaAsync((await _repo.GetMediaByIdAsync("MED-FC-AIR"))!, PlaybackSourceType.LiveAssistManual, false, "AIR_SEED");
+            await client.PlayWithResultAsync();
+            await Task.Delay(250);
+            Assert.Equal(PlaybackStatus.Playing, engine.Status);
+            Assert.Equal("MED-FC-AIR", engine.CurrentItem?.MediaId);
+
+            // 2. Populate queue with old generated clock item + RTMS-locked ad + unlocked manual track
+            await orchestrator.EnqueueItemInternalAsync(new QueueItemDto
+            {
+                Id = "Q-OLD-CLK-1",
+                MediaId = "MED-FC-A",
+                Title = "Stale Generated Track",
+                FilePath = wavMusicA,
+                DurationMs = 25000,
+                Source = PlaybackSourceType.AutomatedPlaylist,
+                AddedBy = "CLOCK:Previous Hour"
+            });
+            await orchestrator.EnqueueItemInternalAsync(new QueueItemDto
+            {
+                Id = "Q-RTMS-KEEP-1",
+                MediaId = "MED-FC-AD",
+                Title = "RTMS Protected Spot",
+                FilePath = wavAd,
+                DurationMs = 15000,
+                Source = PlaybackSourceType.CommercialBreak,
+                ScheduleEventId = "EVT-RTMS-KEEP",
+                RtmsScheduleId = 888,
+                AddedBy = "RTMS_SCHEDULER"
+            });
+            await orchestrator.EnqueueItemInternalAsync(new QueueItemDto
+            {
+                Id = "Q-OLD-REG-1",
+                MediaId = "MED-FC-B",
+                Title = "Unlocked Old Queue Item",
+                FilePath = wavMusicB,
+                DurationMs = 25000,
+                Source = PlaybackSourceType.LiveAssistManual,
+                AddedBy = "OPERATOR"
+            });
+
+            // 3. Replace queue with newly generated clock log
+            var genRes = await client.GenerateFormatClockLogWithResultAsync("CLK-REPLACE-TEST", loadToQueue: true, replaceQueue: true);
+            Assert.True(genRes.Ok);
+            Assert.NotNull(genRes.Data);
+            Assert.True(genRes.Data!.Ok);
+            Assert.NotEmpty(genRes.Data.Items);
+
+            // Playing item remains actively on air untouched
+            Assert.Equal(PlaybackStatus.Playing, engine.Status);
+            Assert.Equal("MED-FC-AIR", engine.CurrentItem?.MediaId);
+
+            var finalQueue = await client.GetQueueAsync();
+
+            // RTMS-locked item remains protected at head of remaining queue, old unlocked/clock items removed
+            Assert.Contains(finalQueue, q => q.Id == "Q-RTMS-KEEP-1");
+            Assert.DoesNotContain(finalQueue, q => q.Id == "Q-OLD-CLK-1");
+            Assert.DoesNotContain(finalQueue, q => q.Id == "Q-OLD-REG-1");
+
+            // New clock items appear in exact generated order & contiguous Positions with no duplicate IDs
+            var expectedNewIds = genRes.Data.Items.Select(i => i.Id).ToList();
+            var actualNewItems = finalQueue.Where(q => q.AddedBy == "CLOCK:Clean Replacement Hour").ToList();
+            Assert.Equal(expectedNewIds, actualNewItems.Select(q => q.Id).ToList());
+            Assert.Equal(finalQueue.Select(q => q.Id).Distinct().Count(), finalQueue.Count);
+            Assert.Equal(Enumerable.Range(1, finalQueue.Count).ToList(), finalQueue.Select(q => q.Position).ToList());
+
+            await client.StopWithResultAsync(0);
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task AudioEditor_RestrictionDateTimeConversion_UsesStationTimezoneIndependentOfWorkstationClock()
+    {
+        // 1. Direct static conversion under non-workstation station timezones (Dec 20, 2026: NY = UTC-5, Auckland = UTC+13)
+        var nyStartUtc = KrystalPlayout.Desktop.Controls.BroadcastAudioEditorWidget.CombineLocalDateAndTimeToUtc(
+            new DateTime(2026, 12, 20), "08:30", defaultEndOfDay: false, stationTimeZoneId: "America/New_York");
+        var nzStartUtc = KrystalPlayout.Desktop.Controls.BroadcastAudioEditorWidget.CombineLocalDateAndTimeToUtc(
+            new DateTime(2026, 12, 20), "08:30", defaultEndOfDay: false, stationTimeZoneId: "Pacific/Auckland");
+
+        Assert.NotNull(nyStartUtc);
+        Assert.NotNull(nzStartUtc);
+        Assert.Equal(DateTimeKind.Utc, nyStartUtc!.Value.Kind);
+        Assert.Equal(DateTimeKind.Utc, nzStartUtc!.Value.Kind);
+        Assert.Equal(new DateTime(2026, 12, 20, 13, 30, 0, DateTimeKind.Utc), nyStartUtc.Value);
+        Assert.Equal(new DateTime(2026, 12, 19, 19, 30, 0, DateTimeKind.Utc), nzStartUtc.Value);
+
+        // 2. End-to-end persistence check: saving restriction via BroadcastAudioEditorWidget with StudioStateStore in Pacific/Auckland
+        await _repo.InitializeDatabaseAsync();
+        await _repo.SetSettingAsync("TimeZoneId", "Pacific/Auckland");
+
+        string wavPath = Path.Combine(_tempDir, "ae_tz_rest.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavPath, 15000, 440.0);
+        await _repo.UpsertMediaItemAsync(new MediaItemDto
+        {
+            Id = "MED-AE-TZ-1",
+            MediaNumber = "MUS-990",
+            Title = "Audio Editor Restriction Asset",
+            Artist = "TZ Test",
+            CategoryId = 1,
+            CategoryName = "Music",
+            FilePath = wavPath,
+            DurationMs = 15000
+        });
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton(_repo);
+        builder.Services.AddSingleton<IAudioEngine>(new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0 });
+        builder.Services.AddSingleton<IAudioProductionService>(new AudioProductionService(_tempDir));
+        builder.Services.AddSingleton<BroadcastScheduleEvaluator>();
+        builder.Services.AddSingleton<FormatClockGenerator>();
+        builder.Services.AddSingleton<NowPlayingExporter>();
+        builder.Services.AddSingleton<PlayoutOrchestrator>();
+        builder.Services.AddSingleton<BroadcastMaintenanceService>();
+        builder.Services.AddSingleton<SessionTokenService>();
+        builder.Services.AddHttpClient<RtmsIntegrationAdapter>();
+        builder.Services.AddSignalR();
+
+        await using var app = builder.Build();
+        app.MapKrystalPlayoutApi();
+        await app.StartAsync();
+
+        try
+        {
+            string baseAddress = app.Services.GetRequiredService<IServer>()
+                .Features.Get<IServerAddressesFeature>()!
+                .Addresses.First();
+
+            var engine = app.Services.GetRequiredService<IAudioEngine>();
+            await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+            await app.Services.GetRequiredService<PlayoutOrchestrator>().InitializeAsync();
+
+            await using var client = new KrystalPlayout.Desktop.StudioServiceClient(baseAddress);
+            await client.ConnectAsync();
+
+            var tcs = new TaskCompletionSource<Exception?>();
+            var staThread = new Thread(() =>
+            {
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
+                if (System.Windows.Application.Current == null)
+                {
+                    if (System.Windows.Application.ResourceAssembly == null)
+                        System.Windows.Application.ResourceAssembly = typeof(KrystalPlayout.Desktop.App).Assembly;
+                    var wpfApp = new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+                    wpfApp.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+                    {
+                        Source = new Uri("/KrystalPlayout.Desktop;component/Themes/StudioTheme.xaml", UriKind.Relative)
+                    });
+                }
+
+                _ = dispatcher.InvokeAsync(async () =>
+                {
+                    try
+                    {
+                        using var store = new KrystalPlayout.Desktop.StudioStateStore(client);
+                        await store.RefreshAllAsync();
+                        Assert.Equal("Pacific/Auckland", store.StationTimeZoneId);
+
+                        var editor = new KrystalPlayout.Desktop.Controls.BroadcastAudioEditorWidget();
+                        editor.AttachStateStore(store);
+                        await editor.LoadExistingAssetAsync("MED-AE-TZ-1");
+
+                        editor.RestStartDatePicker.SelectedDate = new DateTime(2026, 12, 20);
+                        editor.RestStartTimeBox.Text = "08:30";
+                        editor.RestEndDatePicker.SelectedDate = new DateTime(2026, 12, 21);
+                        editor.RestEndTimeBox.Text = "23:45";
+
+                        // Invoke SaveBtn click handler directly via internal helper / Save path
+                        var saveMethod = typeof(KrystalPlayout.Desktop.Controls.BroadcastAudioEditorWidget)
+                            .GetMethod("SaveBtn_Click", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                        Assert.NotNull(saveMethod);
+                        saveMethod!.Invoke(editor, new object[] { editor, new System.Windows.RoutedEventArgs() });
+                        await Task.Delay(350);
+
+                        var persisted = await _repo.GetMediaByIdAsync("MED-AE-TZ-1");
+                        Assert.NotNull(persisted);
+                        // 08:30 NZDT (UTC+13) on Dec 20 = 19:30 UTC Dec 19; 23:45 NZDT on Dec 21 = 10:45 UTC Dec 21
+                        Assert.Equal(new DateTime(2026, 12, 19, 19, 30, 0, DateTimeKind.Utc), persisted!.StartDateUtc);
+                        Assert.Equal(new DateTime(2026, 12, 21, 10, 45, 0, DateTimeKind.Utc), persisted.StopDateUtc);
+
+                        tcs.TrySetResult(null);
+                    }
+                    catch (Exception ex)
+                    {
+                        tcs.TrySetResult(ex);
+                    }
+                    finally
+                    {
+                        dispatcher.InvokeShutdown();
+                    }
+                });
+
+                System.Windows.Threading.Dispatcher.Run();
+            });
+            staThread.SetApartmentState(ApartmentState.STA);
+            staThread.Start();
+
+            var uiException = await tcs.Task;
+            Assert.Null(uiException);
+            staThread.Join(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Step1_RtmsReconciliation_HandlesDeletePauseTimeEditExceptionsAndProtectsOnFailure()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string wavDir = Path.Combine(_tempDir, "rtms_media");
+        Directory.CreateDirectory(wavDir);
+        string wavSong = Path.Combine(_tempDir, "song.wav");
+        string wavAd1 = Path.Combine(wavDir, "ADV-101_101.wav");
+        string wavAd2 = Path.Combine(wavDir, "ADV-102_102.wav");
+        string wavAd3 = Path.Combine(wavDir, "ADV-103_103.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavSong, 4000, 440.0);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavAd1, 2000, 550.0);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavAd2, 2000, 660.0);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavAd3, 2000, 770.0);
+
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MED-MANUAL", MediaNumber = "MUS-1", Title = "Manual Track", CategoryId = 1, FilePath = wavSong, DurationMs = 4000 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MED-LOCAL", MediaNumber = "PRG-1", Title = "Local Programme", CategoryId = 6, FilePath = wavSong, DurationMs = 4000 });
+        await _repo.UpsertScheduleAsync(new ScheduleDto { Id = "LOCAL-PROG-1", Name = "Local Noon", ScheduleType = "Programme", MediaId = "MED-LOCAL", StartDate = "2026-12-01", EndDate = "2026-12-31", HourPoints = new() { "12:00" }, Status = "active" });
+
+        await using var engine = new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0 };
+        await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+        var clock = new StationClock("Africa/Lagos");
+        var evaluator = new BroadcastScheduleEvaluator(_repo, clock);
+        using var orchestrator = new PlayoutOrchestrator(engine, _repo, evaluator, stationClock: clock);
+        await orchestrator.InitializeAsync();
+
+        string today = clock.TodayDateString;
+        string mode = "INITIAL";
+
+        using var httpClient = new HttpClient(new MockRtmsHttpMessageHandler(req =>
+        {
+            string path = req.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/health"))
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"ok\":true}", Encoding.UTF8, "application/json") };
+            if (path.EndsWith("/station-settings"))
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"data\":{\"timezone\":\"Africa/Lagos\"}}", Encoding.UTF8, "application/json") };
+            if (path.EndsWith("/media/101/download"))
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(File.ReadAllBytes(wavAd1)) };
+            if (path.EndsWith("/media/102/download"))
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(File.ReadAllBytes(wavAd2)) };
+            if (path.EndsWith("/media/103/download"))
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(File.ReadAllBytes(wavAd3)) };
+            if (path.EndsWith("/schedules"))
+            {
+                return mode switch
+                {
+                    "AUTH_401" => new HttpResponseMessage(HttpStatusCode.Unauthorized),
+                    "TIMEOUT" => throw new TaskCanceledException("Simulated RTMS timeout"),
+                    "PARTIAL_PAGINATED" => new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("{\"data\":[{\"id\":102,\"product_name\":\"Ad 102\"}],\"next_page_url\":\"http://rtms/api/schedules?page=2\"}", Encoding.UTF8, "application/json")
+                    },
+                    "DELETE_101_PAUSE_102_ADD_103" => new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(JsonSerializer.Serialize(new
+                        {
+                            data = new object[]
+                            {
+                                new { id = 102, product_name = "Ad 102 Paused", media_number = "ADV-102", media_id = 102, start_date = today, end_date = today, priority = 2, status = "paused", days_of_week = new[] { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" }, hour_points = new[] { "11:00" }, media = new { filename = "ADV-102_102.wav" } },
+                                new { id = 103, product_name = "Ad 103 New", media_number = "ADV-103", media_id = 103, start_date = today, end_date = today, priority = 1, status = "active", days_of_week = new[] { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" }, hour_points = new[] { "15:00", "16:00" }, exceptions = new object[] { new { id = 9, exception_date = today, type = "cancel", original_time = "16:00" } }, media = new { filename = "ADV-103_103.wav" } }
+                            }
+                        }), Encoding.UTF8, "application/json")
+                    },
+                    _ => new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(JsonSerializer.Serialize(new
+                        {
+                            data = new object[]
+                            {
+                                new { id = 101, product_name = "Ad 101", media_number = "ADV-101", media_id = 101, start_date = today, end_date = today, priority = 1, status = "active", days_of_week = new[] { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" }, hour_points = new[] { "10:00", "14:00" }, media = new { filename = "ADV-101_101.wav" } },
+                                new { id = 102, product_name = "Ad 102", media_number = "ADV-102", media_id = 102, start_date = today, end_date = today, priority = 2, status = "active", days_of_week = new[] { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" }, hour_points = new[] { "11:00" }, media = new { filename = "ADV-102_102.wav" } }
+                            }
+                        }), Encoding.UTF8, "application/json")
+                    }
+                };
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
+        }));
+
+        var rtms = new RtmsIntegrationAdapter(httpClient, _repo, wavDir, clock);
+        var s1 = await rtms.SynchronizeAsync();
+        Assert.True(s1.Success);
+        await evaluator.MaterializeDailyScheduleEventsAsync(clock.Now);
+
+        // Seed completed historical log & event on #101, plus promoted future queue entry for #101 14:00, plus manual + local + VT queue items
+        string ev101CompletedId = $"EV-RTMS-SCH-101-{today.Replace("-", "")}-1000";
+        string ev101QueuedId = $"EV-RTMS-SCH-101-{today.Replace("-", "")}-1400";
+        await _repo.UpdateScheduleEventStatusAsync(ev101CompletedId, PlaybackRecordStatus.Completed, "LOG-101-DONE", "Aired cleanly");
+        await _repo.UpdateScheduleEventStatusAsync(ev101QueuedId, PlaybackRecordStatus.Queued, null, "Promoted");
+        await _repo.RecordPlaybackLogAsync(new PlaybackLogDto
+        {
+            Id = "LOG-101-DONE",
+            MediaId = "RTMS-MED-101",
+            MediaTitle = "Ad 101",
+            MediaCategory = "Advertisements",
+            ScheduleId = "RTMS-SCH-101",
+            ScheduleEventId = ev101CompletedId,
+            RtmsScheduleId = 101,
+            StartedAtUtc = DateTime.UtcNow.AddHours(-1),
+            EndedAtUtc = DateTime.UtcNow.AddHours(-1).AddSeconds(30),
+            PlayedDurationMs = 30000,
+            ExpectedDurationMs = 30000,
+            CompletionStatus = PlaybackRecordStatus.Completed,
+            PlaybackSource = PlaybackSourceType.CommercialBreak,
+            SyncedToRtms = true
+        }, enqueueRtmsSyncIfCommercial: false);
+
+        await orchestrator.EnqueueItemInternalAsync(new QueueItemDto { Id = "Q-RTMS-101-14", MediaId = "RTMS-MED-101", Title = "Ad 101 14:00", FilePath = wavAd1, Source = PlaybackSourceType.CommercialBreak, ScheduleId = "RTMS-SCH-101", ScheduleEventId = ev101QueuedId, RtmsScheduleId = 101, LockKind = QueueLockKind.RtmsCommercialLocked });
+        await orchestrator.EnqueueItemInternalAsync(new QueueItemDto { Id = "Q-MAN-KEEP", MediaId = "MED-MANUAL", Title = "Manual Keep", FilePath = wavSong, Source = PlaybackSourceType.LiveAssistManual, AddedBy = "OPERATOR" });
+        await orchestrator.EnqueueItemInternalAsync(new QueueItemDto { Id = "Q-LOC-KEEP", MediaId = "MED-LOCAL", Title = "Local Keep", FilePath = wavSong, Source = PlaybackSourceType.ScheduledEvent, ScheduleId = "LOCAL-PROG-1", ScheduleEventId = "EV-LOC-KEEP", LockKind = QueueLockKind.LocalScheduled });
+        await orchestrator.EnqueueItemInternalAsync(new QueueItemDto { Id = "Q-VT-KEEP", MediaId = "MED-MANUAL", Title = "VT Keep", FilePath = wavSong, IsVoiceTrack = true, ItemOrigin = "VT" });
+
+        // Guard: Auth 401, Timeout, and Partial/Paginated payloads must NEVER reconcile deletions!
+        foreach (var badMode in new[] { "AUTH_401", "TIMEOUT", "PARTIAL_PAGINATED" })
+        {
+            mode = badMode;
+            var failRes = await rtms.SynchronizeAsync();
+            Assert.False(failRes.Success);
+            var schs = await _repo.GetSchedulesAsync();
+            Assert.Equal("active", schs.Single(s => s.Id == "RTMS-SCH-101").Status);
+            Assert.Contains(await orchestrator.GetQueueSnapshotAsync(), q => q.Id == "Q-RTMS-101-14");
+        }
+
+        // Authoritative sync removing #101, pausing #102, and adding #103 (with 16:00 cancelled by exception)
+        mode = "DELETE_101_PAUSE_102_ADD_103";
+        var s2 = await rtms.SynchronizeAsync();
+        Assert.True(s2.Success);
+        await orchestrator.ReconcileCancelledEventsFromQueueAsync(s2.RemovedQueueItemIds, s2.CancelledEventIds);
+        await evaluator.MaterializeDailyScheduleEventsAsync(clock.Now);
+
+        // Repeat identical sync -> no duplicates created
+        var s3 = await rtms.SynchronizeAsync();
+        Assert.True(s3.Success);
+        await orchestrator.ReconcileCancelledEventsFromQueueAsync(s3.RemovedQueueItemIds, s3.CancelledEventIds);
+        var eventsAfter = await evaluator.MaterializeDailyScheduleEventsAsync(clock.Now);
+
+        var schAll = await _repo.GetSchedulesAsync();
+        Assert.Equal("cancelled", schAll.Single(s => s.Id == "RTMS-SCH-101").Status);
+        Assert.Equal("paused", schAll.Single(s => s.Id == "RTMS-SCH-102").Status);
+        Assert.Equal("active", schAll.Single(s => s.Id == "LOCAL-PROG-1").Status);
+
+        // Historical completed #101 10:00 event and playback log must remain intact!
+        Assert.Equal(PlaybackRecordStatus.Completed, eventsAfter.Single(e => e.Id == ev101CompletedId).ExecutionStatus);
+        Assert.Contains(await _repo.GetPlaybackLogsAsync(20), l => l.Id == "LOG-101-DONE");
+
+        // Cancelled unaired #101 14:00 & #102 11:00 events are Skipped; #103 has 15:00 Scheduled only
+        Assert.Equal(PlaybackRecordStatus.Skipped, eventsAfter.Single(e => e.Id == ev101QueuedId).ExecutionStatus);
+        Assert.Equal(PlaybackRecordStatus.Skipped, eventsAfter.Single(e => e.ScheduleId == "RTMS-SCH-102").ExecutionStatus);
+        Assert.Single(eventsAfter, e => e.ScheduleId == "RTMS-SCH-103");
+        Assert.Equal("15:00", eventsAfter.Single(e => e.ScheduleId == "RTMS-SCH-103").ScheduledTime);
+
+        // Promoted stale queue entry Q-RTMS-101-14 removed cleanly from SQLite and Orchestrator, unrelated entries preserved
+        var liveQ = await orchestrator.GetQueueSnapshotAsync();
+        Assert.DoesNotContain(liveQ, q => q.Id == "Q-RTMS-101-14");
+        Assert.Contains(liveQ, q => q.Id == "Q-MAN-KEEP");
+        Assert.Contains(liveQ, q => q.Id == "Q-LOC-KEEP");
+        Assert.Contains(liveQ, q => q.Id == "Q-VT-KEEP");
+    }
+
+    [Fact]
+    public async Task Step1_SafePlaylistAndClockReplacement_PreservesProtectedAndArchivesDisplaced()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string wavAir = Path.Combine(_tempDir, "rep_air.wav");
+        string wavMus = Path.Combine(_tempDir, "rep_mus.wav");
+        string wavMan = Path.Combine(_tempDir, "rep_man.wav");
+        string wavAd = Path.Combine(_tempDir, "rep_ad.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavAir, 20000, 330.0);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavMus, 10000, 440.0);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavMan, 10000, 495.0);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavAd, 5000, 660.0);
+
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "M-AIR", MediaNumber = "MUS-A", Title = "On Air Song", CategoryId = 1, FilePath = wavAir, DurationMs = 20000 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "M-MUS1", MediaNumber = "MUS-1", Title = "Music One", CategoryId = 1, FilePath = wavMus, DurationMs = 10000 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "M-MAN", MediaNumber = "MUS-M", Title = "Manual Pick", CategoryId = 1, FilePath = wavMan, DurationMs = 10000 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "M-LOC", MediaNumber = "PRG-1", Title = "Local News", CategoryId = 6, FilePath = wavMus, DurationMs = 10000 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "M-AD1", MediaNumber = "ADV-1", Title = "Protected Spot", CategoryId = 2, FilePath = wavAd, DurationMs = 5000 });
+
+        await _repo.SavePlaylistAsync(new PlaylistDto
+        {
+            Id = "PL-SAFE-1",
+            Name = "Safe Playlist",
+            Items = new()
+            {
+                new PlaylistItemDto { Id = "PI-1", PlaylistId = "PL-SAFE-1", MediaId = "M-MUS1", Position = 1, Title = "Music One", DurationMs = 10000 }
+            }
+        });
+
+        await _repo.SaveFormatClockAsync(new FormatClockDto
+        {
+            Id = "CLK-SAFE-1",
+            Name = "Safe Clock",
+            TargetDurationMinutes = 10,
+            Slots = new() { new FormatClockSlotDto { Id = "S1", SlotOrder = 1, CategoryId = 1, CategoryName = "Music", SlotType = "Category" } }
+        });
+
+        await using var engine = new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0, DefaultCrossfadeMs = 0 };
+        await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+        var evaluator = new BroadcastScheduleEvaluator(_repo);
+        using var orchestrator = new PlayoutOrchestrator(engine, _repo, evaluator);
+        await orchestrator.InitializeAsync();
+
+        await orchestrator.EnqueueMediaAsync((await _repo.GetMediaByIdAsync("M-AIR"))!, PlaybackSourceType.LiveAssistManual, false, "AIR");
+        await orchestrator.PlayNextFromQueueAsync();
+        Assert.Equal(PlaybackStatus.Playing, engine.Status);
+
+        await orchestrator.EnqueueItemInternalAsync(new QueueItemDto { Id = "Q-RTMS", MediaId = "M-AD1", Title = "RTMS Spot", FilePath = wavAd, Source = PlaybackSourceType.CommercialBreak, RtmsScheduleId = 77, LockKind = QueueLockKind.RtmsCommercialLocked });
+        await orchestrator.EnqueueItemInternalAsync(new QueueItemDto { Id = "Q-LOC", MediaId = "M-LOC", Title = "Local Spot", FilePath = wavMus, Source = PlaybackSourceType.ScheduledEvent, ScheduleId = "SCH-LOC", LockKind = QueueLockKind.LocalScheduled });
+        await orchestrator.EnqueueItemInternalAsync(new QueueItemDto { Id = "Q-VT", MediaId = "M-MUS1", Title = "Saved VT", FilePath = wavMus, IsVoiceTrack = true, ItemOrigin = "VT" });
+        await orchestrator.EnqueueItemInternalAsync(new QueueItemDto { Id = "Q-OLD-CLK", MediaId = "M-MUS1", Title = "Old Clock Song", FilePath = wavMus, AddedBy = "CLOCK:Prev", ItemOrigin = "CLOCK:OLD" });
+        await orchestrator.EnqueueItemInternalAsync(new QueueItemDto { Id = "Q-MAN", MediaId = "M-MAN", Title = "Manual Pick", FilePath = wavMan, Source = PlaybackSourceType.LiveAssistManual, AddedBy = "PRESENTER", ItemOrigin = "MANUAL" });
+
+        // 1. ReplaceClockOnly replaces ONLY Q-OLD-CLK; preserves RTMS, Local, VT, and Manual
+        var clockGen = await new FormatClockGenerator(_repo).GenerateHourLogAsync("CLK-SAFE-1");
+        var clkRes = await orchestrator.EnqueueGeneratedClockItemsAsync(clockGen.Items, QueueReplacementPolicy.ReplaceClockOnly, "OP_CLOCK");
+        Assert.True(clkRes.Ok);
+        Assert.Single(clkRes.DisplacedIds);
+        Assert.Contains("Q-OLD-CLK", clkRes.DisplacedIds);
+
+        var qAfterClk = await orchestrator.GetQueueSnapshotAsync();
+        Assert.Contains(qAfterClk, q => q.Id == "Q-RTMS");
+        Assert.Contains(qAfterClk, q => q.Id == "Q-LOC");
+        Assert.Contains(qAfterClk, q => q.Id == "Q-VT");
+        Assert.Contains(qAfterClk, q => q.Id == "Q-MAN");
+        Assert.DoesNotContain(qAfterClk, q => q.Id == "Q-OLD-CLK");
+
+        // 2. Safe Playlist replacement (replaceExisting: true) preserves RTMS, Local, VT, replaces unlocked items & archives Q-MAN cleanly
+        var plRes = await orchestrator.LoadPlaylistIntoQueueAsync("PL-SAFE-1", replaceExisting: true);
+        Assert.True(plRes.Ok);
+        Assert.Contains("Q-MAN", plRes.DisplacedIds);
+        Assert.True(plRes.ArchivedCount >= 1);
+
+        var qAfterPl = await orchestrator.GetQueueSnapshotAsync();
+        Assert.Contains(qAfterPl, q => q.Id == "Q-RTMS");
+        Assert.Contains(qAfterPl, q => q.Id == "Q-LOC");
+        Assert.Contains(qAfterPl, q => q.Id == "Q-VT");
+        Assert.DoesNotContain(qAfterPl, q => q.Id == "Q-MAN");
+        Assert.Equal(Enumerable.Range(1, qAfterPl.Count).ToList(), qAfterPl.Select(q => q.Position).ToList());
+
+        // Displaced manual item is recoverable via Undelete mechanism
+        var deleted = await _repo.GetDeletedPlaylistItemsAsync(250);
+        var archivedManual = deleted.FirstOrDefault(d => d.OriginalItemId == "Q-MAN");
+        Assert.NotNull(archivedManual);
+        var (restoredOk, _) = await orchestrator.RestoreDeletedPlaylistItemAsync(archivedManual!.Id, qAfterPl.Count);
+        Assert.True(restoredOk);
+
+        // 3. Explicit ReplaceUnlockedIncludingVoiceTracks replaces VT & archives it, still preserving RTMS and LocalScheduled
+        var vtReplaceRes = await orchestrator.LoadPlaylistIntoQueueAsync("PL-SAFE-1", QueueReplacementPolicy.ReplaceUnlockedIncludingVoiceTracks, "OP_VT_RESET");
+        Assert.True(vtReplaceRes.Ok);
+        Assert.Contains("Q-VT", vtReplaceRes.DisplacedIds);
+        var qFinal = await orchestrator.GetQueueSnapshotAsync();
+        Assert.Contains(qFinal, q => q.Id == "Q-RTMS");
+        Assert.Contains(qFinal, q => q.Id == "Q-LOC");
+        Assert.DoesNotContain(qFinal, q => q.Id == "Q-VT");
+        Assert.Equal(PlaybackStatus.Playing, engine.Status);
+        Assert.Equal("M-AIR", engine.CurrentItem?.MediaId);
+    }
+
+    [Fact]
+    public async Task RundownHttpAndSignalREndToEnd_EnforcesRolesConcurrencyAndMonotonicEvents()
+    {
+        await _repo.InitializeDatabaseAsync();
+
+        string wav1 = Path.Combine(_tempDir, "rd_s1.wav");
+        string wav2 = Path.Combine(_tempDir, "rd_s2.wav");
+        string wav3 = Path.Combine(_tempDir, "rd_s3.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wav1, 4000, 440.0);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wav2, 4000, 523.25);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wav3, 4000, 659.25);
+
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "RD-M1", MediaNumber = "MUS-R1", Title = "Rundown Song 1", FilePath = wav1, DurationMs = 4000 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "RD-M2", MediaNumber = "MUS-R2", Title = "Rundown Song 2", FilePath = wav2, DurationMs = 4000 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "RD-M3", MediaNumber = "MUS-R3", Title = "Rundown Song 3", FilePath = wav3, DurationMs = 4000 });
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton(_repo);
+        builder.Services.AddSingleton<StationClock>();
+        builder.Services.AddSingleton<IAudioEngine>(_ => new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0, DefaultCrossfadeMs = 0 });
+        builder.Services.AddSingleton<IAudioProductionService>(_ => new AudioProductionService(Path.Combine(_tempDir, "Staging")));
+        builder.Services.AddSingleton<BroadcastScheduleEvaluator>();
+        builder.Services.AddSingleton<FormatClockGenerator>();
+        builder.Services.AddSingleton<NowPlayingExporter>();
+        builder.Services.AddSingleton<PlayoutOrchestrator>();
+        builder.Services.AddSingleton<BroadcastMaintenanceService>();
+        builder.Services.AddSingleton<SessionTokenService>();
+        builder.Services.AddHttpClient<RtmsIntegrationAdapter>();
+        builder.Services.AddSignalR();
+
+        await using var app = builder.Build();
+        app.MapKrystalPlayoutApi();
+        await app.StartAsync();
+
+        try
+        {
+            string baseAddress = app.Services.GetRequiredService<IServer>()
+                .Features.Get<IServerAddressesFeature>()!
+                .Addresses.First();
+
+            var engine = app.Services.GetRequiredService<IAudioEngine>();
+            await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+            var orchestrator = app.Services.GetRequiredService<PlayoutOrchestrator>();
+            await orchestrator.InitializeAsync();
+            var hub = app.Services.GetRequiredService<IHubContext<PlayoutHub>>();
+
+            long lastPushedVer = 0;
+            object pushLock = new();
+            orchestrator.QueueUpdated += async (_, q) => { try { await hub.Clients.All.SendAsync("QueueUpdated", q); } catch { } };
+            orchestrator.RundownUpdated += async (_, rd) =>
+            {
+                try
+                {
+                    lock (pushLock)
+                    {
+                        if (rd.Version <= lastPushedVer) return;
+                        lastPushedVer = rd.Version;
+                    }
+                    await hub.Clients.All.SendAsync("RundownUpdated", rd);
+                }
+                catch { }
+            };
+
+            var receivedRundowns = new List<RundownSnapshotDto>();
+            var receivedQueues = new List<List<QueueItemDto>>();
+            await using var connection = new HubConnectionBuilder()
+                .WithUrl($"{baseAddress}/hubs/playout")
+                .Build();
+            connection.On<RundownSnapshotDto>("RundownUpdated", rd =>
+            {
+                lock (receivedRundowns) receivedRundowns.Add(rd);
+            });
+            connection.On<List<QueueItemDto>>("QueueUpdated", q =>
+            {
+                lock (receivedQueues) receivedQueues.Add(q);
+            });
+            await connection.StartAsync();
+
+            using var http = new HttpClient { BaseAddress = new Uri(baseAddress) };
+            var sessions = app.Services.GetRequiredService<SessionTokenService>();
+
+            string techToken = sessions.IssueSession("USR-TECH", "techop_step2", "Tech Op", UserRole.TechnicalOperator).Token;
+            string trafficToken = sessions.IssueSession("USR-TRAF", "traffic_step2", "Traffic Desk", UserRole.TrafficOperator).Token;
+
+            // Login via real /auth/login as seeded presenter DJ
+            var djLogin = await http.PostAsJsonAsync("/api/v1/auth/login", new LoginRequest("presenter", "KrystalLive!2026"));
+            djLogin.EnsureSuccessStatusCode();
+            using var djDoc = JsonDocument.Parse(await djLogin.Content.ReadAsStringAsync());
+            string djToken = djDoc.RootElement.GetProperty("token").GetString()!;
+
+            // 1. Role enforcement: TechnicalOperator cannot mutate rundown even on loopback
+            using (var techReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/rundown/command")
+            {
+                Content = JsonContent.Create(new RundownCommandRequestDto
+                {
+                    Command = RundownCommandType.Insert,
+                    MediaId = "RD-M1",
+                    PositionMode = RundownInsertPositionMode.End,
+                    OperatedBy = "ADMIN_SPOOF"
+                })
+            })
+            {
+                techReq.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", techToken);
+                var techResp = await http.SendAsync(techReq);
+                Assert.Equal(HttpStatusCode.Forbidden, techResp.StatusCode);
+            }
+
+            // 2. PresenterDJ inserts RD-M1 and RD-M2 via /api/v1/rundown/command
+            using (var djInsert1 = new HttpRequestMessage(HttpMethod.Post, "/api/v1/rundown/command")
+            {
+                Content = JsonContent.Create(new RundownCommandRequestDto { Command = RundownCommandType.Insert, MediaId = "RD-M1", PositionMode = RundownInsertPositionMode.End })
+            })
+            {
+                djInsert1.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", djToken);
+                var r1 = await http.SendAsync(djInsert1);
+                Assert.Equal(HttpStatusCode.OK, r1.StatusCode);
+            }
+
+            using (var djInsert2 = new HttpRequestMessage(HttpMethod.Post, "/api/v1/rundown/command")
+            {
+                Content = JsonContent.Create(new RundownCommandRequestDto { Command = RundownCommandType.Insert, MediaId = "RD-M2", PositionMode = RundownInsertPositionMode.End })
+            })
+            {
+                djInsert2.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", djToken);
+                var r2 = await http.SendAsync(djInsert2);
+                Assert.Equal(HttpStatusCode.OK, r2.StatusCode);
+            }
+
+            // 3. GET /api/v1/rundown returns authoritative snapshot with both items
+            var snap = await http.GetFromJsonAsync<RundownSnapshotDto>("/api/v1/rundown");
+            Assert.NotNull(snap);
+            Assert.Equal(2, snap!.UpcomingQueue.Count);
+            Assert.True(snap.Version >= 3);
+
+            // 4. TrafficOperator cannot execute PlayNow -> 403 Forbidden
+            using (var trafficPlay = new HttpRequestMessage(HttpMethod.Post, "/api/v1/rundown/command")
+            {
+                Content = JsonContent.Create(new RundownCommandRequestDto
+                {
+                    Command = RundownCommandType.PlayNow,
+                    TargetItemId = snap.UpcomingQueue[0].Id,
+                    ExpectedRundownVersion = snap.Version
+                })
+            })
+            {
+                trafficPlay.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", trafficToken);
+                var tResp = await http.SendAsync(trafficPlay);
+                Assert.Equal(HttpStatusCode.Forbidden, tResp.StatusCode);
+            }
+
+            // 5. Stale version returns 409 Conflict over HTTP
+            using (var staleMove = new HttpRequestMessage(HttpMethod.Post, "/api/v1/rundown/command")
+            {
+                Content = JsonContent.Create(new RundownCommandRequestDto
+                {
+                    Command = RundownCommandType.Move,
+                    TargetItemId = snap.UpcomingQueue[1].Id,
+                    PositionMode = RundownInsertPositionMode.Next,
+                    ExpectedRundownVersion = snap.Version - 1
+                })
+            })
+            {
+                staleMove.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", djToken);
+                var sResp = await http.SendAsync(staleMove);
+                Assert.Equal(HttpStatusCode.Conflict, sResp.StatusCode);
+            }
+
+            // 6. Anchor insert BeforeItem via /api/v1/rundown/command and legacy /api/v1/queue/reorder compatibility
+            using (var beforeAnchor = new HttpRequestMessage(HttpMethod.Post, "/api/v1/rundown/command")
+            {
+                Content = JsonContent.Create(new RundownCommandRequestDto
+                {
+                    Command = RundownCommandType.Insert,
+                    MediaId = "RD-M3",
+                    AnchorItemId = snap.UpcomingQueue[1].Id,
+                    PositionMode = RundownInsertPositionMode.BeforeItem,
+                    ExpectedRundownVersion = snap.Version
+                })
+            })
+            {
+                beforeAnchor.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", djToken);
+                var bResp = await http.SendAsync(beforeAnchor);
+                Assert.Equal(HttpStatusCode.OK, bResp.StatusCode);
+                var bResult = await bResp.Content.ReadFromJsonAsync<RundownCommandResultDto>();
+                Assert.Equal(3, bResult!.Snapshot!.UpcomingQueue.Count);
+                Assert.Equal("RD-M3", bResult.Snapshot.UpcomingQueue[1].MediaId);
+            }
+
+            await Task.Delay(150);
+            lock (receivedRundowns)
+            {
+                Assert.True(receivedRundowns.Count >= 3);
+                for (int i = 1; i < receivedRundowns.Count; i++)
+                {
+                    Assert.True(receivedRundowns[i].Version > receivedRundowns[i - 1].Version);
+                }
+            }
+            lock (receivedQueues)
+            {
+                Assert.True(receivedQueues.Count >= 3);
+            }
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Step3_UnifiedRundownDesktopProjections_AndPlaylistNavigationWorkflows()
+    {
+        await _repo.InitializeDatabaseAsync();
+
+        string wavAir = Path.Combine(_tempDir, "s3_air.wav");
+        string wav1 = Path.Combine(_tempDir, "s3_song1.wav");
+        string wav2 = Path.Combine(_tempDir, "s3_song2.wav");
+        string wavAd = Path.Combine(_tempDir, "s3_ad.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavAir, 6000, 440.0);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wav1, 5000, 523.25);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wav2, 5000, 587.33);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wavAd, 3000, 659.25);
+
+        var mAir = new MediaItemDto { Id = "S3-AIR", MediaNumber = "MUS-S0", Title = "Midnight Intro", Artist = "Band A", CategoryId = 1, FilePath = wavAir, DurationMs = 6000 };
+        var m1 = new MediaItemDto { Id = "S3-M1", MediaNumber = "MUS-S1", Title = "Sunrise Song", Artist = "Artist One", CategoryId = 1, FilePath = wav1, DurationMs = 5000 };
+        var m2 = new MediaItemDto { Id = "S3-M2", MediaNumber = "MUS-S2", Title = "Midday Rhythm", Artist = "Artist Two", CategoryId = 1, FilePath = wav2, DurationMs = 5000 };
+        var mAd = new MediaItemDto { Id = "S3-AD", MediaNumber = "ADV-S1", Title = "Sponsor Commercial", Artist = "Krystal Telecom", CategoryId = 2, FilePath = wavAd, DurationMs = 3000 };
+        await _repo.UpsertMediaItemAsync(mAir);
+        await _repo.UpsertMediaItemAsync(m1);
+        await _repo.UpsertMediaItemAsync(m2);
+        await _repo.UpsertMediaItemAsync(mAd);
+
+        var clock = new StationClock("Africa/Lagos");
+        string stationToday = clock.TodayDateString;
+
+        await _repo.RecordPlaybackLogAsync(new PlaybackLogDto
+        {
+            Id = "S3-HIST-LOG",
+            MediaId = "S3-M1",
+            MediaNumber = "MUS-S1",
+            MediaTitle = "Earlier Played Track",
+            MediaArtist = "Artist Past",
+            MediaCategory = "Music",
+            StartedAtUtc = DateTime.UtcNow.AddMinutes(-20),
+            EndedAtUtc = DateTime.UtcNow.AddMinutes(-15),
+            PlayedDurationMs = 5000,
+            ExpectedDurationMs = 5000,
+            CompletionStatus = PlaybackRecordStatus.Completed,
+            PlaybackSource = PlaybackSourceType.AutomatedPlaylist
+        });
+
+        string futureHour = $"{(clock.Now.AddHours(2).Hour):D2}:15";
+        await _repo.UpsertScheduleAsync(new ScheduleDto
+        {
+            Id = "S3-SCH-AD",
+            RtmsScheduleId = 909,
+            Name = "Future RTMS Commercial",
+            ScheduleType = "Commercial",
+            ClientName = "Krystal Telecom",
+            MediaId = "S3-AD",
+            StartDate = stationToday,
+            EndDate = stationToday,
+            HourPoints = new() { futureHour },
+            Priority = 1
+        });
+        await _repo.TryInsertOrGetScheduleEventAsync(new ScheduleEventDto
+        {
+            Id = "S3-EV-FUTURE",
+            ScheduleId = "S3-SCH-AD",
+            EventName = "Future RTMS Commercial",
+            EventType = "Commercial",
+            ScheduledDate = stationToday,
+            ScheduledTime = futureHour,
+            ScheduledTimestampUtc = DateTime.UtcNow.AddHours(2),
+            MediaId = "S3-AD",
+            ExecutionStatus = PlaybackRecordStatus.Scheduled,
+            Priority = 1
+        });
+
+        await _repo.SavePlaylistAsync(new PlaylistDto
+        {
+            Id = "S3-PL-1",
+            Name = "Step 3 Rotation",
+            Items = new()
+            {
+                new PlaylistItemDto { Id = "S3-PI-1", PlaylistId = "S3-PL-1", MediaId = "S3-M1", Position = 1, Title = m1.Title, Artist = m1.Artist, DurationMs = m1.DurationMs, CategoryName = "Music" }
+            }
+        });
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton(_repo);
+        builder.Services.AddSingleton(clock);
+        builder.Services.AddSingleton<IAudioEngine>(_ => new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0, DefaultCrossfadeMs = 0 });
+        builder.Services.AddSingleton<IAudioProductionService>(_ => new AudioProductionService(Path.Combine(_tempDir, "Staging")));
+        builder.Services.AddSingleton<BroadcastScheduleEvaluator>();
+        builder.Services.AddSingleton<FormatClockGenerator>();
+        builder.Services.AddSingleton<NowPlayingExporter>();
+        builder.Services.AddSingleton<PlayoutOrchestrator>();
+        builder.Services.AddSingleton<BroadcastMaintenanceService>();
+        builder.Services.AddSingleton<SessionTokenService>();
+        builder.Services.AddHttpClient<RtmsIntegrationAdapter>();
+        builder.Services.AddSignalR();
+
+        await using var app = builder.Build();
+        app.MapKrystalPlayoutApi();
+        await app.StartAsync();
+
+        try
+        {
+            string baseAddress = app.Services.GetRequiredService<IServer>()
+                .Features.Get<IServerAddressesFeature>()!
+                .Addresses.First();
+
+            var engine = app.Services.GetRequiredService<IAudioEngine>();
+            await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+            var orchestrator = app.Services.GetRequiredService<PlayoutOrchestrator>();
+            await orchestrator.InitializeAsync();
+            var hub = app.Services.GetRequiredService<IHubContext<PlayoutHub>>();
+
+            long lastPushedVer = 0;
+            object pushLock = new();
+            orchestrator.TelemetryUpdated += async (_, t) => { try { await hub.Clients.All.SendAsync("TelemetryUpdated", t); } catch { } };
+            orchestrator.QueueUpdated += async (_, q) => { try { await hub.Clients.All.SendAsync("QueueUpdated", q); } catch { } };
+            orchestrator.RundownUpdated += async (_, rd) =>
+            {
+                try
+                {
+                    lock (pushLock)
+                    {
+                        if (rd.Version <= lastPushedVer) return;
+                        lastPushedVer = rd.Version;
+                    }
+                    await hub.Clients.All.SendAsync("RundownUpdated", rd);
+                }
+                catch { }
+            };
+
+            await orchestrator.EnqueueMediaAsync(mAir);
+            await orchestrator.EnqueueMediaAsync(m1);
+            await orchestrator.EnqueueMediaAsync(m2);
+            await orchestrator.EnqueueItemInternalAsync(new QueueItemDto
+            {
+                Id = "S3-Q-AD",
+                MediaId = "S3-AD",
+                MediaNumber = "ADV-S1",
+                Title = mAd.Title,
+                Artist = mAd.Artist,
+                FilePath = wavAd,
+                DurationMs = 3000,
+                Source = PlaybackSourceType.CommercialBreak,
+                RtmsScheduleId = 909,
+                ClientName = "Krystal Telecom",
+                ScheduledTime = futureHour,
+                LockKind = QueueLockKind.RtmsCommercialLocked,
+                ItemOrigin = "RTMS"
+            });
+
+            await orchestrator.SetOperatingModeAsync(OperatingMode.LiveAssist, "STEP3_TEST");
+            await orchestrator.PlayNextFromQueueAsync();
+            Assert.Equal("S3-AIR", engine.CurrentItem?.MediaId);
+
+            var tcs = new TaskCompletionSource<Exception?>();
+            var staThread = new Thread(() =>
+            {
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
+
+                if (System.Windows.Application.Current == null)
+                {
+                    if (System.Windows.Application.ResourceAssembly == null)
+                        System.Windows.Application.ResourceAssembly = typeof(KrystalPlayout.Desktop.App).Assembly;
+                    var wpfApp = new System.Windows.Application
+                    {
+                        ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown
+                    };
+                    wpfApp.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+                    {
+                        Source = new Uri("pack://application:,,,/KrystalPlayout.Desktop;component/Themes/BroadcastDarkTheme.xaml", UriKind.Absolute)
+                    });
+                }
+
+                _ = dispatcher.InvokeAsync(async () =>
+                {
+                    try
+                    {
+                        await using var client = new StudioServiceClient(baseAddress);
+                        using var store = new StudioStateStore(client);
+                        Assert.True(await client.ConnectAsync());
+                        await store.RefreshAllAsync();
+
+                        Assert.NotNull(store.CurrentRundown);
+                        Assert.True(store.RundownVersion >= 1);
+
+                        var stackWidget = new KrystalPlayout.Desktop.Controls.BroadcastStackWidget();
+                        var playlistWidget = new KrystalPlayout.Desktop.Controls.BroadcastPlaylistWidget();
+                        stackWidget.AttachStateStore(store);
+                        playlistWidget.AttachStateStore(store);
+
+                        var hostWindow = new System.Windows.Window
+                        {
+                            Width = 1440,
+                            Height = 820,
+                            ShowActivated = false,
+                            ShowInTaskbar = false,
+                            WindowStyle = System.Windows.WindowStyle.None,
+                            Left = -32000,
+                            Top = -32000,
+                            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(10, 15, 24)),
+                            Content = new System.Windows.Controls.Grid
+                            {
+                                ColumnDefinitions =
+                                {
+                                    new System.Windows.Controls.ColumnDefinition { Width = new System.Windows.GridLength(1, System.Windows.GridUnitType.Star) },
+                                    new System.Windows.Controls.ColumnDefinition { Width = new System.Windows.GridLength(1.25, System.Windows.GridUnitType.Star) }
+                                }
+                            }
+                        };
+                        var grid = (System.Windows.Controls.Grid)hostWindow.Content;
+                        System.Windows.Controls.Grid.SetColumn(stackWidget, 0);
+                        System.Windows.Controls.Grid.SetColumn(playlistWidget, 1);
+                        grid.Children.Add(stackWidget);
+                        grid.Children.Add(playlistWidget);
+                        hostWindow.Show();
+                        await Task.Delay(250);
+                        hostWindow.UpdateLayout();
+
+                        // 1. Active On-Air track NEVER appears in Stack upcoming queue, while appearing as OnAir in Playlist
+                        var stackItems = stackWidget.QueueDataGrid.ItemsSource!.Cast<QueueItemDto>().ToList();
+                        var plRowsAll = playlistWidget.PlaylistGrid.ItemsSource!.Cast<KrystalPlayout.Desktop.Controls.PlaylistGridRow>().ToList();
+                        Assert.DoesNotContain(stackItems, q => q.MediaId == "S3-AIR");
+                        Assert.Equal(3, stackItems.Count);
+                        Assert.Single(plRowsAll, r => r.IsCurrentPlaying && r.MediaId == "S3-AIR");
+                        Assert.Single(plRowsAll, r => r.IsHistorical);
+                        Assert.Single(plRowsAll, r => r.IsScheduledFuture && r.MediaId == "S3-AD");
+                        Assert.Equal(stackItems.Select(s => s.Id).ToList(), plRowsAll.Where(r => r.QueueIndex.HasValue).Select(r => r.Id).ToList());
+
+                        // Render visual smoke PNG #1: Stack + Today (On-Air) with Hour Jump Strip & Search
+                        string smokeDir = Environment.GetEnvironmentVariable("KRYSTAL_SMOKE_STEP3_DIR") ?? _tempDir;
+                        string livePng = Path.Combine(smokeDir, "step3_live_rundown.png");
+                        await StudioScreenshotHarness.CaptureSingleViewPngAsync(hostWindow, livePng, 1440, 820);
+                        Assert.True(new FileInfo(livePng).Length > 10_000);
+
+                        // 2. Navigation Filters & Search & Hour Jump
+                        playlistWidget.SetRundownFilterMode("UPCOMING");
+                        await Task.Delay(60);
+                        var upcomingOnly = playlistWidget.PlaylistGrid.ItemsSource!.Cast<KrystalPlayout.Desktop.Controls.PlaylistGridRow>().ToList();
+                        Assert.DoesNotContain(upcomingOnly, r => r.IsHistorical);
+
+                        playlistWidget.SetRundownFilterMode("ADS");
+                        await Task.Delay(60);
+                        var adsOnly = playlistWidget.PlaylistGrid.ItemsSource!.Cast<KrystalPlayout.Desktop.Controls.PlaylistGridRow>().ToList();
+                        Assert.All(adsOnly, r => Assert.True(r.IsRtmsLocked || r.MediaAssetDisplay.StartsWith("ADV", StringComparison.OrdinalIgnoreCase)));
+
+                        playlistWidget.SetRundownFilterMode("ALL");
+                        playlistWidget.SetRundownSearchFilter("Midday");
+                        await Task.Delay(60);
+                        var searched = playlistWidget.PlaylistGrid.ItemsSource!.Cast<KrystalPlayout.Desktop.Controls.PlaylistGridRow>().ToList();
+                        var matchMidday = Assert.Single(searched);
+                        Assert.Equal("S3-M2", matchMidday.MediaId);
+                        playlistWidget.SetRundownSearchFilter(string.Empty);
+
+                        int futureHr = int.Parse(futureHour[..2]);
+                        playlistWidget.JumpToHour(futureHr);
+                        Assert.Contains($"{futureHr:D2}:00", playlistWidget.HourCounterLabelText.Text);
+
+                        // 3. Stale version 409 Conflict automatically reconciles StudioStateStore + both UI projections
+                        string jumpTargetId = stackItems.First(q => q.MediaId == "S3-M2").Id;
+                        var staleAttempt = await store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+                        {
+                            Command = RundownCommandType.Jump,
+                            TargetItemId = jumpTargetId,
+                            ExpectedRundownVersion = store.RundownVersion - 1
+                        });
+                        Assert.False(staleAttempt.Ok);
+                        Assert.Equal(409, staleAttempt.StatusCode);
+
+                        var jumpOk = await store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+                        {
+                            Command = RundownCommandType.Jump,
+                            TargetItemId = jumpTargetId
+                        });
+                        Assert.True(jumpOk.Ok);
+                        await Task.Delay(180);
+
+                        var syncedStack = stackWidget.QueueDataGrid.ItemsSource!.Cast<QueueItemDto>().ToList();
+                        var syncedPlaylistQueued = playlistWidget.PlaylistGrid.ItemsSource!.Cast<KrystalPlayout.Desktop.Controls.PlaylistGridRow>()
+                            .Where(r => r.QueueIndex.HasValue).ToList();
+                        Assert.Equal("S3-M2", syncedStack[0].MediaId);
+                        Assert.Equal(syncedStack.Select(s => s.Id).ToList(), syncedPlaylistQueued.Select(r => r.Id).ToList());
+
+                        // 4. Dedicated Saved Station Playlists workspace + Quick Load Menu & Searchable Library Picker
+                        bool manageNavRequested = false;
+                        playlistWidget.ManagePlaylistsRequested += () => manageNavRequested = true;
+                        var quickMenu = playlistWidget.BuildQuickLoadPlaylistMenu();
+                        var menuPlaylistItem = quickMenu.Items.OfType<System.Windows.Controls.MenuItem>()
+                            .First(m => m.Header?.ToString()?.Contains("Step 3 Rotation", StringComparison.OrdinalIgnoreCase) == true);
+                        Assert.Equal(2, menuPlaylistItem.Items.Count); // Append & Replace Unlocked
+                        quickMenu.Items.OfType<System.Windows.Controls.MenuItem>()
+                            .Last(m => m.Header?.ToString()?.Contains("Manage Saved Playlists", StringComparison.OrdinalIgnoreCase) == true)
+                            .RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));
+                        Assert.True(manageNavRequested);
+
+                        var stationPlaylistsWidget = new KrystalPlayout.Desktop.Controls.BroadcastStationPlaylistsWidget();
+                        stationPlaylistsWidget.AttachStateStore(store);
+                        playlistWidget.Visibility = System.Windows.Visibility.Collapsed;
+                        System.Windows.Controls.Grid.SetColumn(stationPlaylistsWidget, 1);
+                        grid.Children.Add(stationPlaylistsWidget);
+
+                        stationPlaylistsWidget.SetLibraryPickerSearch("Sunrise", expandResults: true);
+                        await Task.Delay(120);
+                        hostWindow.UpdateLayout();
+
+                        Assert.Equal(System.Windows.Visibility.Visible, stationPlaylistsWidget.LibrarySearchResultsGrid.Visibility);
+                        var matches = stationPlaylistsWidget.LibrarySearchResultsGrid.ItemsSource!.Cast<MediaItemDto>().ToList();
+                        Assert.Single(matches);
+                        Assert.Equal("S3-M1", matches[0].Id);
+
+                        string plPng = Path.Combine(smokeDir, "step3_station_playlists.png");
+                        await StudioScreenshotHarness.CaptureSingleViewPngAsync(hostWindow, plPng, 1440, 820);
+                        Assert.True(new FileInfo(plPng).Length > 10_000);
+
+                        await stationPlaylistsWidget.AddMediaToSelectedPlaylistAsync(matches[0]);
+                        await Task.Delay(120);
+                        Assert.Equal(2, store.StudioPlaylists.Single(p => p.Id == "S3-PL-1").Items.Count);
+
+                        // Quick-load saved playlist directly into Live Air Log via unified rundown command pipeline
+                        var quickLoadRes = await playlistWidget.QuickLoadPlaylistAsync("S3-PL-1", "Step 3 Rotation", QueueReplacementPolicy.Append);
+                        Assert.True(quickLoadRes.Ok);
+                        await Task.Delay(150);
+                        Assert.Contains(store.LiveQueue, q => q.MediaId == "S3-M1");
+
+                        await client.StopWithResultAsync(0);
+                        hostWindow.Close();
+                        tcs.TrySetResult(null);
+                    }
+                    catch (Exception ex)
+                    {
+                        tcs.TrySetResult(ex);
+                    }
+                    finally
+                    {
+                        dispatcher.InvokeShutdown();
+                    }
+                });
+
+                System.Windows.Threading.Dispatcher.Run();
+            });
+            staThread.SetApartmentState(ApartmentState.STA);
+            staThread.Start();
+
+            var uiException = await tcs.Task;
+            Assert.Null(uiException);
+            staThread.Join(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Mvp_CartwallPageSeeds8Pads_HealthReportsVirtualOutput_AndSegPreviewEndpointPlaysIsolatedPfl()
+    {
+        // 1. Atomic 8-slot seeding when creating any new Cartwall page
+        var (pageOk, _, createdPage) = await _repo.CreateCartwallPageAsync("Morning FX Bank");
+        Assert.True(pageOk);
+        Assert.NotNull(createdPage);
+        var seededPads = await _repo.GetCartWallItemsAsync(createdPage!.BankNumber);
+        Assert.Equal(8, seededPads.Count);
+        Assert.Equal(Enumerable.Range(0, 8), seededPads.Select(p => p.SlotIndex));
+        Assert.Equal(Enumerable.Range(1, 8).Select(i => $"F{i}"), seededPads.Select(p => p.ShortcutKey));
+
+        // 2. Host full API + Orchestrator + AudioProductionService
+        string prevWav = Path.Combine(_tempDir, "mvp_seg_prev.wav");
+        string vtWav = Path.Combine(_tempDir, "mvp_seg_vt.wav");
+        string nextWav = Path.Combine(_tempDir, "mvp_seg_next.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(prevWav, durationMs: 4000, frequencyHz: 330);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(vtWav, durationMs: 2500, frequencyHz: 520);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(nextWav, durationMs: 4000, frequencyHz: 440);
+
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MVP-PREV", MediaNumber = "MUS-P", Title = "Prev Song", Artist = "Artist A", CategoryId = 1, CategoryName = "Music", FilePath = prevWav, DurationMs = 4000 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MVP-NEXT", MediaNumber = "MUS-N", Title = "Next Song", Artist = "Artist B", CategoryId = 1, CategoryName = "Music", FilePath = nextWav, DurationMs = 4000 });
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton(_repo);
+        builder.Services.AddSingleton(new StationClock());
+        builder.Services.AddSingleton<IAudioEngine>(_ => new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0, DefaultCrossfadeMs = 0 });
+        builder.Services.AddSingleton<IAudioProductionService>(_ => new AudioProductionService(Path.Combine(_tempDir, "Staging")));
+        builder.Services.AddSingleton<BroadcastScheduleEvaluator>();
+        builder.Services.AddSingleton<FormatClockGenerator>();
+        builder.Services.AddSingleton<NowPlayingExporter>();
+        builder.Services.AddSingleton<PlayoutOrchestrator>();
+        builder.Services.AddSingleton<BroadcastMaintenanceService>();
+        builder.Services.AddSingleton<SessionTokenService>();
+        builder.Services.AddHttpClient<RtmsIntegrationAdapter>();
+        builder.Services.AddSignalR();
+
+        await using var app = builder.Build();
+        app.MapKrystalPlayoutApi();
+        await app.StartAsync();
+
+        try
+        {
+            string baseAddress = app.Services.GetRequiredService<IServer>()
+                .Features.Get<IServerAddressesFeature>()!
+                .Addresses.First();
+
+            var engine = app.Services.GetRequiredService<IAudioEngine>();
+            await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+            var orchestrator = app.Services.GetRequiredService<PlayoutOrchestrator>();
+            await orchestrator.InitializeAsync();
+
+            await using var client = new StudioServiceClient(baseAddress);
+            using var store = new StudioStateStore(client);
+            Assert.True(await client.ConnectAsync());
+
+            // 3. Health reports PrimaryOutputAvailable == false when running on VirtualBroadcastClock
+            var health = await client.GetHealthAsync();
+            Assert.NotNull(health);
+            Assert.False(health!.PrimaryOutputAvailable);
+
+            // 4. Operator login + session role switch works cleanly
+            var loginRes = await client.LoginWithResultAsync("presenter", "KrystalLive!2026");
+            Assert.True(loginRes.Ok);
+            Assert.NotNull(loginRes.Data);
+            Assert.Equal("PresenterDj", loginRes.Data!.Role);
+            store.SetOperatorSession(loginRes.Data.Username, loginRes.Data.DisplayName, UserRole.PresenterDj);
+            Assert.Equal("presenter", store.CurrentUsername);
+            Assert.Equal(UserRole.PresenterDj, store.CurrentRole);
+
+            // 5. Queue Pre-Cut -> VT -> Post-Cut, start On-Air playback, and fire isolated 3-track SEG preview endpoint
+            await orchestrator.InsertMediaAtPositionAsync("MVP-PREV", 0);
+            await orchestrator.InsertMediaAtPositionAsync("MVP-PREV", 1, isVoiceTrack: true, linkedPrevMediaId: "MVP-PREV", linkedNextMediaId: "MVP-NEXT");
+            await orchestrator.InsertMediaAtPositionAsync("MVP-NEXT", 2);
+            var vtSlot = (await orchestrator.GetQueueSnapshotAsync()).Single(q => q.IsVoiceTrack);
+
+            var saveVtRes = await client.SaveVoiceTrackAsync(new SaveVoiceTrackRequestDto
+            {
+                PlaylistEntryId = vtSlot.Id,
+                SourceAudioFilePath = vtWav,
+                Title = "MVP Live VT",
+                RecordedBy = "presenter",
+                LinkedPrevMediaId = "MVP-PREV",
+                LinkedNextMediaId = "MVP-NEXT",
+                Transition = new VoiceTrackTransitionDto
+                {
+                    VtStartOffsetMs = 0,
+                    VtEndOffsetMs = 2500,
+                    PrevToVtOverlapMs = 900,
+                    VtToNextOverlapMs = 700,
+                    PrevFadeOutMs = 1100,
+                    VtFadeInMs = 150,
+                    VtFadeOutMs = 250,
+                    NextFadeInMs = 350
+                }
+            });
+            Assert.NotNull(saveVtRes);
+            Assert.True(saveVtRes!.Ok);
+
+            await orchestrator.SetOperatingModeAsync(OperatingMode.Automated, "MVP_TEST");
+            await orchestrator.PlayNextFromQueueAsync(crossfade: false);
+            Assert.Equal("MVP-PREV", engine.CurrentItem?.MediaId);
+
+            // Trigger 3-track SEG preview on isolated PFL — active Pre-Cut stays uninterrupted on Main deck
+            var segPreview = await client.StartPrelistenSegueWithResultAsync(new SeguePreviewRenderRequestDto
+            {
+                PrevFilePath = prevWav,
+                VtFilePath = vtWav,
+                NextFilePath = nextWav,
+                VtDurationMs = 2500,
+                PrevToVtOverlapMs = 900,
+                VtToNextOverlapMs = 700,
+                PrevFadeOutMs = 1100,
+                VtFadeInMs = 150,
+                VtFadeOutMs = 250,
+                NextFadeInMs = 350,
+                Title = "SEG Preview Test"
+            });
+            Assert.True(segPreview.Ok);
+            Assert.Equal(PlaybackStatus.Playing, segPreview.Data?.Status);
+            Assert.Equal("MVP-PREV", engine.CurrentItem?.MediaId);
+
+            // Live Pre-Cut -> VT -> Post-Cut advance applies FadeInMs overrides
+            await orchestrator.PlayNextFromQueueAsync(crossfade: true);
+            Assert.True(engine.CurrentItem?.IsVoiceTrack);
+            await orchestrator.PlayNextFromQueueAsync(crossfade: true);
+            Assert.Equal("MVP-NEXT", engine.CurrentItem?.MediaId);
+            Assert.Equal(350, engine.CurrentItem?.FadeInMs);
+
+            await orchestrator.StopAllAsync("MVP_END");
         }
         finally
         {

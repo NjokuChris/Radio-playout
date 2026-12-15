@@ -29,6 +29,7 @@ public sealed class PlayoutHub : Hub
     {
         await Clients.Caller.SendAsync("TelemetryUpdated", _orchestrator.GetCurrentTelemetry());
         await Clients.Caller.SendAsync("QueueUpdated", await _orchestrator.GetQueueSnapshotAsync());
+        await Clients.Caller.SendAsync("RundownUpdated", await _orchestrator.GetRundownSnapshotAsync());
         await base.OnConnectedAsync();
     }
 }
@@ -53,7 +54,8 @@ public static class PlayoutApiEndpoints
                 ServiceRunning = true,
                 AudioEngineStatus = engine.Status,
                 DatabaseHealthy = File.Exists(repo.DatabaseFilePath),
-                PrimaryOutputAvailable = !engine.IsUsingBackupOutput,
+                PrimaryOutputAvailable = !engine.IsUsingBackupOutput
+                    && !engine.ActiveOutputDeviceName.Contains("Virtual", StringComparison.OrdinalIgnoreCase),
                 BackupOutputActive = engine.IsUsingBackupOutput,
                 TotalMediaFiles = media.Count,
                 MissingMediaFiles = media.Count(m => m.IsMissing),
@@ -136,67 +138,165 @@ public static class PlayoutApiEndpoints
             return Results.Ok(orchestrator.GetCurrentTelemetry());
         });
 
-        // Queue Management
+        // Authoritative Programme Rundown & Unified Command Pipeline
+        api.MapGet("/rundown", async (PlayoutOrchestrator orchestrator, CancellationToken ct) =>
+            Results.Ok(await orchestrator.GetRundownSnapshotAsync(ct)));
+
+        api.MapPost("/rundown/command", async (
+            HttpContext httpContext,
+            RundownCommandRequestDto req,
+            SessionTokenService sessions,
+            PlayoutOrchestrator orchestrator,
+            CancellationToken ct) =>
+        {
+            var (username, role, isAuth) = sessions.ResolveCommandActor(httpContext);
+            string actor = isAuth
+                ? username
+                : (string.IsNullOrWhiteSpace(req.OperatedBy) ? username : req.OperatedBy!.Trim());
+            var result = await orchestrator.ExecuteRundownCommandAsync(req, role, actor, ct);
+            return Results.Json(result, statusCode: result.StatusCode);
+        });
+
+        // Queue Management (backward-compatible routes executing through the unified Rundown command pipeline)
         api.MapGet("/queue", async (PlayoutOrchestrator orchestrator) =>
             Results.Ok(await orchestrator.GetQueueSnapshotAsync()));
 
-        api.MapPost("/queue/enqueue", async (EnqueueMediaRequest req, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
+        api.MapPost("/queue/enqueue", async (HttpContext httpContext, EnqueueMediaRequest req, SessionTokenService sessions, PlayoutOrchestrator orchestrator, CancellationToken ct) =>
         {
-            var media = await repo.GetMediaByIdAsync(req.MediaId);
-            if (media == null) return Results.NotFound(new { Message = "Media item not found" });
-            await orchestrator.EnqueueMediaAsync(media, req.Source, req.InsertNext, req.AddedBy ?? "OPERATOR");
-            return Results.Ok(await orchestrator.GetQueueSnapshotAsync());
+            var (username, role, isAuth) = sessions.ResolveCommandActor(httpContext);
+            string actor = isAuth ? username : (req.AddedBy ?? "OPERATOR");
+            var res = await orchestrator.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+            {
+                Command = RundownCommandType.Insert,
+                MediaId = req.MediaId,
+                PositionMode = req.InsertNext ? RundownInsertPositionMode.Next : RundownInsertPositionMode.End,
+                Source = req.Source,
+                OperatedBy = actor
+            }, role, actor, ct);
+            if (!res.Ok)
+            {
+                if (res.StatusCode == StatusCodes.Status404NotFound)
+                    return Results.NotFound(new { Message = res.Message });
+                // Preserve idempotent skip behavior for duplicate non-RTMS manual enqueue calls
+                if (res.StatusCode == StatusCodes.Status409Conflict)
+                    return Results.Ok(res.Snapshot?.UpcomingQueue ?? (await orchestrator.GetQueueSnapshotAsync(ct)).ToList());
+                return Results.Json(res, statusCode: res.StatusCode);
+            }
+            return Results.Ok(res.Snapshot?.UpcomingQueue ?? (await orchestrator.GetQueueSnapshotAsync(ct)).ToList());
         });
 
-        api.MapPost("/queue/play-item/{queueItemId}", async (string queueItemId, PlayoutOrchestrator orchestrator) =>
+        api.MapPost("/queue/play-item/{queueItemId}", async (HttpContext httpContext, string queueItemId, SessionTokenService sessions, PlayoutOrchestrator orchestrator, CancellationToken ct) =>
         {
-            await orchestrator.PlaySpecificQueueItemNowAsync(queueItemId, crossfade: true);
+            var (username, role, _) = sessions.ResolveCommandActor(httpContext);
+            var res = await orchestrator.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+            {
+                Command = RundownCommandType.PlayNow,
+                TargetItemId = queueItemId,
+                Crossfade = true,
+                OperatedBy = username
+            }, role, username, ct);
+            if (!res.Ok)
+                return Results.Json(res, statusCode: res.StatusCode);
             return Results.Ok(orchestrator.GetCurrentTelemetry());
         });
 
-        api.MapDelete("/queue/{queueItemId}", async (string queueItemId, PlayoutOrchestrator orchestrator) =>
+        api.MapDelete("/queue/{queueItemId}", async (HttpContext httpContext, string queueItemId, SessionTokenService sessions, PlayoutOrchestrator orchestrator, CancellationToken ct) =>
         {
-            await orchestrator.RemoveQueueItemAsync(queueItemId);
-            return Results.Ok(await orchestrator.GetQueueSnapshotAsync());
+            var (username, role, _) = sessions.ResolveCommandActor(httpContext);
+            var res = await orchestrator.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+            {
+                Command = RundownCommandType.Remove,
+                TargetItemId = queueItemId,
+                OperatedBy = username
+            }, role, username, ct);
+            if (!res.Ok)
+                return Results.Json(res, statusCode: res.StatusCode);
+            return Results.Ok(res.Snapshot?.UpcomingQueue ?? (await orchestrator.GetQueueSnapshotAsync(ct)).ToList());
         });
 
-        api.MapPost("/queue/reorder", async (ReorderQueueRequest req, PlayoutOrchestrator orchestrator) =>
+        api.MapPost("/queue/reorder", async (HttpContext httpContext, ReorderQueueRequest req, SessionTokenService sessions, PlayoutOrchestrator orchestrator, CancellationToken ct) =>
         {
-            await orchestrator.ReorderQueueItemAsync(req.QueueItemId, req.NewZeroBasedIndex);
-            return Results.Ok(await orchestrator.GetQueueSnapshotAsync());
+            var (username, role, _) = sessions.ResolveCommandActor(httpContext);
+            var res = await orchestrator.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+            {
+                Command = RundownCommandType.Reorder,
+                TargetItemId = req.QueueItemId,
+                PositionMode = RundownInsertPositionMode.AtIndex,
+                TargetZeroBasedIndex = req.NewZeroBasedIndex,
+                OperatedBy = username
+            }, role, username, ct);
+            if (!res.Ok)
+                return Results.Json(res, statusCode: res.StatusCode);
+            return Results.Ok(res.Snapshot?.UpcomingQueue ?? (await orchestrator.GetQueueSnapshotAsync(ct)).ToList());
         });
 
-        api.MapPost("/queue/jump/{queueItemId}", async (string queueItemId, PlayoutOrchestrator orchestrator) =>
+        api.MapPost("/queue/jump/{queueItemId}", async (HttpContext httpContext, string queueItemId, SessionTokenService sessions, PlayoutOrchestrator orchestrator, CancellationToken ct) =>
         {
-            var (ok, msg) = await orchestrator.JumpQueueItemAsync(queueItemId);
-            return ok
-                ? Results.Ok(new { Ok = true, Message = msg, Queue = await orchestrator.GetQueueSnapshotAsync() })
-                : Results.BadRequest(new { Ok = false, Message = msg });
+            var (username, role, _) = sessions.ResolveCommandActor(httpContext);
+            var res = await orchestrator.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+            {
+                Command = RundownCommandType.Jump,
+                TargetItemId = queueItemId,
+                OperatedBy = username
+            }, role, username, ct);
+            return res.Ok
+                ? Results.Ok(new { Ok = true, Message = res.Message, Version = res.Version, Queue = res.Snapshot?.UpcomingQueue ?? (await orchestrator.GetQueueSnapshotAsync(ct)).ToList() })
+                : Results.Json(new { Ok = false, Message = res.Message, Version = res.Version }, statusCode: res.StatusCode);
         });
 
-        api.MapPost("/queue/move-batch", async (BatchQueuePositionRequest req, PlayoutOrchestrator orchestrator) =>
+        api.MapPost("/queue/move-batch", async (HttpContext httpContext, BatchQueuePositionRequest req, SessionTokenService sessions, PlayoutOrchestrator orchestrator, CancellationToken ct) =>
         {
-            var (ok, msg) = await orchestrator.MoveQueueItemsAsync(req.QueueItemIds, req.TargetZeroBasedIndex, req.OperatedBy ?? "STUDIO_OP");
-            return ok
-                ? Results.Ok(new { Ok = true, Message = msg, Queue = await orchestrator.GetQueueSnapshotAsync() })
-                : Results.BadRequest(new { Ok = false, Message = msg });
+            var (username, role, isAuth) = sessions.ResolveCommandActor(httpContext);
+            string actor = isAuth ? username : (req.OperatedBy ?? "STUDIO_OP");
+            var res = await orchestrator.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+            {
+                Command = RundownCommandType.Move,
+                ItemIds = req.QueueItemIds,
+                PositionMode = RundownInsertPositionMode.AtIndex,
+                TargetZeroBasedIndex = req.TargetZeroBasedIndex,
+                OperatedBy = actor
+            }, role, actor, ct);
+            return res.Ok
+                ? Results.Ok(new { Ok = true, Message = res.Message, Version = res.Version, Queue = res.Snapshot?.UpcomingQueue ?? (await orchestrator.GetQueueSnapshotAsync(ct)).ToList() })
+                : Results.Json(new { Ok = false, Message = res.Message, Version = res.Version }, statusCode: res.StatusCode);
         });
 
-        api.MapPost("/queue/copy-batch", async (BatchQueuePositionRequest req, PlayoutOrchestrator orchestrator) =>
+        api.MapPost("/queue/copy-batch", async (HttpContext httpContext, BatchQueuePositionRequest req, SessionTokenService sessions, PlayoutOrchestrator orchestrator, CancellationToken ct) =>
         {
-            var (ok, msg) = await orchestrator.CopyQueueItemsAsync(req.QueueItemIds, req.TargetZeroBasedIndex, req.OperatedBy ?? "STUDIO_OP");
-            return ok
-                ? Results.Ok(new { Ok = true, Message = msg, Queue = await orchestrator.GetQueueSnapshotAsync() })
-                : Results.BadRequest(new { Ok = false, Message = msg });
+            var (username, role, isAuth) = sessions.ResolveCommandActor(httpContext);
+            string actor = isAuth ? username : (req.OperatedBy ?? "STUDIO_OP");
+            var res = await orchestrator.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+            {
+                Command = RundownCommandType.Copy,
+                ItemIds = req.QueueItemIds,
+                PositionMode = RundownInsertPositionMode.AtIndex,
+                TargetZeroBasedIndex = req.TargetZeroBasedIndex,
+                OperatedBy = actor
+            }, role, actor, ct);
+            return res.Ok
+                ? Results.Ok(new { Ok = true, Message = res.Message, Version = res.Version, Queue = res.Snapshot?.UpcomingQueue ?? (await orchestrator.GetQueueSnapshotAsync(ct)).ToList() })
+                : Results.Json(new { Ok = false, Message = res.Message, Version = res.Version }, statusCode: res.StatusCode);
         });
 
-        api.MapPost("/queue/insert-at", async (InsertAtPositionRequest req, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
+        api.MapPost("/queue/insert-at", async (HttpContext httpContext, InsertAtPositionRequest req, SessionTokenService sessions, PlayoutOrchestrator orchestrator, CancellationToken ct) =>
         {
-            var media = await repo.GetMediaByIdAsync(req.MediaId);
-            if (media == null) return Results.NotFound(new { Ok = false, Message = "Media asset not found in library." });
-            var (ok, msg) = await orchestrator.InsertMediaAtPositionAsync(
-                media, req.TargetZeroBasedIndex, req.Source, req.IsVoiceTrack, req.LinkedPrevMediaId, req.LinkedNextMediaId, req.AddedBy ?? "STUDIO_OP");
-            return Results.Ok(new { Ok = ok, Message = msg, Queue = await orchestrator.GetQueueSnapshotAsync() });
+            var (username, role, isAuth) = sessions.ResolveCommandActor(httpContext);
+            string actor = isAuth ? username : (req.AddedBy ?? "STUDIO_OP");
+            var res = await orchestrator.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+            {
+                Command = RundownCommandType.Insert,
+                MediaId = req.MediaId,
+                PositionMode = RundownInsertPositionMode.AtIndex,
+                TargetZeroBasedIndex = req.TargetZeroBasedIndex,
+                Source = req.Source,
+                IsVoiceTrack = req.IsVoiceTrack,
+                LinkedPrevMediaId = req.LinkedPrevMediaId,
+                LinkedNextMediaId = req.LinkedNextMediaId,
+                OperatedBy = actor
+            }, role, actor, ct);
+            return res.Ok
+                ? Results.Ok(new { Ok = true, Message = res.Message, Version = res.Version, Queue = res.Snapshot?.UpcomingQueue ?? (await orchestrator.GetQueueSnapshotAsync(ct)).ToList() })
+                : Results.Json(new { Ok = false, Message = res.Message, Version = res.Version, Queue = res.Snapshot?.UpcomingQueue ?? (await orchestrator.GetQueueSnapshotAsync(ct)).ToList() }, statusCode: res.StatusCode);
         });
 
         api.MapGet("/queue/deleted", async (int? limit, PlayoutRepository repo) =>
@@ -393,10 +493,29 @@ public static class PlayoutApiEndpoints
             return Results.Ok(playlist);
         });
 
-        api.MapPost("/playlists/{playlistId}/load", async (string playlistId, bool? replace, PlayoutOrchestrator orchestrator) =>
+        api.MapPost("/playlists/{playlistId}/load", async (HttpContext httpContext, string playlistId, bool? replace, QueueReplacementPolicy? policy, SessionTokenService sessions, PlayoutOrchestrator orchestrator, CancellationToken ct) =>
         {
-            await orchestrator.LoadPlaylistIntoQueueAsync(playlistId, replace ?? false);
-            return Results.Ok(await orchestrator.GetQueueSnapshotAsync());
+            var (username, role, _) = sessions.ResolveCommandActor(httpContext);
+            var effectivePolicy = policy ?? ((replace ?? false)
+                ? QueueReplacementPolicy.ReplaceUnlockedPreserveProtectedAndVoiceTracks
+                : QueueReplacementPolicy.Append);
+            var res = await orchestrator.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+            {
+                Command = RundownCommandType.LoadPlaylist,
+                PlaylistId = playlistId,
+                ReplacementPolicy = effectivePolicy,
+                OperatedBy = username
+            }, role, username, ct);
+            if (!res.Ok)
+                return Results.Json(new { Ok = false, Message = res.Message, Replacement = res.Replacement, Version = res.Version }, statusCode: res.StatusCode);
+            return Results.Ok(new
+            {
+                Ok = true,
+                Message = res.Message,
+                Version = res.Version,
+                Replacement = res.Replacement,
+                Queue = res.Snapshot?.UpcomingQueue ?? (await orchestrator.GetQueueSnapshotAsync(ct)).ToList()
+            });
         });
 
         api.MapDelete("/playlists/{playlistId}", async (string playlistId, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
@@ -421,8 +540,13 @@ public static class PlayoutApiEndpoints
                 return Results.Conflict(new { Ok = false, Message = conflict });
 
             await repo.UpsertScheduleAsync(schedule);
-            await evaluator.MaterializeDailyScheduleEventsAsync(evaluator.Clock.Now);
+            var (_, cancelRes) = await evaluator.MaterializeDailyScheduleEventsWithReconciliationAsync(evaluator.Clock.Now);
+            if (cancelRes.RemovedQueueItemIds.Count > 0 || cancelRes.CancelledEventIds.Count > 0)
+            {
+                await orchestrator.ReconcileCancelledEventsFromQueueAsync(cancelRes.RemovedQueueItemIds, cancelRes.CancelledEventIds);
+            }
             orchestrator.NotifyDomainChanged("schedules", schedule.Id, $"Saved schedule '{schedule.Name}'");
+            await orchestrator.PublishRundownSnapshotAsync();
             return Results.Ok(schedule);
         });
 
@@ -543,9 +667,16 @@ public static class PlayoutApiEndpoints
         api.MapGet("/logs/activity", async (int? limit, PlayoutRepository repo) =>
             Results.Ok(await repo.GetActivityLogsAsync(limit ?? 300)));
 
-        api.MapPost("/rtms/sync", async (RtmsIntegrationAdapter rtms, PlayoutOrchestrator orchestrator, PlayoutRepository repo) =>
+        api.MapPost("/rtms/sync", async (RtmsIntegrationAdapter rtms, BroadcastScheduleEvaluator evaluator, PlayoutOrchestrator orchestrator, PlayoutRepository repo) =>
         {
             var summary = await rtms.SynchronizeAsync();
+            if (summary.Success)
+            {
+                await orchestrator.ReconcileCancelledEventsFromQueueAsync(summary.RemovedQueueItemIds, summary.CancelledEventIds);
+                var (_, matCancel) = await evaluator.MaterializeDailyScheduleEventsWithReconciliationAsync(evaluator.Clock.Now);
+                await orchestrator.ReconcileCancelledEventsFromQueueAsync(matCancel.RemovedQueueItemIds, matCancel.CancelledEventIds);
+                orchestrator.NotifyDomainChanged("schedules", null, summary.StatusMessage);
+            }
             orchestrator.RtmsSyncStatus = summary.StatusMessage;
             orchestrator.PendingRtmsSyncCount = summary.PendingOutboundCount;
             await repo.RecordActivityLogAsync("SYSTEM", "RTMS", "RTMS_SYNC", $"RTMS Sync: {summary.StatusMessage}", "RTMS");
@@ -655,6 +786,26 @@ public static class PlayoutApiEndpoints
                 DurationMs = req.DurationMs
             };
             await engine.StartPrelistenAsync(tempMedia, req.StartAtMs);
+            return Results.Ok(engine.GetPrelistenStatus());
+        });
+
+        api.MapPost("/prelisten/start-segue", async (SeguePreviewRenderRequestDto req, IAudioProductionService prod, IAudioEngine engine) =>
+        {
+            var rendered = prod.RenderSeguePreviewWav(req);
+            if (!rendered.Ok || string.IsNullOrWhiteSpace(rendered.PreviewFilePath) || !File.Exists(rendered.PreviewFilePath))
+                return Results.BadRequest(new { Message = rendered.Message });
+
+            var tempMedia = new MediaItemDto
+            {
+                Id = $"SEG-PREVIEW-{Guid.NewGuid():N}",
+                Title = string.IsNullOrWhiteSpace(req.Title) ? "3-Track SEG Preview" : req.Title!,
+                Artist = "Pre-Cut → VT → Post-Cut",
+                CategoryId = (int)MediaCategoryType.VoiceTracks,
+                CategoryName = "Voice Tracks",
+                FilePath = rendered.PreviewFilePath,
+                DurationMs = rendered.DurationMs
+            };
+            await engine.StartPrelistenAsync(tempMedia, 0);
             return Results.Ok(engine.GetPrelistenStatus());
         });
 
@@ -822,10 +973,13 @@ public static class PlayoutApiEndpoints
                 return Results.Json(new { Ok = false, Message = rtms.LastStatusMessage }, statusCode: StatusCodes.Status401Unauthorized);
 
             var sync = await rtms.SynchronizeAsync();
-            await evaluator.MaterializeDailyScheduleEventsAsync(evaluator.Clock.Now);
+            await orchestrator.ReconcileCancelledEventsFromQueueAsync(sync.RemovedQueueItemIds, sync.CancelledEventIds);
+            var (_, matCancel) = await evaluator.MaterializeDailyScheduleEventsWithReconciliationAsync(evaluator.Clock.Now);
+            await orchestrator.ReconcileCancelledEventsFromQueueAsync(matCancel.RemovedQueueItemIds, matCancel.CancelledEventIds);
             orchestrator.RtmsSyncStatus = sync.StatusMessage;
             orchestrator.PendingRtmsSyncCount = sync.PendingOutboundCount;
             orchestrator.NotifyDomainChanged("schedules", null, sync.StatusMessage);
+            await orchestrator.PublishRundownSnapshotAsync();
             return Results.Ok(new { Ok = true, Message = sync.StatusMessage, Summary = sync });
         });
 
@@ -840,23 +994,35 @@ public static class PlayoutApiEndpoints
                 return Results.Conflict(new { Ok = false, Message = conflict });
 
             await repo.UpsertScheduleAsync(schedule);
-            await evaluator.MaterializeDailyScheduleEventsAsync(evaluator.Clock.Now);
+            var (_, cancelRes) = await evaluator.MaterializeDailyScheduleEventsWithReconciliationAsync(evaluator.Clock.Now);
+            if (cancelRes.RemovedQueueItemIds.Count > 0 || cancelRes.CancelledEventIds.Count > 0)
+            {
+                await orchestrator.ReconcileCancelledEventsFromQueueAsync(cancelRes.RemovedQueueItemIds, cancelRes.CancelledEventIds);
+            }
             await repo.RecordActivityLogAsync("STUDIO_OP", "TrafficOperator", "SCHEDULE_SAVE", $"Saved ad campaign '{schedule.Name}' ({string.Join(",", schedule.HourPoints)}, P{schedule.Priority})", "Schedule", schedule.Id);
             orchestrator.NotifyDomainChanged("schedules", schedule.Id, $"Saved campaign '{schedule.Name}'");
+            await orchestrator.PublishRundownSnapshotAsync();
             return Results.Ok(new { Ok = true, Message = $"Saved campaign '{schedule.Name}' and materialized today's ad slots." });
         });
 
         api.MapDelete("/schedules/{id}", async (string id, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
         {
-            await repo.DeleteScheduleAsync(id);
+            var removedQueueIds = await repo.DeleteScheduleAsync(id);
+            await orchestrator.ReconcileCancelledEventsFromQueueAsync(removedQueueIds);
             orchestrator.NotifyDomainChanged("schedules", id, "Deleted schedule");
+            await orchestrator.PublishRundownSnapshotAsync();
             return Results.Ok(new { Ok = true, Message = "Schedule deleted." });
         });
 
         api.MapPost("/schedules/materialize", async (BroadcastScheduleEvaluator evaluator, PlayoutOrchestrator orchestrator) =>
         {
-            var events = await evaluator.MaterializeDailyScheduleEventsAsync(evaluator.Clock.Now);
+            var (events, cancelRes) = await evaluator.MaterializeDailyScheduleEventsWithReconciliationAsync(evaluator.Clock.Now);
+            if (cancelRes.RemovedQueueItemIds.Count > 0 || cancelRes.CancelledEventIds.Count > 0)
+            {
+                await orchestrator.ReconcileCancelledEventsFromQueueAsync(cancelRes.RemovedQueueItemIds, cancelRes.CancelledEventIds);
+            }
             orchestrator.NotifyDomainChanged("schedules", null, $"Materialized {events.Count} event(s) for today.");
+            await orchestrator.PublishRundownSnapshotAsync();
             return Results.Ok(events);
         });
 
@@ -875,6 +1041,7 @@ public static class PlayoutApiEndpoints
                 return Results.BadRequest(new { Ok = false, Message = "Commercial audio file is missing on disk." });
 
             var sch = (await repo.GetSchedulesAsync()).FirstOrDefault(s => s.Id == ev.ScheduleId);
+            bool isRtms = sch?.RtmsScheduleId.HasValue == true || string.Equals(ev.EventType, "Commercial", StringComparison.OrdinalIgnoreCase);
             var qItem = new QueueItemDto
             {
                 Id = Guid.NewGuid().ToString("N"),
@@ -886,7 +1053,7 @@ public static class PlayoutApiEndpoints
                 FilePath = media.FilePath,
                 DurationMs = media.DurationMs,
                 CrossfadeMs = 0,
-                Source = PlaybackSourceType.CommercialBreak,
+                Source = isRtms ? PlaybackSourceType.CommercialBreak : PlaybackSourceType.ScheduledEvent,
                 ScheduleEventId = ev.Id,
                 ScheduleId = ev.ScheduleId,
                 RtmsScheduleId = sch?.RtmsScheduleId,
@@ -894,10 +1061,13 @@ public static class PlayoutApiEndpoints
                 ContractNumber = sch?.ContractNumber ?? string.Empty,
                 ScheduledTime = ev.ScheduledTime,
                 Status = PlaybackRecordStatus.Queued,
-                AddedBy = "MANUAL_AD_FIRE"
+                AddedBy = "MANUAL_AD_FIRE",
+                LockKind = isRtms ? QueueLockKind.RtmsCommercialLocked : QueueLockKind.LocalScheduled,
+                ItemOrigin = isRtms ? "RTMS" : $"LOCAL_SCHEDULE:{ev.ScheduleId}"
             };
             await orchestrator.EnqueueItemInternalAsync(qItem, insertNext: true);
             await repo.UpdateScheduleEventStatusAsync(ev.Id, PlaybackRecordStatus.Queued, null, "Queued manually from RTMS Ads console");
+            await orchestrator.PublishRundownSnapshotAsync();
             return Results.Ok(new { Ok = true, Message = $"Queued commercial '{media.Title}' ({ev.ScheduledTime}) as Next-to-Play (RTMS-locked)." });
         });
 
@@ -919,12 +1089,27 @@ public static class PlayoutApiEndpoints
             return Results.Ok(new { Ok = true });
         });
 
-        api.MapPost("/clocks/{id}/generate", async (string id, bool? loadToQueue, bool? replaceQueue, FormatClockGenerator generator, PlayoutOrchestrator orchestrator) =>
+        api.MapPost("/clocks/{id}/generate", async (HttpContext httpContext, string id, bool? loadToQueue, bool? replaceQueue, QueueReplacementPolicy? policy, FormatClockGenerator generator, SessionTokenService sessions, PlayoutOrchestrator orchestrator, CancellationToken ct) =>
         {
-            var result = await generator.GenerateHourLogAsync(id);
+            var result = await generator.GenerateHourLogAsync(id, ct);
             if (result.Ok && loadToQueue == true && result.Items.Count > 0)
             {
-                await orchestrator.EnqueueGeneratedClockItemsAsync(result.Items, replaceExisting: replaceQueue == true);
+                var (username, role, _) = sessions.ResolveCommandActor(httpContext);
+                var effectivePolicy = policy ?? ((replaceQueue ?? false)
+                    ? QueueReplacementPolicy.ReplaceUnlockedPreserveProtectedAndVoiceTracks
+                    : QueueReplacementPolicy.Append);
+                var cmdRes = await orchestrator.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+                {
+                    Command = RundownCommandType.ApplyFormatClock,
+                    ClockId = id,
+                    ClockGeneratedItems = result.Items,
+                    ReplacementPolicy = effectivePolicy,
+                    OperatedBy = username
+                }, role, username, ct);
+                if (!cmdRes.Ok)
+                    return Results.Json(cmdRes, statusCode: cmdRes.StatusCode);
+
+                result = result with { ReplacementResult = cmdRes.Replacement };
                 orchestrator.NotifyDomainChanged("playlists", id, $"Loaded generated clock '{result.ClockName}' ({result.GeneratedCount} items)");
             }
             return Results.Ok(result);

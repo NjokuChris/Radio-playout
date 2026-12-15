@@ -12,7 +12,9 @@ public sealed record RtmsSyncSummary(
     int MediaDownloaded,
     int OutboundLogsSynced,
     int PendingOutboundCount,
-    string StatusMessage);
+    string StatusMessage,
+    IReadOnlyList<string>? RemovedQueueItemIds = null,
+    IReadOnlyList<string>? CancelledEventIds = null);
 
 /// <summary>
 /// Krystal RTMS Integration Adapter.
@@ -158,205 +160,285 @@ public sealed class RtmsIntegrationAdapter
                 return new RtmsSyncSummary(false, 0, 0, 0, pending.Count, LastStatusMessage);
             }
 
-            using (var doc = await JsonDocument.ParseAsync(await schedRes.Content.ReadAsStreamAsync(ct), cancellationToken: ct))
+            string rawSchedulesBody = await schedRes.Content.ReadAsStringAsync(ct);
+            if (string.IsNullOrWhiteSpace(rawSchedulesBody))
             {
-                JsonElement arrayEl = doc.RootElement.ValueKind == JsonValueKind.Array
-                    ? doc.RootElement
-                    : (doc.RootElement.TryGetProperty("data", out var dataProp) && dataProp.ValueKind == JsonValueKind.Array
-                        ? dataProp
-                        : default);
+                var pending = await _repository.GetPendingSyncQueueItemsAsync(ct);
+                LastStatusMessage = $"RTMS Schedule Pull Failed (Empty response) — {pending.Count} log(s) queued locally.";
+                return new RtmsSyncSummary(false, 0, 0, 0, pending.Count, LastStatusMessage);
+            }
 
-                if (arrayEl.ValueKind == JsonValueKind.Array)
+            var removedQueueIds = new List<string>();
+            var cancelledEventIds = new List<string>();
+            var activeRtmsScheduleIds = new HashSet<int>();
+            var syncedSchedules = new List<(ScheduleDto Schedule, List<ScheduleExceptionDto> Exceptions)>();
+            bool responseIsCompleteAuthoritative = false;
+
+            using (var doc = JsonDocument.Parse(rawSchedulesBody))
+            {
+                JsonElement root = doc.RootElement;
+                JsonElement arrayEl = default;
+                bool looksPaginatedOrIncomplete = false;
+
+                if (root.ValueKind == JsonValueKind.Array)
                 {
-                    foreach (var item in arrayEl.EnumerateArray())
+                    arrayEl = root;
+                    responseIsCompleteAuthoritative = true;
+                }
+                else if (root.ValueKind == JsonValueKind.Object)
+                {
+                    if (root.TryGetProperty("next_page_url", out var nextPageProp) && nextPageProp.ValueKind != JsonValueKind.Null)
+                        looksPaginatedOrIncomplete = true;
+                    if (root.TryGetProperty("has_more", out var hasMoreProp) && hasMoreProp.ValueKind == JsonValueKind.True)
+                        looksPaginatedOrIncomplete = true;
+                    if (root.TryGetProperty("current_page", out var curPageProp) && curPageProp.TryGetInt32(out int curPage) &&
+                        root.TryGetProperty("last_page", out var lastPageProp) && lastPageProp.TryGetInt32(out int lastPage) &&
+                        curPage < lastPage)
                     {
-                        int rtmsScheduleId = item.TryGetProperty("id", out var idP) && idP.TryGetInt32(out int idVal) ? idVal : 0;
-                        if (rtmsScheduleId <= 0) continue;
+                        looksPaginatedOrIncomplete = true;
+                    }
 
-                        string productName = GetStringOrDefault(item, "product_name", $"Campaign #{rtmsScheduleId}");
-                        string mediaNumber = GetStringOrDefault(item, "media_number", $"ADV-{rtmsScheduleId}");
-                        string startDate = GetStringOrDefault(item, "start_date", DateTime.UtcNow.ToString("yyyy-MM-dd"))[..10];
-                        string endDate = GetStringOrDefault(item, "end_date", DateTime.UtcNow.AddMonths(1).ToString("yyyy-MM-dd"))[..10];
-                        int durationSec = item.TryGetProperty("duration", out var durP) && durP.TryGetInt32(out int dVal) ? dVal : 30;
-                        int priority = item.TryGetProperty("priority", out var prioP) && prioP.TryGetInt32(out int pVal) ? pVal : 5;
-                        string status = GetStringOrDefault(item, "status", "active");
-
-                        string clientName = "Commercial Advertiser";
-                        string contractNumber = $"CNT-{rtmsScheduleId}";
-                        int? clientCategoryId = null;
-                        string? clientCategoryName = null;
-                        string? competitorGroup = GetOptionalString(item, "competitor_group");
-                        bool exclusivePriorityOne = TryGetBooleanProperty(item, "exclusive_priority_one");
-
-                        if (item.TryGetProperty("client", out var clientObj) && clientObj.ValueKind == JsonValueKind.Object)
-                        {
-                            clientName = GetStringOrDefault(clientObj, "name", clientName);
-                            contractNumber = GetStringOrDefault(clientObj, "contract_number", contractNumber);
-                            if (clientObj.TryGetProperty("category_id", out var catIdP) && catIdP.TryGetInt32(out int cid))
-                                clientCategoryId = cid;
-                            if (clientObj.TryGetProperty("category", out var catObj) && catObj.ValueKind == JsonValueKind.Object)
-                                clientCategoryName = GetOptionalString(catObj, "name");
-                            if (string.IsNullOrWhiteSpace(competitorGroup))
-                                competitorGroup = GetOptionalString(clientObj, "competitor_group");
-                        }
-
-                        var weeksOfMonth = new List<string>();
-                        if (item.TryGetProperty("weeks_of_month", out var weeksArr) && weeksArr.ValueKind == JsonValueKind.Array)
-                        {
-                            foreach (var w in weeksArr.EnumerateArray())
-                            {
-                                if (w.ValueKind == JsonValueKind.Number && w.TryGetInt32(out int wVal))
-                                {
-                                    string numStr = wVal.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                                    weeksOfMonth.Add(StationClock.TryNormalizeWeekToken(numStr, out var canonical) ? canonical : numStr);
-                                }
-                                else if (w.ValueKind == JsonValueKind.String)
-                                {
-                                    string? sVal = w.GetString();
-                                    if (!string.IsNullOrWhiteSpace(sVal))
-                                        weeksOfMonth.Add(StationClock.TryNormalizeWeekToken(sVal, out var canonical) ? canonical : sVal.Trim());
-                                }
-                            }
-                        }
-
-                        var days = new List<string>();
-                        if (item.TryGetProperty("days_of_week", out var daysArr) && daysArr.ValueKind == JsonValueKind.Array)
-                        {
-                            foreach (var d in daysArr.EnumerateArray())
-                            {
-                                string? ds = d.GetString();
-                                if (!string.IsNullOrWhiteSpace(ds)) days.Add(ds[..Math.Min(3, ds.Length)]);
-                            }
-                        }
-
-                        var hours = new List<string>();
-                        if (item.TryGetProperty("hour_points", out var hoursArr) && hoursArr.ValueKind == JsonValueKind.Array)
-                        {
-                            foreach (var h in hoursArr.EnumerateArray())
-                            {
-                                string? hs = h.GetString();
-                                if (!string.IsNullOrWhiteSpace(hs)) hours.Add(hs);
-                            }
-                        }
-
-                        // Parse per-date RTMS schedule exceptions into dedicated schedule_exceptions table (never mutate master schedule!)
-                        string localScheduleId = $"RTMS-SCH-{rtmsScheduleId}";
-                        var parsedExceptions = new List<ScheduleExceptionDto>();
-                        if (item.TryGetProperty("exceptions", out var excArr) && excArr.ValueKind == JsonValueKind.Array)
-                        {
-                            foreach (var ex in excArr.EnumerateArray())
-                            {
-                                string exDate = GetStringOrDefault(ex, "exception_date", "");
-                                if (exDate.Length >= 10) exDate = exDate[..10];
-                                if (string.IsNullOrWhiteSpace(exDate)) continue;
-
-                                string exType = GetStringOrDefault(ex, "type", "").Trim().ToLowerInvariant();
-                                string origTime = GetStringOrDefault(ex, "original_time", "");
-                                string newTime = GetStringOrDefault(ex, "new_time", "");
-                                string reason = GetStringOrDefault(ex, "reason", "");
-                                List<string>? overrideHours = null;
-                                if (ex.TryGetProperty("hour_points_override", out var ovProp) && ovProp.ValueKind == JsonValueKind.Array)
-                                {
-                                    overrideHours = new List<string>();
-                                    foreach (var ov in ovProp.EnumerateArray())
-                                    {
-                                        string? s = ov.GetString();
-                                        if (!string.IsNullOrWhiteSpace(s)) overrideHours.Add(s);
-                                    }
-                                }
-
-                                string exId = ex.TryGetProperty("id", out var exIdP) && exIdP.ValueKind == JsonValueKind.Number
-                                    ? $"RTMS-EX-{rtmsScheduleId}-{exIdP.GetInt32()}"
-                                    : $"RTMS-EX-{rtmsScheduleId}-{exDate}-{Guid.NewGuid():N}";
-
-                                parsedExceptions.Add(new ScheduleExceptionDto
-                                {
-                                    Id = exId,
-                                    ScheduleId = localScheduleId,
-                                    ExceptionDate = exDate,
-                                    ExceptionType = exType,
-                                    OriginalTime = string.IsNullOrWhiteSpace(origTime) ? null : origTime,
-                                    NewTime = string.IsNullOrWhiteSpace(newTime) ? null : newTime,
-                                    HourPointsOverride = overrideHours,
-                                    Reason = string.IsNullOrWhiteSpace(reason) ? null : reason
-                                });
-                            }
-                        }
-
-                        string? localMediaId = null;
-                        int? rtmsMediaId = item.TryGetProperty("media_id", out var midP) && midP.ValueKind == JsonValueKind.Number && midP.TryGetInt32(out int mVal)
-                            ? mVal
-                            : null;
-
-                        if (rtmsMediaId.HasValue)
-                        {
-                            localMediaId = $"RTMS-MED-{rtmsMediaId.Value}";
-                            string fileName = $"{mediaNumber}_{rtmsMediaId.Value}.mp3";
-                            if (item.TryGetProperty("media", out var mediaObj) && mediaObj.ValueKind == JsonValueKind.Object)
-                            {
-                                fileName = GetStringOrDefault(mediaObj, "filename", GetStringOrDefault(mediaObj, "original_filename", fileName));
-                            }
-
-                            string localFilePath = Path.Combine(_commercialMediaStorageDir, Path.GetFileName(fileName));
-                            bool needsDownload = !File.Exists(localFilePath) || new FileInfo(localFilePath).Length == 0;
-                            if (needsDownload)
-                            {
-                                bool downloaded = await TryDownloadCommercialAudioAsync(baseUrl, rtmsMediaId.Value, localFilePath, ct);
-                                if (downloaded) mediaDownloaded++;
-                            }
-
-                            bool validLocalFile = File.Exists(localFilePath) && new FileInfo(localFilePath).Length > 0;
-                            var mediaDto = new MediaItemDto
-                            {
-                                Id = localMediaId,
-                                MediaNumber = mediaNumber,
-                                Title = productName,
-                                Artist = clientName,
-                                CategoryId = (int)MediaCategoryType.Advertisements,
-                                CategoryName = "Advertisements",
-                                FilePath = localFilePath,
-                                OriginalFilename = Path.GetFileName(localFilePath),
-                                FileSizeBytes = validLocalFile ? new FileInfo(localFilePath).Length : 0,
-                                Format = Path.GetExtension(localFilePath).TrimStart('.').ToUpperInvariant(),
-                                DurationMs = durationSec * 1000L,
-                                IsMissing = !validLocalFile,
-                                RtmsMediaId = rtmsMediaId.Value,
-                                ClientName = clientName
-                            };
-                            await _repository.UpsertMediaItemAsync(mediaDto, ct);
-                        }
-
-                        var scheduleDto = new ScheduleDto
-                        {
-                            Id = localScheduleId,
-                            RtmsScheduleId = rtmsScheduleId,
-                            Name = $"{clientName} - {productName}",
-                            ScheduleType = "Commercial",
-                            ClientName = clientName,
-                            ProductName = productName,
-                            ContractNumber = contractNumber,
-                            MediaId = localMediaId,
-                            StartDate = startDate,
-                            EndDate = endDate,
-                            DaysOfWeek = days.Count > 0 ? days : new List<string> { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" },
-                            WeeksOfMonth = weeksOfMonth.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
-                            // Never fabricate a bogus "08:00" spot when hour_points is empty!
-                            HourPoints = hours,
-                            CompetitorGroup = competitorGroup,
-                            ClientCategoryId = clientCategoryId,
-                            ClientCategoryName = clientCategoryName,
-                            ExclusivePriorityOne = exclusivePriorityOne,
-                            Priority = priority,
-                            GracePeriodSec = 900,
-                            InterruptPolicy = ScheduleInterruptPolicy.WaitForCurrentTrack,
-                            Status = status
-                        };
-
-                        await _repository.UpsertScheduleAsync(scheduleDto, ct);
-                        await _repository.ReplaceScheduleExceptionsAsync(localScheduleId, parsedExceptions, ct);
-                        schedulesPulled++;
+                    if (root.TryGetProperty("data", out var dataProp) && dataProp.ValueKind == JsonValueKind.Array)
+                    {
+                        arrayEl = dataProp;
+                        responseIsCompleteAuthoritative = !looksPaginatedOrIncomplete;
                     }
                 }
+
+                if (arrayEl.ValueKind != JsonValueKind.Array || looksPaginatedOrIncomplete)
+                {
+                    var pending = await _repository.GetPendingSyncQueueItemsAsync(ct);
+                    LastStatusMessage = looksPaginatedOrIncomplete
+                        ? $"RTMS Schedule Pull Incomplete (Paginated/Truncated response) — {pending.Count} log(s) queued locally."
+                        : $"RTMS Schedule Pull Failed (Unexpected payload structure) — {pending.Count} log(s) queued locally.";
+                    return new RtmsSyncSummary(false, 0, 0, 0, pending.Count, LastStatusMessage);
+                }
+
+                foreach (var item in arrayEl.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object)
+                    {
+                        responseIsCompleteAuthoritative = false;
+                        continue;
+                    }
+
+                    int rtmsScheduleId = item.TryGetProperty("id", out var idP) && idP.TryGetInt32(out int idVal) ? idVal : 0;
+                    if (rtmsScheduleId <= 0)
+                    {
+                        responseIsCompleteAuthoritative = false;
+                        continue;
+                    }
+
+                    activeRtmsScheduleIds.Add(rtmsScheduleId);
+
+                    string productName = GetStringOrDefault(item, "product_name", $"Campaign #{rtmsScheduleId}");
+                    string mediaNumber = GetStringOrDefault(item, "media_number", $"ADV-{rtmsScheduleId}");
+                    string startDate = GetStringOrDefault(item, "start_date", DateTime.UtcNow.ToString("yyyy-MM-dd"))[..10];
+                    string endDate = GetStringOrDefault(item, "end_date", DateTime.UtcNow.AddMonths(1).ToString("yyyy-MM-dd"))[..10];
+                    int durationSec = item.TryGetProperty("duration", out var durP) && durP.TryGetInt32(out int dVal) ? dVal : 30;
+                    int priority = item.TryGetProperty("priority", out var prioP) && prioP.TryGetInt32(out int pVal) ? pVal : 5;
+                    string status = GetStringOrDefault(item, "status", "active");
+
+                    string clientName = "Commercial Advertiser";
+                    string contractNumber = $"CNT-{rtmsScheduleId}";
+                    int? clientCategoryId = null;
+                    string? clientCategoryName = null;
+                    string? competitorGroup = GetOptionalString(item, "competitor_group");
+                    bool exclusivePriorityOne = TryGetBooleanProperty(item, "exclusive_priority_one");
+
+                    if (item.TryGetProperty("client", out var clientObj) && clientObj.ValueKind == JsonValueKind.Object)
+                    {
+                        clientName = GetStringOrDefault(clientObj, "name", clientName);
+                        contractNumber = GetStringOrDefault(clientObj, "contract_number", contractNumber);
+                        if (clientObj.TryGetProperty("category_id", out var catIdP) && catIdP.TryGetInt32(out int cid))
+                            clientCategoryId = cid;
+                        if (clientObj.TryGetProperty("category", out var catObj) && catObj.ValueKind == JsonValueKind.Object)
+                            clientCategoryName = GetOptionalString(catObj, "name");
+                        if (string.IsNullOrWhiteSpace(competitorGroup))
+                            competitorGroup = GetOptionalString(clientObj, "competitor_group");
+                    }
+
+                    var weeksOfMonth = new List<string>();
+                    if (item.TryGetProperty("weeks_of_month", out var weeksArr) && weeksArr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var w in weeksArr.EnumerateArray())
+                        {
+                            if (w.ValueKind == JsonValueKind.Number && w.TryGetInt32(out int wVal))
+                            {
+                                string numStr = wVal.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                                weeksOfMonth.Add(StationClock.TryNormalizeWeekToken(numStr, out var canonical) ? canonical : numStr);
+                            }
+                            else if (w.ValueKind == JsonValueKind.String)
+                            {
+                                string? sVal = w.GetString();
+                                if (!string.IsNullOrWhiteSpace(sVal))
+                                    weeksOfMonth.Add(StationClock.TryNormalizeWeekToken(sVal, out var canonical) ? canonical : sVal.Trim());
+                            }
+                        }
+                    }
+
+                    var days = new List<string>();
+                    if (item.TryGetProperty("days_of_week", out var daysArr) && daysArr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var d in daysArr.EnumerateArray())
+                        {
+                            string? ds = d.GetString();
+                            if (!string.IsNullOrWhiteSpace(ds)) days.Add(ds[..Math.Min(3, ds.Length)]);
+                        }
+                    }
+
+                    var hours = new List<string>();
+                    if (item.TryGetProperty("hour_points", out var hoursArr) && hoursArr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var h in hoursArr.EnumerateArray())
+                        {
+                            string? hs = h.GetString();
+                            if (!string.IsNullOrWhiteSpace(hs)) hours.Add(hs);
+                        }
+                    }
+
+                    // Parse per-date RTMS schedule exceptions into dedicated schedule_exceptions table (never mutate master schedule!)
+                    string localScheduleId = $"RTMS-SCH-{rtmsScheduleId}";
+                    var parsedExceptions = new List<ScheduleExceptionDto>();
+                    if (item.TryGetProperty("exceptions", out var excArr) && excArr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var ex in excArr.EnumerateArray())
+                        {
+                            string exDate = GetStringOrDefault(ex, "exception_date", "");
+                            if (exDate.Length >= 10) exDate = exDate[..10];
+                            if (string.IsNullOrWhiteSpace(exDate)) continue;
+
+                            string exType = GetStringOrDefault(ex, "type", "").Trim().ToLowerInvariant();
+                            string origTime = GetStringOrDefault(ex, "original_time", "");
+                            string newTime = GetStringOrDefault(ex, "new_time", "");
+                            string reason = GetStringOrDefault(ex, "reason", "");
+                            List<string>? overrideHours = null;
+                            if (ex.TryGetProperty("hour_points_override", out var ovProp) && ovProp.ValueKind == JsonValueKind.Array)
+                            {
+                                overrideHours = new List<string>();
+                                foreach (var ov in ovProp.EnumerateArray())
+                                {
+                                    string? s = ov.GetString();
+                                    if (!string.IsNullOrWhiteSpace(s)) overrideHours.Add(s);
+                                }
+                            }
+
+                            string exId = ex.TryGetProperty("id", out var exIdP) && exIdP.ValueKind == JsonValueKind.Number
+                                ? $"RTMS-EX-{rtmsScheduleId}-{exIdP.GetInt32()}"
+                                : $"RTMS-EX-{rtmsScheduleId}-{exDate}-{Guid.NewGuid():N}";
+
+                            parsedExceptions.Add(new ScheduleExceptionDto
+                            {
+                                Id = exId,
+                                ScheduleId = localScheduleId,
+                                ExceptionDate = exDate,
+                                ExceptionType = exType,
+                                OriginalTime = string.IsNullOrWhiteSpace(origTime) ? null : origTime,
+                                NewTime = string.IsNullOrWhiteSpace(newTime) ? null : newTime,
+                                HourPointsOverride = overrideHours,
+                                Reason = string.IsNullOrWhiteSpace(reason) ? null : reason
+                            });
+                        }
+                    }
+
+                    string? localMediaId = null;
+                    int? rtmsMediaId = item.TryGetProperty("media_id", out var midP) && midP.ValueKind == JsonValueKind.Number && midP.TryGetInt32(out int mVal)
+                        ? mVal
+                        : null;
+
+                    if (rtmsMediaId.HasValue)
+                    {
+                        localMediaId = $"RTMS-MED-{rtmsMediaId.Value}";
+                        string fileName = $"{mediaNumber}_{rtmsMediaId.Value}.mp3";
+                        if (item.TryGetProperty("media", out var mediaObj) && mediaObj.ValueKind == JsonValueKind.Object)
+                        {
+                            fileName = GetStringOrDefault(mediaObj, "filename", GetStringOrDefault(mediaObj, "original_filename", fileName));
+                        }
+
+                        string localFilePath = Path.Combine(_commercialMediaStorageDir, Path.GetFileName(fileName));
+                        bool needsDownload = !File.Exists(localFilePath) || new FileInfo(localFilePath).Length == 0;
+                        if (needsDownload)
+                        {
+                            bool downloaded = await TryDownloadCommercialAudioAsync(baseUrl, rtmsMediaId.Value, localFilePath, ct);
+                            if (downloaded) mediaDownloaded++;
+                        }
+
+                        bool validLocalFile = File.Exists(localFilePath) && new FileInfo(localFilePath).Length > 0;
+                        var mediaDto = new MediaItemDto
+                        {
+                            Id = localMediaId,
+                            MediaNumber = mediaNumber,
+                            Title = productName,
+                            Artist = clientName,
+                            CategoryId = (int)MediaCategoryType.Advertisements,
+                            CategoryName = "Advertisements",
+                            FilePath = localFilePath,
+                            OriginalFilename = Path.GetFileName(localFilePath),
+                            FileSizeBytes = validLocalFile ? new FileInfo(localFilePath).Length : 0,
+                            Format = Path.GetExtension(localFilePath).TrimStart('.').ToUpperInvariant(),
+                            DurationMs = durationSec * 1000L,
+                            IsMissing = !validLocalFile,
+                            RtmsMediaId = rtmsMediaId.Value,
+                            ClientName = clientName
+                        };
+                        await _repository.UpsertMediaItemAsync(mediaDto, ct);
+                    }
+
+                    var scheduleDto = new ScheduleDto
+                    {
+                        Id = localScheduleId,
+                        RtmsScheduleId = rtmsScheduleId,
+                        Name = $"{clientName} - {productName}",
+                        ScheduleType = "Commercial",
+                        ClientName = clientName,
+                        ProductName = productName,
+                        ContractNumber = contractNumber,
+                        MediaId = localMediaId,
+                        StartDate = startDate,
+                        EndDate = endDate,
+                        DaysOfWeek = days.Count > 0 ? days : new List<string> { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" },
+                        WeeksOfMonth = weeksOfMonth.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+                        // Never fabricate a bogus "08:00" spot when hour_points is empty!
+                        HourPoints = hours,
+                        CompetitorGroup = competitorGroup,
+                        ClientCategoryId = clientCategoryId,
+                        ClientCategoryName = clientCategoryName,
+                        ExclusivePriorityOne = exclusivePriorityOne,
+                        Priority = priority,
+                        GracePeriodSec = 900,
+                        InterruptPolicy = ScheduleInterruptPolicy.WaitForCurrentTrack,
+                        Status = status
+                    };
+
+                    await _repository.UpsertScheduleAsync(scheduleDto, ct);
+                    await _repository.ReplaceScheduleExceptionsAsync(localScheduleId, parsedExceptions, ct);
+                    syncedSchedules.Add((scheduleDto, parsedExceptions));
+                    schedulesPulled++;
+                }
+            }
+
+            var stationNow = _stationClock.Now;
+            string stationTodayDate = stationNow.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+
+            if (responseIsCompleteAuthoritative)
+            {
+                var delRecon = await _repository.ReconcileDeletedRtmsSchedulesAsync(activeRtmsScheduleIds, stationTodayDate, ct);
+                cancelledEventIds.AddRange(delRecon.CancelledEventIds);
+                removedQueueIds.AddRange(delRecon.RemovedQueueItemIds);
+            }
+
+            foreach (var (scheduleDto, exceptions) in syncedSchedules)
+            {
+                var todayExceptions = exceptions
+                    .Where(e => string.Equals(e.ExceptionDate, stationTodayDate, StringComparison.Ordinal))
+                    .ToList();
+                var validTimes = StationClock.ComputeEffectiveScheduleHourPointsForDate(scheduleDto, stationNow, todayExceptions);
+                string reason = !string.Equals(scheduleDto.Status, "active", StringComparison.OrdinalIgnoreCase)
+                    ? $"RTMS schedule status '{scheduleDto.Status}'"
+                    : "Updated or excepted by RTMS synchronization";
+                var cancelRes = await _repository.CancelObsoleteScheduledEventsForDateAsync(scheduleDto.Id, stationTodayDate, validTimes, reason, ct);
+                cancelledEventIds.AddRange(cancelRes.CancelledEventIds);
+                removedQueueIds.AddRange(cancelRes.RemovedQueueItemIds);
             }
 
             // 3. Flush Outbound Persistent Sync Queue to RTMS: POST /api/transmissions/import-log
@@ -365,7 +447,7 @@ public sealed class RtmsIntegrationAdapter
             var remaining = await _repository.GetPendingSyncQueueItemsAsync(ct);
             LastSuccessfulSyncUtc = DateTime.UtcNow;
             LastStatusMessage = $"Online (Synced {schedulesPulled} schedules, {outboundSynced} logs)";
-            return new RtmsSyncSummary(true, schedulesPulled, mediaDownloaded, outboundSynced, remaining.Count, LastStatusMessage);
+            return new RtmsSyncSummary(true, schedulesPulled, mediaDownloaded, outboundSynced, remaining.Count, LastStatusMessage, removedQueueIds, cancelledEventIds);
         }
         catch (Exception ex)
         {

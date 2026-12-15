@@ -37,6 +37,7 @@ public partial class BroadcastStackWidget : UserControl
         {
             _store.TelemetryChanged -= OnStoreTelemetryChanged;
             _store.QueueChanged -= OnStoreQueueChanged;
+            _store.RundownChanged -= OnStoreRundownChanged;
             _store.SelectedLibraryAssetChanged -= OnStoreSelectedAssetChanged;
             _store.GlobalModesChanged -= OnStoreGlobalModesChanged;
             _store.TimeAnnouncerConfigChanged -= OnStoreTimeConfigChanged;
@@ -46,13 +47,15 @@ public partial class BroadcastStackWidget : UserControl
         _store = store;
         _store.TelemetryChanged += OnStoreTelemetryChanged;
         _store.QueueChanged += OnStoreQueueChanged;
+        _store.RundownChanged += OnStoreRundownChanged;
         _store.SelectedLibraryAssetChanged += OnStoreSelectedAssetChanged;
         _store.GlobalModesChanged += OnStoreGlobalModesChanged;
         _store.TimeAnnouncerConfigChanged += OnStoreTimeConfigChanged;
         _store.StationNameChanged += OnStoreStationNameChanged;
 
         if (_store.Telemetry != null) ApplyTelemetry(_store.Telemetry);
-        ApplyQueue(_store.LiveQueue);
+        if (_store.CurrentRundown != null) ApplyRundown(_store.CurrentRundown);
+        else ApplyQueue(_store.LiveQueue);
         ApplySelectedAsset(_store.SelectedLibraryAsset);
         ApplyGlobalModes(_store.GlobalPreviewMode, _store.GlobalDeleteMode);
         ApplyTimeAnnouncerConfig(_store.TimeAnnouncerConfig);
@@ -62,7 +65,14 @@ public partial class BroadcastStackWidget : UserControl
         Dispatcher.BeginInvoke(() => ApplyTelemetry(telemetry));
 
     private void OnStoreQueueChanged(IReadOnlyList<QueueItemDto> queue) =>
-        Dispatcher.BeginInvoke(() => ApplyQueue(queue));
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_store?.CurrentRundown == null)
+                ApplyQueue(queue);
+        });
+
+    private void OnStoreRundownChanged(RundownSnapshotDto rundown) =>
+        Dispatcher.BeginInvoke(() => ApplyRundown(rundown));
 
     private void OnStoreSelectedAssetChanged(MediaItemDto? asset) =>
         Dispatcher.BeginInvoke(() => ApplySelectedAsset(asset));
@@ -143,6 +153,25 @@ public partial class BroadcastStackWidget : UserControl
         _suppressStopAfterEvent = true;
         StopAfterTrackToggleBtn.IsChecked = t.OperatingMode == OperatingMode.LiveAssist;
         _suppressStopAfterEvent = false;
+    }
+
+    private void ApplyRundown(RundownSnapshotDto rundown)
+    {
+        if (rundown.LastStoppedItem != null)
+            _lastActiveOrStoppedItem = rundown.LastStoppedItem;
+
+        ApplyQueue(rundown.UpcomingQueue);
+
+        if (_store?.Telemetry?.NextItem == null)
+        {
+            NextUpTitleText.Text = rundown.NextItem?.Title ?? "End of Queue / Fallback Standby";
+            NextUpArtistText.Text = rundown.NextItem != null
+                ? $"{rundown.NextItem.Artist} ({TimeSpan.FromMilliseconds(Math.Max(0, rundown.NextItem.DurationMs)):mm\\:ss})"
+                : "--";
+            NextUpTimeText.Text = rundown.NextItem != null
+                ? (!string.IsNullOrWhiteSpace(rundown.NextItem.ScheduledTime) ? rundown.NextItem.ScheduledTime : rundown.NextItem.EstimatedAirTime)
+                : "--:--:--";
+        }
     }
 
     private void ApplyQueue(IReadOnlyList<QueueItemDto> queue)
@@ -236,24 +265,57 @@ public partial class BroadcastStackWidget : UserControl
     private async void ReloadStoppedItem_Click(object sender, RoutedEventArgs e)
     {
         if (_store == null) return;
-        if (_lastActiveOrStoppedItem == null || string.IsNullOrWhiteSpace(_lastActiveOrStoppedItem.MediaId))
+
+        var reloadRes = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
         {
-            StatusMessageChanged?.Invoke("No stopped event available to reload.");
+            Command = RundownCommandType.ReloadLastStopped,
+            OperatedBy = "STACK_RELOAD"
+        });
+
+        if (reloadRes.Ok && reloadRes.AffectedItemIds.Count > 0)
+        {
+            var playRes = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+            {
+                Command = RundownCommandType.PlayNow,
+                TargetItemId = reloadRes.AffectedItemIds[0],
+                ExpectedRundownVersion = reloadRes.Version,
+                Crossfade = false,
+                OperatedBy = "STACK_RELOAD"
+            });
+            StatusMessageChanged?.Invoke(playRes.Ok
+                ? $"↺ Reloaded and restarted '{_lastActiveOrStoppedItem?.Title ?? "last track"}' from the beginning."
+                : $"⚠ {playRes.Message}");
             return;
         }
 
-        var (ok, msg) = await _store.Client.InsertMediaAtPositionAsync(_lastActiveOrStoppedItem.MediaId, 0, PlaybackSourceType.LiveAssistManual, addedBy: "STACK_RELOAD");
-        if (ok)
+        if (_lastActiveOrStoppedItem != null && !string.IsNullOrWhiteSpace(_lastActiveOrStoppedItem.MediaId))
         {
-            var q = await _store.Client.GetQueueAsync();
-            if (q.Count > 0) await _store.Client.PlayQueueItemNowAsync(q[0].Id);
-            await _store.RefreshQueueAsync();
-            StatusMessageChanged?.Invoke($"↺ Reloaded and restarted '{_lastActiveOrStoppedItem.Title}' from the beginning.");
+            var insRes = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+            {
+                Command = RundownCommandType.Insert,
+                MediaId = _lastActiveOrStoppedItem.MediaId,
+                PositionMode = RundownInsertPositionMode.Next,
+                Source = PlaybackSourceType.LiveAssistManual,
+                OperatedBy = "STACK_RELOAD"
+            });
+            if (insRes.Ok && insRes.AffectedItemIds.Count > 0)
+            {
+                await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+                {
+                    Command = RundownCommandType.PlayNow,
+                    TargetItemId = insRes.AffectedItemIds[0],
+                    ExpectedRundownVersion = insRes.Version,
+                    Crossfade = false,
+                    OperatedBy = "STACK_RELOAD"
+                });
+                StatusMessageChanged?.Invoke($"↺ Reloaded and restarted '{_lastActiveOrStoppedItem.Title}' from the beginning.");
+                return;
+            }
         }
-        else
-        {
-            StatusMessageChanged?.Invoke($"⚠ Reload failed: {msg}");
-        }
+
+        StatusMessageChanged?.Invoke(string.IsNullOrWhiteSpace(reloadRes.Message)
+            ? "No stopped event available to reload."
+            : $"⚠ {reloadRes.Message}");
     }
 
     private async void StopButton_Click(object sender, RoutedEventArgs e)
@@ -296,19 +358,15 @@ public partial class BroadcastStackWidget : UserControl
         }
         if (enabled)
         {
-            var unlocked = _store.LiveQueue.Where(q => !q.IsCurrentPlaying && !q.IsRtmsLocked).ToList();
-            if (unlocked.Count > 1)
+            var shufRes = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
             {
-                var rng = Random.Shared;
-                for (int i = unlocked.Count - 1; i > 0; i--)
-                {
-                    int targetIdx = rng.Next(0, i + 1);
-                    await _store.Client.ReorderQueueItemWithResultAsync(unlocked[i].Id, targetIdx);
-                }
-                await _store.RefreshQueueAsync();
-            }
+                Command = RundownCommandType.Shuffle,
+                OperatedBy = "STUDIO_OP"
+            });
+            StatusMessageChanged?.Invoke(shufRes.Ok ? $"✔ {shufRes.Message}" : $"⚠ {shufRes.Message}");
+            return;
         }
-        StatusMessageChanged?.Invoke(enabled ? "Shuffle: Enabled" : "Shuffle: Disabled");
+        StatusMessageChanged?.Invoke("Shuffle: Disabled");
     }
 
     private async void RepeatPlaylistToggle_Click(object sender, RoutedEventArgs e)
@@ -408,14 +466,20 @@ public partial class BroadcastStackWidget : UserControl
 
         if (_store.GlobalDeleteMode)
         {
-            if (item.IsRtmsLocked)
+            if (item.IsProtected)
             {
-                MessageBox.Show("This scheduled commercial spot is locked by Krystal RTMS and cannot be deleted from the Stack.", "RTMS Protected Event", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show("This scheduled event is protected and cannot be deleted from the Stack.", "Protected Event", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
-            await _store.Client.RemoveQueueItemAsync(item.Id);
-            await _store.RefreshQueueAsync();
-            StatusMessageChanged?.Invoke($"🗑 Removed '{item.Title}' from Stack (Library asset preserved; recoverable via Playlist Undelete).");
+            var rmRes = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+            {
+                Command = RundownCommandType.Remove,
+                TargetItemId = item.Id,
+                OperatedBy = "STUDIO_OP"
+            });
+            StatusMessageChanged?.Invoke(rmRes.Ok
+                ? $"🗑 Removed '{item.Title}' from Stack (Library asset preserved; recoverable via Playlist Undelete)."
+                : $"⚠ {rmRes.Message}");
             return;
         }
 
@@ -426,14 +490,15 @@ public partial class BroadcastStackWidget : UserControl
                 CancelStackMoveMode();
                 return;
             }
-            var queueList = _store.LiveQueue.ToList();
-            int targetIdx = queueList.FindIndex(q => q.Id == item.Id);
-            if (targetIdx >= 0)
+            var mvRes = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
             {
-                var (ok, msg) = await _store.Client.MoveQueueItemsAsync(new List<string> { _stackMoveSourceItem.Id }, targetIdx);
-                StatusMessageChanged?.Invoke(ok ? $"✔ {msg}" : $"⚠ {msg}");
-                if (ok) await _store.RefreshQueueAsync();
-            }
+                Command = RundownCommandType.Move,
+                TargetItemId = _stackMoveSourceItem.Id,
+                AnchorItemId = item.Id,
+                PositionMode = RundownInsertPositionMode.BeforeItem,
+                OperatedBy = "STUDIO_OP"
+            });
+            StatusMessageChanged?.Invoke(mvRes.Ok ? $"✔ {mvRes.Message}" : $"⚠ {mvRes.Message}");
             CancelStackMoveMode();
             return;
         }
@@ -450,9 +515,14 @@ public partial class BroadcastStackWidget : UserControl
             StatusMessageChanged?.Invoke($"'{item.Title}' is already playing on air.");
             return;
         }
-        var playRes = await _store.Client.PlayQueueItemNowWithResultAsync(item.Id);
+        var playRes = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+        {
+            Command = RundownCommandType.PlayNow,
+            TargetItemId = item.Id,
+            Crossfade = true,
+            OperatedBy = "STUDIO_OP"
+        });
         StatusMessageChanged?.Invoke(playRes.Ok ? $"▶ Fired '{item.Title}' on air." : $"⚠ {playRes.Message}");
-        if (playRes.Ok) await _store.RefreshQueueAsync();
     }
 
     private async void CueQueueRowCard_Click(object sender, RoutedEventArgs e)
@@ -467,14 +537,18 @@ public partial class BroadcastStackWidget : UserControl
         e.Handled = true;
         if (_store == null || sender is not Button btn || btn.Tag is not QueueItemDto item) return;
 
-        if (item.IsRtmsLocked)
+        if (item.IsProtected)
         {
-            MessageBox.Show("This commercial spot is locked by Krystal RTMS and cannot be removed.", "RTMS Protected Spot", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show("This scheduled spot is protected and cannot be removed.", "Protected Spot", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
-        var rmRes = await _store.Client.RemoveQueueItemWithResultAsync(item.Id);
-        if (rmRes.Ok) await _store.RefreshQueueAsync();
+        var rmRes = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+        {
+            Command = RundownCommandType.Remove,
+            TargetItemId = item.Id,
+            OperatedBy = "STUDIO_OP"
+        });
         StatusMessageChanged?.Invoke(rmRes.Ok ? $"Removed '{item.Title}' from Broadcast Playlist." : $"⚠ {rmRes.Message}");
     }
 
@@ -514,18 +588,27 @@ public partial class BroadcastStackWidget : UserControl
             MessageBox.Show($"Cannot play '{item.Title}': media file is missing or unavailable on disk.", "Missing Media", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
-        var res = await _store.Client.PlayQueueItemNowWithResultAsync(item.Id);
+        var res = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+        {
+            Command = RundownCommandType.PlayNow,
+            TargetItemId = item.Id,
+            Crossfade = true,
+            OperatedBy = "STUDIO_OP"
+        });
         StatusMessageChanged?.Invoke(res.Ok ? $"▶ Fired '{item.Title}' on air." : $"⚠ {res.Message}");
-        if (res.Ok) await _store.RefreshQueueAsync();
     }
 
     private async void StackCtxMoveTop_Click(object sender, RoutedEventArgs e)
     {
-        if (_store != null && QueueDataGrid.SelectedItem is QueueItemDto item && !item.IsCurrentPlaying && !item.IsRtmsLocked)
+        if (_store != null && QueueDataGrid.SelectedItem is QueueItemDto item && !item.IsCurrentPlaying && !item.IsProtected)
         {
-            var (ok, msg) = await _store.Client.JumpQueueItemAsync(item.Id);
-            StatusMessageChanged?.Invoke(ok ? $"↦ {msg}" : $"⚠ {msg}");
-            if (ok) await _store.RefreshQueueAsync();
+            var res = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+            {
+                Command = RundownCommandType.Jump,
+                TargetItemId = item.Id,
+                OperatedBy = "STUDIO_OP"
+            });
+            StatusMessageChanged?.Invoke(res.Ok ? $"↦ {res.Message}" : $"⚠ {res.Message}");
         }
     }
 
@@ -543,13 +626,17 @@ public partial class BroadcastStackWidget : UserControl
             StatusMessageChanged?.Invoke("Cannot remove the currently playing on-air track. Use Next or Stop first.");
             return;
         }
-        if (item.IsRtmsLocked)
+        if (item.IsProtected)
         {
-            MessageBox.Show("This commercial break is locked by an active Krystal RTMS schedule and cannot be deleted from the live queue.", "RTMS Schedule Lock", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show("This scheduled event is protected and cannot be deleted from the live queue.", "Protected Event", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        var res = await _store.Client.RemoveQueueItemWithResultAsync(item.Id);
-        if (res.Ok) await _store.RefreshQueueAsync();
+        var res = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+        {
+            Command = RundownCommandType.Remove,
+            TargetItemId = item.Id,
+            OperatedBy = "STUDIO_OP"
+        });
         StatusMessageChanged?.Invoke(res.Ok ? $"✕ Removed '{item.Title}' from Stack." : $"⚠ {res.Message}");
     }
 
@@ -561,14 +648,20 @@ public partial class BroadcastStackWidget : UserControl
             StatusMessageChanged?.Invoke("Cannot move the currently playing on-air track.");
             return;
         }
-        if (item.IsRtmsLocked)
+        if (item.IsProtected)
         {
-            MessageBox.Show("RTMS scheduled spots are locked to their designated break position.", "RTMS Schedule Lock", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show("Scheduled spots are protected at their designated break position.", "Protected Event", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         int targetIdx = Math.Max(0, item.Position - 2);
-        var res = await _store.Client.ReorderQueueItemWithResultAsync(item.Id, targetIdx);
-        await _store.RefreshQueueAsync();
+        var res = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+        {
+            Command = RundownCommandType.Reorder,
+            TargetItemId = item.Id,
+            PositionMode = RundownInsertPositionMode.AtIndex,
+            TargetZeroBasedIndex = targetIdx,
+            OperatedBy = "STUDIO_OP"
+        });
         StatusMessageChanged?.Invoke(res.Ok ? $"▲ Moved '{item.Title}' up." : $"⚠ {res.Message}");
     }
 
@@ -580,13 +673,19 @@ public partial class BroadcastStackWidget : UserControl
             StatusMessageChanged?.Invoke("Cannot move the currently playing on-air track.");
             return;
         }
-        if (item.IsRtmsLocked)
+        if (item.IsProtected)
         {
-            MessageBox.Show("RTMS scheduled spots are locked to their designated break position.", "RTMS Schedule Lock", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show("Scheduled spots are protected at their designated break position.", "Protected Event", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        var res = await _store.Client.ReorderQueueItemWithResultAsync(item.Id, item.Position);
-        await _store.RefreshQueueAsync();
+        var res = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+        {
+            Command = RundownCommandType.Reorder,
+            TargetItemId = item.Id,
+            PositionMode = RundownInsertPositionMode.AtIndex,
+            TargetZeroBasedIndex = item.Position,
+            OperatedBy = "STUDIO_OP"
+        });
         StatusMessageChanged?.Invoke(res.Ok ? $"▼ Moved '{item.Title}' down." : $"⚠ {res.Message}");
     }
 
@@ -646,10 +745,17 @@ public partial class BroadcastStackWidget : UserControl
             MessageBox.Show("Cannot insert selected asset: file is missing or unavailable.", "Media Unavailable", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
-        int targetIdx = QueueDataGrid.SelectedIndex >= 0 ? QueueDataGrid.SelectedIndex : 0;
-        var (ok, msg) = await _store.Client.InsertMediaAtPositionAsync(asset.Id, targetIdx, PlaybackSourceType.LiveAssistManual, addedBy: "LIBRARY_STACK");
-        StatusMessageChanged?.Invoke(ok ? $"✔ {msg}" : $"⚠ {msg}");
-        if (ok) await _store.RefreshQueueAsync();
+        var targetRow = QueueDataGrid.SelectedItem as QueueItemDto;
+        var res = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+        {
+            Command = RundownCommandType.Insert,
+            MediaId = asset.Id,
+            AnchorItemId = targetRow?.IsCurrentPlaying == false ? targetRow.Id : null,
+            PositionMode = targetRow?.IsCurrentPlaying == false ? RundownInsertPositionMode.BeforeItem : RundownInsertPositionMode.Next,
+            Source = PlaybackSourceType.LiveAssistManual,
+            OperatedBy = "LIBRARY_STACK"
+        });
+        StatusMessageChanged?.Invoke(res.Ok ? $"✔ {res.Message}" : $"⚠ {res.Message}");
     }
 
     private void QueueDataGrid_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -692,12 +798,17 @@ public partial class BroadcastStackWidget : UserControl
             e.Data.GetData(typeof(MediaItemDto)) is MediaItemDto media)
         {
             var dropRow = StudioUiHelpers.FindVisualParent<DataGridRow>(e.OriginalSource as DependencyObject);
-            int targetIdx = dropRow?.Item is QueueItemDto targetQueueRow
-                ? (targetQueueRow.IsCurrentPlaying ? 0 : Math.Max(0, targetQueueRow.Position - 1))
-                : _store.LiveQueue.Count;
-            var (ok, msg) = await _store.Client.InsertMediaAtPositionAsync(media.Id, targetIdx, PlaybackSourceType.LiveAssistManual, addedBy: "STACK_DROP");
-            if (ok) await _store.RefreshQueueAsync();
-            StatusMessageChanged?.Invoke(ok ? $"✔ {msg}" : $"⚠ {msg}");
+            var targetQueueRow = dropRow?.Item as QueueItemDto;
+            var res = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+            {
+                Command = RundownCommandType.Insert,
+                MediaId = media.Id,
+                AnchorItemId = targetQueueRow != null && !targetQueueRow.IsCurrentPlaying ? targetQueueRow.Id : null,
+                PositionMode = targetQueueRow != null && !targetQueueRow.IsCurrentPlaying ? RundownInsertPositionMode.BeforeItem : RundownInsertPositionMode.End,
+                Source = PlaybackSourceType.LiveAssistManual,
+                OperatedBy = "STACK_DROP"
+            });
+            StatusMessageChanged?.Invoke(res.Ok ? $"✔ {res.Message}" : $"⚠ {res.Message}");
             return;
         }
 
@@ -711,33 +822,43 @@ public partial class BroadcastStackWidget : UserControl
             }
 
             var dropRow = StudioUiHelpers.FindVisualParent<DataGridRow>(e.OriginalSource as DependencyObject);
-            int targetIdx = dropRow?.Item is QueueItemDto targetQueueRow
-                ? (targetQueueRow.IsCurrentPlaying ? 0 : Math.Max(0, targetQueueRow.Position - 1))
-                : _store.LiveQueue.Count;
-            var (ok, msg) = await _store.Client.InsertMediaAtPositionAsync(cart.MediaId, targetIdx, PlaybackSourceType.CartWall, addedBy: "CART_DROP");
-            if (ok) await _store.RefreshQueueAsync();
-            StatusMessageChanged?.Invoke(ok ? $"✔ Dragged Cart [{cart.ShortcutKey}] '{cart.Label}' into Broadcast Playlist." : $"⚠ {msg}");
+            var targetQueueRow = dropRow?.Item as QueueItemDto;
+            var res = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+            {
+                Command = RundownCommandType.Insert,
+                MediaId = cart.MediaId,
+                AnchorItemId = targetQueueRow != null && !targetQueueRow.IsCurrentPlaying ? targetQueueRow.Id : null,
+                PositionMode = targetQueueRow != null && !targetQueueRow.IsCurrentPlaying ? RundownInsertPositionMode.BeforeItem : RundownInsertPositionMode.End,
+                Source = PlaybackSourceType.CartWall,
+                OperatedBy = "CART_DROP"
+            });
+            StatusMessageChanged?.Invoke(res.Ok ? $"✔ Dragged Cart [{cart.ShortcutKey}] '{cart.Label}' into Broadcast Playlist." : $"⚠ {res.Message}");
             return;
         }
 
         if (!e.Data.GetDataPresent(typeof(QueueItemDto))) return;
         var droppedItem = e.Data.GetData(typeof(QueueItemDto)) as QueueItemDto;
-        if (droppedItem == null || droppedItem.IsCurrentPlaying || droppedItem.IsRtmsLocked) return;
+        if (droppedItem == null || droppedItem.IsCurrentPlaying || droppedItem.IsProtected) return;
 
         var targetRow = StudioUiHelpers.FindVisualParent<DataGridRow>(e.OriginalSource as DependencyObject);
-        int targetIndex = Math.Max(0, _store.LiveQueue.Count - 1);
-        if (targetRow?.Item is QueueItemDto targetItem)
+        var targetItem = targetRow?.Item as QueueItemDto;
+        if (targetItem != null && targetItem.IsProtected)
         {
-            if (targetItem.IsRtmsLocked)
-            {
-                StatusMessageChanged?.Invoke("⚠ Cannot drop onto a locked RTMS commercial break slot.");
-                return;
-            }
-            targetIndex = targetItem.IsCurrentPlaying ? 0 : Math.Max(0, targetItem.Position - 1);
+            StatusMessageChanged?.Invoke("⚠ Cannot drop onto a protected scheduled break slot.");
+            return;
         }
 
-        var reorderRes = await _store.Client.ReorderQueueItemWithResultAsync(droppedItem.Id, targetIndex);
-        await _store.RefreshQueueAsync();
+        if (targetItem != null && string.Equals(targetItem.Id, droppedItem.Id, StringComparison.Ordinal))
+            return;
+
+        var reorderRes = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+        {
+            Command = RundownCommandType.Move,
+            TargetItemId = droppedItem.Id,
+            AnchorItemId = targetItem != null && !targetItem.IsCurrentPlaying ? targetItem.Id : null,
+            PositionMode = targetItem != null && !targetItem.IsCurrentPlaying ? RundownInsertPositionMode.BeforeItem : RundownInsertPositionMode.End,
+            OperatedBy = "STACK_DROP"
+        });
         if (!reorderRes.Ok) StatusMessageChanged?.Invoke($"⚠ {reorderRes.Message}");
     }
 }

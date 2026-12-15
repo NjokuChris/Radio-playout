@@ -85,7 +85,12 @@ public sealed record MediaItemDto
     public DateTime UpdatedAtUtc { get; init; } = DateTime.UtcNow;
 
     public string FormattedDuration => TimeSpan.FromMilliseconds(Math.Max(0, DurationMs)).ToString(@"mm\:ss");
-    public string LastPlayedDisplay => LastPlayedUtc.HasValue ? LastPlayedUtc.Value.ToLocalTime().ToString("dd MMM HH:mm") : "Never";
+    public string LastPlayedDisplay => LastPlayedUtc.HasValue
+        ? DateTime.SpecifyKind(LastPlayedUtc.Value, DateTimeKind.Utc).ToString("dd MMM HH:mm 'UTC'")
+        : "Never";
+    public string FormatLastPlayed(TimeZoneInfo stationZone) => LastPlayedUtc.HasValue
+        ? TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(LastPlayedUtc.Value, DateTimeKind.Utc), stationZone).ToString("dd MMM HH:mm")
+        : "Never";
     public string FormattedFileSize => FileSizeBytes >= 1048576
         ? $"{FileSizeBytes / 1048576.0:F2} MB"
         : $"{Math.Max(1, FileSizeBytes / 1024)} KB";
@@ -221,7 +226,12 @@ public sealed record QueueItemDto
     public string EstimatedAirTime { get; init; } = string.Empty;
     public int PlayCount { get; init; }
     public DateTime? LastPlayedUtc { get; init; }
-    public string LastPlayedDisplay => LastPlayedUtc.HasValue ? LastPlayedUtc.Value.ToLocalTime().ToString("dd MMM HH:mm") : "Never";
+    public string LastPlayedDisplay => LastPlayedUtc.HasValue
+        ? DateTime.SpecifyKind(LastPlayedUtc.Value, DateTimeKind.Utc).ToString("dd MMM HH:mm 'UTC'")
+        : "Never";
+    public string FormatLastPlayed(TimeZoneInfo stationZone) => LastPlayedUtc.HasValue
+        ? TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(LastPlayedUtc.Value, DateTimeKind.Utc), stationZone).ToString("dd MMM HH:mm")
+        : "Never";
     public bool IsMissing { get; init; }
     public bool IsCurrentPlaying { get; init; }
     public bool IsVoiceTrack { get; init; }
@@ -234,7 +244,42 @@ public sealed record QueueItemDto
     public bool HasAcceptedMediaEdit { get; init; }
     public bool IsCopy { get; init; }
     public string? UnplayableReason { get; init; }
-    public bool IsRtmsLocked => Source == PlaybackSourceType.CommercialBreak || RtmsScheduleId.HasValue || !string.IsNullOrWhiteSpace(ScheduleEventId);
+    public QueueLockKind LockKind { get; init; } = QueueLockKind.None;
+    public string ItemOrigin { get; init; } = string.Empty;
+
+    public QueueLockKind EffectiveLockKind => LockKind != QueueLockKind.None
+        ? LockKind
+        : ((Source == PlaybackSourceType.CommercialBreak || RtmsScheduleId.HasValue)
+            ? QueueLockKind.RtmsCommercialLocked
+            : ((!string.IsNullOrWhiteSpace(ScheduleEventId) || !string.IsNullOrWhiteSpace(ScheduleId) || Source == PlaybackSourceType.ScheduledEvent)
+                ? QueueLockKind.LocalScheduled
+                : QueueLockKind.None));
+
+    public string EffectiveOrigin
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(ItemOrigin))
+                return ItemOrigin;
+            if (IsVoiceTrack)
+                return "VT";
+            if (EffectiveLockKind == QueueLockKind.RtmsCommercialLocked)
+                return "RTMS";
+            if (EffectiveLockKind == QueueLockKind.LocalScheduled)
+                return !string.IsNullOrWhiteSpace(ScheduleId) ? $"LOCAL_SCHEDULE:{ScheduleId}" : "LOCAL_SCHEDULE";
+            if (AddedBy.StartsWith("CLOCK:", StringComparison.OrdinalIgnoreCase))
+                return AddedBy;
+            if (AddedBy.StartsWith("PLAYLIST:", StringComparison.OrdinalIgnoreCase) ||
+                AddedBy.StartsWith("AUTO-ROTATION:", StringComparison.OrdinalIgnoreCase))
+                return AddedBy;
+            return "MANUAL";
+        }
+    }
+
+    public bool IsProtected => EffectiveLockKind != QueueLockKind.None;
+    public bool IsLocalScheduledLocked => EffectiveLockKind == QueueLockKind.LocalScheduled;
+    public bool IsRtmsLocked => EffectiveLockKind == QueueLockKind.RtmsCommercialLocked;
+    public bool IsGeneratedClockItem => EffectiveOrigin.StartsWith("CLOCK:", StringComparison.OrdinalIgnoreCase);
     public string DisplayTime => !string.IsNullOrWhiteSpace(ScheduledTime) ? ScheduledTime : (string.IsNullOrWhiteSpace(EstimatedAirTime) ? "--:--:--" : EstimatedAirTime);
     public string StateBadgeText => IsMissing ? "MISSING MEDIA" : (IsCurrentPlaying ? "ON AIR" : Status.ToString().ToUpperInvariant());
 
@@ -259,7 +304,9 @@ public sealed record DeletedPlaylistItemDto
     public string DeletedBy { get; init; } = "STUDIO_OP";
     public DateTime DeletedAtUtc { get; init; } = DateTime.UtcNow;
     public bool IsRestored { get; init; }
-    public string LocalDeletedTime => DeletedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+    public string LocalDeletedTime => DateTime.SpecifyKind(DeletedAtUtc, DateTimeKind.Utc).ToString("yyyy-MM-dd HH:mm:ss 'UTC'");
+    public string FormatDeletedTime(TimeZoneInfo stationZone) =>
+        TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(DeletedAtUtc, DateTimeKind.Utc), stationZone).ToString("yyyy-MM-dd HH:mm:ss");
     public string FormattedDuration => TimeSpan.FromMilliseconds(Math.Max(0, DurationMs)).ToString(@"mm\:ss");
 }
 
@@ -401,6 +448,7 @@ public sealed record PlaylistItemDto
     public long CustomCueInMs { get; init; }
     public long CustomCueOutMs { get; init; }
     public int CrossfadeMs { get; init; } = 1500;
+    public string FormattedDuration => TimeSpan.FromMilliseconds(Math.Max(0, DurationMs)).ToString(@"mm\:ss");
 }
 
 public sealed record ScheduleDto
@@ -544,8 +592,8 @@ public sealed record ActivityLogDto
 {
     public string Id { get; init; } = string.Empty;
     public DateTime CreatedAtUtc { get; init; }
-    public string LocalTime => CreatedAtUtc.ToLocalTime().ToString("h:mm:ss tt");
-    public string LocalDate => CreatedAtUtc.ToLocalTime().ToString("yyyy-MM-dd");
+    public string LocalTime => DateTime.SpecifyKind(CreatedAtUtc, DateTimeKind.Utc).ToString("HH:mm:ss 'UTC'");
+    public string LocalDate => DateTime.SpecifyKind(CreatedAtUtc, DateTimeKind.Utc).ToString("yyyy-MM-dd");
     public string Action { get; init; } = string.Empty;
     public string Title { get; init; } = string.Empty;
     public string Username { get; init; } = "SYSTEM";
@@ -580,7 +628,9 @@ public sealed record VoiceTrackVersionDto
     public bool IsActive { get; init; } = true;
     public string Notes { get; init; } = string.Empty;
     public string FormattedDuration => TimeSpan.FromMilliseconds(Math.Max(0, DurationMs)).ToString(@"mm\:ss\.f");
-    public string LocalRecordedTime => RecordedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+    public string LocalRecordedTime => DateTime.SpecifyKind(RecordedAtUtc, DateTimeKind.Utc).ToString("yyyy-MM-dd HH:mm:ss 'UTC'");
+    public string FormatRecordedTime(TimeZoneInfo stationZone) =>
+        TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(RecordedAtUtc, DateTimeKind.Utc), stationZone).ToString("yyyy-MM-dd HH:mm:ss");
 }
 
 public sealed record VoiceTrackSessionDto
@@ -674,6 +724,21 @@ public sealed record GenerateClockLogResultDto
     public long TotalDurationMs { get; init; }
     public int SeparationRelaxations { get; init; }
     public List<QueueItemDto> Items { get; init; } = new();
+    public QueueReplacementResultDto? ReplacementResult { get; init; }
+}
+
+public sealed record QueueReplacementResultDto
+{
+    public bool Ok { get; init; }
+    public string Message { get; init; } = string.Empty;
+    public QueueReplacementPolicy PolicyUsed { get; init; }
+    public int InsertedCount { get; init; }
+    public int PreservedCount { get; init; }
+    public int DisplacedCount { get; init; }
+    public int ArchivedCount { get; init; }
+    public List<string> InsertedIds { get; init; } = new();
+    public List<string> PreservedIds { get; init; } = new();
+    public List<string> DisplacedIds { get; init; } = new();
 }
 
 public sealed record NowPlayingExportConfigDto
@@ -711,4 +776,140 @@ public sealed record GpioTriggerResponseDto(
     string Command,
     string Message,
     DateTime ExecutedAtUtc);
+
+/// <summary>
+/// Unified authoritative entry inside a station Rundown snapshot covering historical playback,
+/// current On-Air deck playback, queued execution items, and future schedule events.
+/// </summary>
+public sealed record RundownEntryDto
+{
+    public string EntryId { get; init; } = string.Empty;
+    public RundownEntryKind Kind { get; init; }
+    public string MediaId { get; init; } = string.Empty;
+    public string MediaNumber { get; init; } = string.Empty;
+    public string Title { get; init; } = string.Empty;
+    public string Artist { get; init; } = string.Empty;
+    public string CategoryName { get; init; } = "Music";
+    public string FilePath { get; init; } = string.Empty;
+    public long DurationMs { get; init; }
+    public long ExpectedDurationMs { get; init; }
+    public long PlayedDurationMs { get; init; }
+    public string StationDate { get; init; } = string.Empty;
+    public string ScheduledTime { get; init; } = string.Empty;
+    public string EstimatedAirTime { get; init; } = string.Empty;
+    public DateTime? ActualStartedAtUtc { get; init; }
+    public DateTime? ActualEndedAtUtc { get; init; }
+    public string? ActualStartedStationTime { get; init; }
+    public string ItemOrigin { get; init; } = "MANUAL";
+    public int? QueuePosition { get; init; }
+    public bool IsCurrentPlaying { get; init; }
+    public bool IsNext { get; init; }
+    public PlaybackRecordStatus PlaybackState { get; init; } = PlaybackRecordStatus.Queued;
+    public PlaybackSourceType PlaybackSource { get; init; } = PlaybackSourceType.AutomatedPlaylist;
+    public QueueLockKind LockKind { get; init; } = QueueLockKind.None;
+    public bool IsProtected => LockKind != QueueLockKind.None;
+    public bool IsRtmsLocked => LockKind == QueueLockKind.RtmsCommercialLocked;
+    public bool IsLocalScheduledLocked => LockKind == QueueLockKind.LocalScheduled;
+    public string? ScheduleId { get; init; }
+    public string? ScheduleEventId { get; init; }
+    public int? RtmsScheduleId { get; init; }
+    public string ClientName { get; init; } = string.Empty;
+    public string ContractNumber { get; init; } = string.Empty;
+    public bool IsVoiceTrack { get; init; }
+    public bool HasSavedVoiceTrack { get; init; }
+    public string? VoiceTrackSessionId { get; init; }
+    public string? VoiceTrackDistributionStatus { get; init; }
+    public string? LinkedPrevMediaId { get; init; }
+    public string? LinkedNextMediaId { get; init; }
+    public bool IsCopy { get; init; }
+    public bool IsMissing { get; init; }
+    public string? UnplayableReason { get; init; }
+    public bool? SyncedToRtms { get; init; }
+    public string? ErrorMessage { get; init; }
+    public string AddedBy { get; init; } = "SYSTEM";
+}
+
+/// <summary>
+/// Server-authoritative versioned snapshot of the complete Programme Rundown for the active station date.
+/// </summary>
+public sealed record RundownSnapshotDto
+{
+    public long Version { get; init; }
+    public DateTime GeneratedAtUtc { get; init; } = DateTime.UtcNow;
+    public string StationDate { get; init; } = string.Empty;
+    public string StationTimeZoneId { get; init; } = "UTC";
+    public PlaybackStatus EngineStatus { get; init; } = PlaybackStatus.Stopped;
+    public OperatingMode OperatingMode { get; init; } = OperatingMode.Automated;
+    public string? ActivePlaybackEventId { get; init; }
+    public RundownEntryDto? NowPlaying { get; init; }
+    public RundownEntryDto? NextItem { get; init; }
+    public QueueItemDto? LastStoppedItem { get; init; }
+    public List<QueueItemDto> UpcomingQueue { get; init; } = new();
+    public List<RundownEntryDto> Entries { get; init; } = new();
+}
+
+/// <summary>
+/// Unified validated server rundown command payload.
+/// Role/permission checks are always derived server-side from the authenticated session, never client-supplied role claims.
+/// </summary>
+public sealed record RundownCommandRequestDto
+{
+    public RundownCommandType Command { get; init; }
+    public long? ExpectedRundownVersion { get; init; }
+    public string? TargetItemId { get; init; }
+    public List<string> ItemIds { get; init; } = new();
+    public string? MediaId { get; init; }
+    public string? AnchorItemId { get; init; }
+    public RundownInsertPositionMode PositionMode { get; init; } = RundownInsertPositionMode.Next;
+    public int? TargetZeroBasedIndex { get; init; }
+    public string? PlaylistId { get; init; }
+    public string? ClockId { get; init; }
+    public List<QueueItemDto>? ClockGeneratedItems { get; init; }
+    public PlaybackSourceType Source { get; init; } = PlaybackSourceType.LiveAssistManual;
+    public QueueReplacementPolicy ReplacementPolicy { get; init; } = QueueReplacementPolicy.Append;
+    public bool IsVoiceTrack { get; init; }
+    public string? LinkedPrevMediaId { get; init; }
+    public string? LinkedNextMediaId { get; init; }
+    public string? OperatedBy { get; init; }
+    public bool Crossfade { get; init; } = true;
+}
+
+/// <summary>
+/// Unified server response from any rundown mutation command.
+/// </summary>
+public sealed record RundownCommandResultDto
+{
+    public bool Ok { get; init; }
+    public int StatusCode { get; init; } = 200;
+    public string Message { get; init; } = string.Empty;
+    public long Version { get; init; }
+    public RundownSnapshotDto? Snapshot { get; init; }
+    public List<string> AffectedItemIds { get; init; } = new();
+    public QueueReplacementResultDto? Replacement { get; init; }
+}
+
+public sealed record SeguePreviewRenderRequestDto
+{
+    public string VtFilePath { get; init; } = string.Empty;
+    public string? PrevFilePath { get; init; }
+    public string? NextFilePath { get; init; }
+    public long VtStartOffsetMs { get; init; }
+    public long VtEndOffsetMs { get; init; }
+    public long VtDurationMs { get; init; }
+    public long PrevToVtOverlapMs { get; init; } = 1500;
+    public long VtToNextOverlapMs { get; init; } = 1200;
+    public int PrevFadeOutMs { get; init; } = 1000;
+    public int VtFadeInMs { get; init; } = 200;
+    public int VtFadeOutMs { get; init; } = 300;
+    public int NextFadeInMs { get; init; } = 200;
+    public string? Title { get; init; }
+}
+
+public sealed record SeguePreviewRenderResultDto
+{
+    public bool Ok { get; init; }
+    public string Message { get; init; } = string.Empty;
+    public string PreviewFilePath { get; init; } = string.Empty;
+    public long DurationMs { get; init; }
+}
 

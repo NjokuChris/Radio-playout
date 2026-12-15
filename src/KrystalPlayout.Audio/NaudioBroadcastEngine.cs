@@ -344,7 +344,7 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
         }, cancellationToken);
     }
 
-    public Task<string> PlayItemAsync(QueueItemDto item, bool crossfadeFromActive = false, int? customCrossfadeMs = null, CancellationToken cancellationToken = default)
+    public Task<string> PlayItemAsync(QueueItemDto item, bool crossfadeFromActive = false, int? customCrossfadeMs = null, int? outgoingFadeOutMs = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(item);
 
@@ -428,7 +428,10 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
                         _fadingOutDeck = null;
                     }
 
-                    _activeDeck.BeginFadeOut(outgoingFadeMs);
+                    int effectiveFadeOutMs = outgoingFadeOutMs.HasValue && outgoingFadeOutMs.Value > 0
+                        ? outgoingFadeOutMs.Value
+                        : outgoingFadeMs;
+                    _activeDeck.BeginFadeOut(effectiveFadeOutMs);
                     _fadingOutDeck = _activeDeck;
                     if (item.FadeInMs <= 0)
                     {

@@ -12,11 +12,16 @@ public sealed class StudioStateStore : IDisposable
     private readonly StudioServiceClient _client;
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
     private readonly SemaphoreSlim _logRefreshLock = new(1, 1);
+    private readonly StationClock _stationClock = new();
+    private readonly object _rundownLock = new();
+    private long _rundownVersion;
     private bool _disposed;
 
     public StudioServiceClient Client => _client;
 
     public PlaybackTelemetryDto? Telemetry { get; private set; }
+    public RundownSnapshotDto? CurrentRundown { get; private set; }
+    public long RundownVersion { get { lock (_rundownLock) return _rundownVersion; } }
     public IReadOnlyList<QueueItemDto> LiveQueue { get; private set; } = Array.Empty<QueueItemDto>();
     public PrelistenStatusDto? PrelistenStatus { get; private set; }
     public MediaItemDto? SelectedLibraryAsset { get; private set; }
@@ -24,34 +29,43 @@ public sealed class StudioStateStore : IDisposable
     public IReadOnlyList<PlaylistDto> StudioPlaylists { get; private set; } = Array.Empty<PlaylistDto>();
     public IReadOnlyList<ScheduleDto> Schedules { get; private set; } = Array.Empty<ScheduleDto>();
     public IReadOnlyList<ScheduleEventDto> ScheduleEvents { get; private set; } = Array.Empty<ScheduleEventDto>();
+    public IReadOnlyList<FormatClockDto> FormatClocks { get; private set; } = Array.Empty<FormatClockDto>();
     public IReadOnlyList<PlaybackLogDto> PlaybackLogs { get; private set; } = Array.Empty<PlaybackLogDto>();
     public IReadOnlyList<PlaybackLogDto> TodayPlaybackLogs { get; private set; } = Array.Empty<PlaybackLogDto>();
     public IReadOnlyList<ActivityLogDto> ActivityLogs { get; private set; } = Array.Empty<ActivityLogDto>();
     public IReadOnlyList<AudioDeviceDto> AudioDevices { get; private set; } = Array.Empty<AudioDeviceDto>();
     public TimeAnnouncerConfigDto TimeAnnouncerConfig { get; private set; } = new();
+    public string StationTimeZoneId => _stationClock.CurrentTimeZoneId;
+    public TimeZoneInfo StationTimeZone => _stationClock.CurrentTimeZone;
 
     public bool IsConnected { get; private set; }
     public bool GlobalPreviewMode { get; private set; }
     public bool GlobalDeleteMode { get; private set; }
     public string StationName { get; private set; } = "KRYSTAL 99.5 FM";
     public string? LastErrorMessage { get; private set; }
+    public string CurrentUsername { get; private set; } = "admin";
+    public string CurrentDisplayName { get; private set; } = "Studio Administrator";
     public UserRole CurrentRole { get; private set; } = UserRole.Administrator;
 
     public event Action<PlaybackTelemetryDto>? TelemetryChanged;
     public event Action<IReadOnlyList<QueueItemDto>>? QueueChanged;
+    public event Action<RundownSnapshotDto>? RundownChanged;
     public event Action<PrelistenStatusDto>? PrelistenChanged;
     public event Action<MediaItemDto?>? SelectedLibraryAssetChanged;
     public event Action<IReadOnlyList<MediaItemDto>>? MediaLibraryChanged;
     public event Action<IReadOnlyList<PlaylistDto>>? PlaylistsChanged;
     public event Action<IReadOnlyList<ScheduleDto>, IReadOnlyList<ScheduleEventDto>>? SchedulesChanged;
+    public event Action<IReadOnlyList<FormatClockDto>>? FormatClocksChanged;
     public event Action<IReadOnlyList<PlaybackLogDto>, IReadOnlyList<ActivityLogDto>>? LogsChanged;
     public event Action<IReadOnlyList<AudioDeviceDto>>? AudioDevicesChanged;
     public event Action<TimeAnnouncerConfigDto>? TimeAnnouncerConfigChanged;
+    public event Action<string>? StationTimeZoneChanged;
     public event Action<DomainStateChangedDto>? DomainStateChanged;
     public event Action<bool>? ConnectionStateChanged;
     public event Action<bool, bool>? GlobalModesChanged;
     public event Action<string>? StationNameChanged;
     public event Action<string>? StatusErrorOccurred;
+    public event Action<string, string, UserRole>? OperatorSessionChanged;
 
     public StudioStateStore(StudioServiceClient client)
     {
@@ -59,6 +73,7 @@ public sealed class StudioStateStore : IDisposable
 
         _client.TelemetryReceived += HandleTelemetryReceived;
         _client.QueueReceived += HandleQueueReceived;
+        _client.RundownReceived += HandleRundownReceived;
         _client.PlaybackLogged += HandlePlaybackLogged;
         _client.DomainStateChanged += HandleDomainStateChanged;
         _client.ConnectionStateChanged += HandleConnectionStateChanged;
@@ -72,7 +87,35 @@ public sealed class StudioStateStore : IDisposable
         StationNameChanged?.Invoke(StationName);
     }
 
-    public void SetCurrentRole(UserRole role) => CurrentRole = role;
+    public bool SetStationTimeZone(string? timeZoneId)
+    {
+        if (!_stationClock.TrySetTimeZone(timeZoneId))
+            return false;
+
+        StationTimeZoneChanged?.Invoke(_stationClock.CurrentTimeZoneId);
+        SchedulesChanged?.Invoke(Schedules, ScheduleEvents);
+        LogsChanged?.Invoke(PlaybackLogs, ActivityLogs);
+        return true;
+    }
+
+    public DateTime GetStationNow() => _stationClock.Now;
+    public DateTime ToStationLocal(DateTime utcTimestamp) => _stationClock.ToStationLocal(utcTimestamp);
+    public string FormatStationLocal(DateTime utcTimestamp, string format = "yyyy-MM-dd HH:mm:ss") =>
+        _stationClock.ToStationLocal(utcTimestamp).ToString(format);
+
+    public void SetCurrentRole(UserRole role)
+    {
+        CurrentRole = role;
+        OperatorSessionChanged?.Invoke(CurrentUsername, CurrentDisplayName, CurrentRole);
+    }
+
+    public void SetOperatorSession(string username, string displayName, UserRole role)
+    {
+        CurrentUsername = string.IsNullOrWhiteSpace(username) ? "operator" : username.Trim();
+        CurrentDisplayName = string.IsNullOrWhiteSpace(displayName) ? CurrentUsername : displayName.Trim();
+        CurrentRole = role;
+        OperatorSessionChanged?.Invoke(CurrentUsername, CurrentDisplayName, CurrentRole);
+    }
 
     public void SetSelectedLibraryAsset(MediaItemDto? asset)
     {
@@ -111,9 +154,17 @@ public sealed class StudioStateStore : IDisposable
                 }
             }
 
-            var queue = await _client.GetQueueAsync(ct).ConfigureAwait(false);
-            LiveQueue = queue;
-            QueueChanged?.Invoke(queue);
+            var rundown = await _client.GetRundownSnapshotAsync(ct).ConfigureAwait(false);
+            if (rundown != null)
+            {
+                ApplyAuthoritativeRundown(rundown, allowSameVersionRefresh: true);
+            }
+            else
+            {
+                var queue = await _client.GetQueueAsync(ct).ConfigureAwait(false);
+                LiveQueue = queue;
+                QueueChanged?.Invoke(queue);
+            }
 
             var media = await _client.GetMediaAsync(ct: ct).ConfigureAwait(false);
             MediaLibrary = media;
@@ -128,6 +179,19 @@ public sealed class StudioStateStore : IDisposable
             Schedules = schedules;
             ScheduleEvents = scheduleEvents;
             SchedulesChanged?.Invoke(schedules, scheduleEvents);
+
+            var clocks = await _client.GetFormatClocksAsync(ct).ConfigureAwait(false);
+            FormatClocks = clocks;
+            FormatClocksChanged?.Invoke(clocks);
+
+            var settings = await _client.GetSystemSettingsAsync(ct).ConfigureAwait(false);
+            if (settings.TryGetValue("TimeZoneId", out var tzId) && !string.IsNullOrWhiteSpace(tzId))
+            {
+                if (_stationClock.TrySetTimeZone(tzId))
+                    StationTimeZoneChanged?.Invoke(_stationClock.CurrentTimeZoneId);
+            }
+            if (settings.TryGetValue("StationName", out var stName) && !string.IsNullOrWhiteSpace(stName))
+                SetStationName(stName);
 
             await RefreshLogsInternalAsync(ct).ConfigureAwait(false);
 
@@ -148,12 +212,43 @@ public sealed class StudioStateStore : IDisposable
         }
     }
 
+    public async Task RefreshRundownAsync(CancellationToken ct = default, bool forceNotify = false)
+    {
+        if (_disposed) return;
+        var rundown = await _client.GetRundownSnapshotAsync(ct).ConfigureAwait(false);
+        if (rundown != null)
+        {
+            ApplyAuthoritativeRundown(rundown, allowSameVersionRefresh: forceNotify);
+        }
+    }
+
+    public async Task<RundownCommandResultDto> ExecuteRundownCommandAsync(RundownCommandRequestDto req, CancellationToken ct = default)
+    {
+        if (_disposed)
+            return new RundownCommandResultDto { Ok = false, StatusCode = 0, Message = "Store is disposed." };
+
+        var effectiveReq = req.ExpectedRundownVersion.HasValue || RundownVersion <= 0
+            ? req
+            : req with { ExpectedRundownVersion = RundownVersion };
+
+        var result = await _client.ExecuteRundownCommandAsync(effectiveReq, ct).ConfigureAwait(false);
+        if (result.Snapshot != null)
+        {
+            ApplyAuthoritativeRundown(result.Snapshot, allowSameVersionRefresh: result.StatusCode == 409);
+        }
+        return result;
+    }
+
     public async Task RefreshQueueAsync(CancellationToken ct = default)
     {
         if (_disposed) return;
-        var queue = await _client.GetQueueAsync(ct).ConfigureAwait(false);
-        LiveQueue = queue;
-        QueueChanged?.Invoke(queue);
+        await RefreshRundownAsync(ct).ConfigureAwait(false);
+        if (CurrentRundown == null)
+        {
+            var queue = await _client.GetQueueAsync(ct).ConfigureAwait(false);
+            LiveQueue = queue;
+            QueueChanged?.Invoke(queue);
+        }
     }
 
     public async Task RefreshMediaAsync(CancellationToken ct = default)
@@ -182,6 +277,22 @@ public sealed class StudioStateStore : IDisposable
         SchedulesChanged?.Invoke(schedules, events);
     }
 
+    public async Task RefreshFormatClocksAsync(CancellationToken ct = default)
+    {
+        if (_disposed) return;
+        var clocks = await _client.GetFormatClocksAsync(ct).ConfigureAwait(false);
+        FormatClocks = clocks;
+        FormatClocksChanged?.Invoke(clocks);
+    }
+
+    public async Task RefreshStationTimeZoneAsync(CancellationToken ct = default)
+    {
+        if (_disposed) return;
+        var settings = await _client.GetSystemSettingsAsync(ct).ConfigureAwait(false);
+        if (settings.TryGetValue("TimeZoneId", out var tzId) && !string.IsNullOrWhiteSpace(tzId))
+            SetStationTimeZone(tzId);
+    }
+
     public Task RefreshLogsAsync(CancellationToken ct = default) => RefreshLogsInternalAsync(ct);
 
     public async Task RefreshAudioDevicesAsync(CancellationToken ct = default)
@@ -199,7 +310,8 @@ public sealed class StudioStateStore : IDisposable
         try
         {
             var playback = await _client.GetPlaybackLogsAsync(200, ct).ConfigureAwait(false);
-            var today = await _client.GetPlaybackLogsByDateAsync(DateTime.Now.ToString("yyyy-MM-dd"), 400, ct).ConfigureAwait(false);
+            var stationDate = _stationClock.TodayDateString;
+            var today = await _client.GetPlaybackLogsByDateAsync(stationDate, 400, ct).ConfigureAwait(false);
             var activity = await _client.GetActivityLogsAsync(400, ct).ConfigureAwait(false);
             PlaybackLogs = playback;
             TodayPlaybackLogs = today;
@@ -224,11 +336,39 @@ public sealed class StudioStateStore : IDisposable
         }
     }
 
+    private void HandleRundownReceived(RundownSnapshotDto snapshot)
+    {
+        if (_disposed || snapshot == null) return;
+        ApplyAuthoritativeRundown(snapshot, allowSameVersionRefresh: false);
+    }
+
+    private void ApplyAuthoritativeRundown(RundownSnapshotDto snapshot, bool allowSameVersionRefresh)
+    {
+        lock (_rundownLock)
+        {
+            if (snapshot.Version < _rundownVersion)
+                return;
+            if (!allowSameVersionRefresh && CurrentRundown != null && snapshot.Version == _rundownVersion)
+                return;
+
+            _rundownVersion = snapshot.Version;
+            CurrentRundown = snapshot;
+            LiveQueue = snapshot.UpcomingQueue?.ToList() ?? new List<QueueItemDto>();
+        }
+
+        RundownChanged?.Invoke(snapshot);
+        QueueChanged?.Invoke(LiveQueue);
+    }
+
     private void HandleQueueReceived(List<QueueItemDto> queue)
     {
         if (_disposed) return;
         LiveQueue = queue;
         QueueChanged?.Invoke(queue);
+        _ = Task.Run(async () =>
+        {
+            try { await RefreshRundownAsync().ConfigureAwait(false); } catch { }
+        });
     }
 
     private void HandlePlaybackLogged(PlaybackLogDto log)
@@ -258,6 +398,14 @@ public sealed class StudioStateStore : IDisposable
                         break;
                     case "schedules":
                         await RefreshSchedulesAsync().ConfigureAwait(false);
+                        await RefreshStationTimeZoneAsync().ConfigureAwait(false);
+                        await RefreshRundownAsync().ConfigureAwait(false);
+                        break;
+                    case "clocks":
+                        await RefreshFormatClocksAsync().ConfigureAwait(false);
+                        break;
+                    case "settings":
+                        await RefreshStationTimeZoneAsync().ConfigureAwait(false);
                         break;
                     case "reconnect":
                         await RefreshAllAsync().ConfigureAwait(false);
@@ -293,6 +441,7 @@ public sealed class StudioStateStore : IDisposable
         _disposed = true;
         _client.TelemetryReceived -= HandleTelemetryReceived;
         _client.QueueReceived -= HandleQueueReceived;
+        _client.RundownReceived -= HandleRundownReceived;
         _client.PlaybackLogged -= HandlePlaybackLogged;
         _client.DomainStateChanged -= HandleDomainStateChanged;
         _client.ConnectionStateChanged -= HandleConnectionStateChanged;

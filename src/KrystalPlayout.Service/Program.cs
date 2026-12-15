@@ -156,6 +156,8 @@ public sealed class KrystalPlayoutBackgroundWorker : BackgroundService
     private string _lastPushedEventId = string.Empty;
     private int _lastPushedCartCount;
     private int _telemetryPumpActive;
+    private long _lastPushedRundownVersion;
+    private readonly object _rundownPushLock = new();
 
     public KrystalPlayoutBackgroundWorker(
         PlayoutRepository repository,
@@ -194,6 +196,21 @@ public sealed class KrystalPlayoutBackgroundWorker : BackgroundService
             try
             {
                 await _hubContext.Clients.All.SendAsync("QueueUpdated", queue);
+            }
+            catch { }
+        };
+
+        _orchestrator.RundownUpdated += async (_, rundown) =>
+        {
+            try
+            {
+                lock (_rundownPushLock)
+                {
+                    if (rundown.Version <= _lastPushedRundownVersion)
+                        return;
+                    _lastPushedRundownVersion = rundown.Version;
+                }
+                await _hubContext.Clients.All.SendAsync("RundownUpdated", rundown);
             }
             catch { }
         };
@@ -267,6 +284,15 @@ public sealed class KrystalPlayoutBackgroundWorker : BackgroundService
                     var syncRes = await _rtmsAdapter.SynchronizeAsync(stoppingToken);
                     _orchestrator.RtmsSyncStatus = syncRes.StatusMessage;
                     _orchestrator.PendingRtmsSyncCount = syncRes.PendingOutboundCount;
+                    if (syncRes.Success && ((syncRes.RemovedQueueItemIds?.Count ?? 0) > 0 || (syncRes.CancelledEventIds?.Count ?? 0) > 0))
+                    {
+                        await _orchestrator.ReconcileCancelledEventsFromQueueAsync(syncRes.RemovedQueueItemIds, syncRes.CancelledEventIds, stoppingToken);
+                        _orchestrator.NotifyDomainChanged("schedules", null, syncRes.StatusMessage);
+                    }
+                    else if (syncRes.Success && _repository.LastCommittedRundownVersion > _lastPushedRundownVersion)
+                    {
+                        await _orchestrator.PublishRundownSnapshotAsync(stoppingToken);
+                    }
                     await _maintenance.ExecutePeriodicMaintenanceIfDueAsync(stoppingToken);
                 }
             }

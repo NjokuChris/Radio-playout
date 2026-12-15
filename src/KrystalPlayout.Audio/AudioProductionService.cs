@@ -431,6 +431,150 @@ public sealed class AudioProductionService : IAudioProductionService
         }
     }
 
+    /// <summary>
+    /// Renders a sample-accurate isolated 3-track stereo WAV preview (Pre-Cut tail -> Voice Track -> Post-Cut head)
+    /// honoring exact SEG overlap and fade envelopes without interfering with live broadcast playback.
+    /// </summary>
+    public SeguePreviewRenderResultDto RenderSeguePreviewWav(SeguePreviewRenderRequestDto request)
+    {
+        if (string.IsNullOrWhiteSpace(request.VtFilePath) || !File.Exists(request.VtFilePath))
+            return new SeguePreviewRenderResultDto { Ok = false, Message = "Voice track audio file does not exist." };
+
+        const int sampleRate = 44100;
+        const int channels = 2;
+
+        static float[] ReadNormalizedSegmentStereo(string filePath, long startMs, long durationMs)
+        {
+            using var waveStream = BroadcastAudioDecoder.OpenAudioStream(filePath);
+            long totalMs = Math.Max(1, (long)waveStream.TotalTime.TotalMilliseconds);
+            long clampedStart = Math.Clamp(startMs, 0, Math.Max(0, totalMs - 20));
+            long clampedDur = Math.Clamp(durationMs, 50, totalMs - clampedStart);
+            if (clampedStart > 0)
+                waveStream.CurrentTime = TimeSpan.FromMilliseconds(clampedStart);
+
+            var normalized = ActiveDeckChannel.NormalizeFormat(waveStream.ToSampleProvider(), sampleRate, channels);
+            int targetFrames = (int)Math.Max(1, (clampedDur * sampleRate) / 1000L);
+            float[] output = new float[targetFrames * channels];
+            float[] chunk = new float[8192];
+            int filled = 0;
+            while (filled < output.Length)
+            {
+                int toRead = Math.Min(chunk.Length, output.Length - filled);
+                int read = normalized.Read(chunk, 0, toRead);
+                if (read <= 0) break;
+                Array.Copy(chunk, 0, output, filled, read);
+                filled += read;
+            }
+            return filled == output.Length ? output : output[..filled];
+        }
+
+        static void MixWithEnvelope(float[] mixBuf, int destStartFrame, float[] segment, int fadeInMs, int fadeOutMs)
+        {
+            int frames = segment.Length / channels;
+            if (frames <= 0) return;
+            int fadeInFrames = Math.Min(frames, (int)((fadeInMs * (long)sampleRate) / 1000L));
+            int fadeOutFrames = Math.Min(frames, (int)((fadeOutMs * (long)sampleRate) / 1000L));
+
+            for (int f = 0; f < frames; f++)
+            {
+                int destFrame = destStartFrame + f;
+                int destIdx = destFrame * channels;
+                if (destIdx + 1 >= mixBuf.Length) break;
+
+                float gain = 1.0f;
+                if (fadeInFrames > 0 && f < fadeInFrames)
+                    gain *= (float)f / fadeInFrames;
+                if (fadeOutFrames > 0 && f >= frames - fadeOutFrames)
+                    gain *= (float)(frames - f) / fadeOutFrames;
+
+                mixBuf[destIdx] += segment[f * channels] * gain;
+                mixBuf[destIdx + 1] += segment[f * channels + 1] * gain;
+            }
+        }
+
+        try
+        {
+            long prevOverlap = Math.Clamp(request.PrevToVtOverlapMs, 0, 15000);
+            long nextOverlap = Math.Clamp(request.VtToNextOverlapMs, 0, 15000);
+
+            // 1. Optional Pre-Cut tail
+            float[] prevSeg = Array.Empty<float>();
+            long prevSliceMs = 0;
+            if (!string.IsNullOrWhiteSpace(request.PrevFilePath) && File.Exists(request.PrevFilePath))
+            {
+                using var ps = BroadcastAudioDecoder.OpenAudioStream(request.PrevFilePath);
+                long prevTotalMs = Math.Max(1, (long)ps.TotalTime.TotalMilliseconds);
+                long desiredTailMs = Math.Clamp(Math.Max(4500, prevOverlap + 2500), 500, prevTotalMs);
+                long startMs = Math.Max(0, prevTotalMs - desiredTailMs);
+                prevSeg = ReadNormalizedSegmentStereo(request.PrevFilePath, startMs, desiredTailMs);
+                prevSliceMs = (prevSeg.Length / channels) * 1000L / sampleRate;
+            }
+
+            // 2. Voice Track window
+            long vtActualTotalMs;
+            using (var vs = BroadcastAudioDecoder.OpenAudioStream(request.VtFilePath))
+                vtActualTotalMs = Math.Max(100, (long)vs.TotalTime.TotalMilliseconds);
+            long vtStart = Math.Clamp(request.VtStartOffsetMs, 0, Math.Max(0, vtActualTotalMs - 100));
+            long vtEnd = request.VtEndOffsetMs > vtStart && request.VtEndOffsetMs <= vtActualTotalMs
+                ? request.VtEndOffsetMs
+                : vtActualTotalMs;
+            float[] vtSeg = ReadNormalizedSegmentStereo(request.VtFilePath, vtStart, vtEnd - vtStart);
+            long vtSliceMs = (vtSeg.Length / channels) * 1000L / sampleRate;
+
+            // 3. Optional Post-Cut head
+            float[] nextSeg = Array.Empty<float>();
+            long nextSliceMs = 0;
+            if (!string.IsNullOrWhiteSpace(request.NextFilePath) && File.Exists(request.NextFilePath))
+            {
+                using var ns = BroadcastAudioDecoder.OpenAudioStream(request.NextFilePath);
+                long nextTotalMs = Math.Max(1, (long)ns.TotalTime.TotalMilliseconds);
+                long desiredHeadMs = Math.Clamp(Math.Max(4500, nextOverlap + 2500), 500, nextTotalMs);
+                nextSeg = ReadNormalizedSegmentStereo(request.NextFilePath, 0, desiredHeadMs);
+                nextSliceMs = (nextSeg.Length / channels) * 1000L / sampleRate;
+            }
+
+            long vtStartTimelineMs = prevSliceMs > 0
+                ? Math.Max(0, prevSliceMs - Math.Min(prevOverlap, prevSliceMs))
+                : 0;
+            long nextStartTimelineMs = nextSliceMs > 0
+                ? Math.Max(0, vtStartTimelineMs + vtSliceMs - Math.Min(nextOverlap, vtSliceMs))
+                : vtStartTimelineMs + vtSliceMs;
+
+            long totalTimelineMs = Math.Max(prevSliceMs, Math.Max(vtStartTimelineMs + vtSliceMs, nextStartTimelineMs + nextSliceMs));
+            int totalFrames = (int)Math.Max(1, (totalTimelineMs * sampleRate) / 1000L + 1);
+            float[] mix = new float[totalFrames * channels];
+
+            if (prevSeg.Length > 0)
+                MixWithEnvelope(mix, 0, prevSeg, fadeInMs: 60, fadeOutMs: request.PrevFadeOutMs > 0 ? request.PrevFadeOutMs : (int)Math.Min(prevOverlap, 500));
+
+            MixWithEnvelope(mix, (int)((vtStartTimelineMs * sampleRate) / 1000L), vtSeg, request.VtFadeInMs, request.VtFadeOutMs);
+
+            if (nextSeg.Length > 0)
+                MixWithEnvelope(mix, (int)((nextStartTimelineMs * sampleRate) / 1000L), nextSeg, request.NextFadeInMs, fadeOutMs: 250);
+
+            for (int i = 0; i < mix.Length; i++)
+                mix[i] = Math.Clamp(mix[i], -0.98f, 0.98f);
+
+            string outPath = Path.Combine(_stagingDir, $"seg_preview_{DateTime.UtcNow:yyyyMMdd_HHmmss}_{Guid.NewGuid().ToString("N")[..6]}.wav");
+            using (var writer = new WaveFileWriter(outPath, WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels)))
+            {
+                writer.WriteSamples(mix, 0, mix.Length);
+            }
+
+            return new SeguePreviewRenderResultDto
+            {
+                Ok = true,
+                Message = $"Rendered 3-track SEG preview ({totalTimelineMs / 1000.0:F1}s).",
+                PreviewFilePath = outPath,
+                DurationMs = totalTimelineMs
+            };
+        }
+        catch (Exception ex)
+        {
+            return new SeguePreviewRenderResultDto { Ok = false, Message = $"Failed to render 3-track SEG preview: {ex.Message}" };
+        }
+    }
+
     public void Dispose()
     {
         lock (_lock)

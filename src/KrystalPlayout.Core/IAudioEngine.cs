@@ -97,7 +97,7 @@ public interface IAudioEngine : IAsyncDisposable, IDisposable
     /// Loads and starts playing a queue item on the primary deck, or crossfades from the active deck if crossfade is requested.
     /// Returns the unique PlaybackEventId.
     /// </summary>
-    Task<string> PlayItemAsync(QueueItemDto item, bool crossfadeFromActive = false, int? customCrossfadeMs = null, CancellationToken cancellationToken = default);
+    Task<string> PlayItemAsync(QueueItemDto item, bool crossfadeFromActive = false, int? customCrossfadeMs = null, int? outgoingFadeOutMs = null, CancellationToken cancellationToken = default);
 
     Task PauseAsync(CancellationToken cancellationToken = default);
     Task ResumeAsync(CancellationToken cancellationToken = default);

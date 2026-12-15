@@ -1,8 +1,8 @@
 {
   "version": 2,
-  "dgSpecHash": "KOv8eQRDVis=",
+  "dgSpecHash": "yE1RpDr11Q8=",
   "success": true,
-  "projectFilePath": "c:\\projects\\radio_playout\\tests\\KrystalPlayout.Scheduler.Tests\\KrystalPlayout.Scheduler.Tests.csproj",
+  "projectFilePath": "C:\\projects\\radio_playout\\tests\\KrystalPlayout.Scheduler.Tests\\KrystalPlayout.Scheduler.Tests.csproj",
   "expectedPackageFiles": [
     "C:\\Users\\CHRIS\\.nuget\\packages\\microsoft.codecoverage\\17.11.1\\microsoft.codecoverage.17.11.1.nupkg.sha512",
     "C:\\Users\\CHRIS\\.nuget\\packages\\microsoft.data.sqlite\\8.0.10\\microsoft.data.sqlite.8.0.10.nupkg.sha512",

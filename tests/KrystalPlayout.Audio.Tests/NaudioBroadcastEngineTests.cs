@@ -365,6 +365,94 @@ public sealed class NaudioBroadcastEngineTests : IDisposable
         Assert.False(st.IsRecording);
     }
 
+    [Fact]
+    public async Task P22B_StartPrelistenRawFile_SeekStopAndCartwall_RemainStrictlyIsolatedFromMainOnAirDeck()
+    {
+        string mainWav = Path.Combine(_testMediaDir, "p22b_main.wav");
+        string cartWav = Path.Combine(_testMediaDir, "p22b_cart.wav");
+        string unsavedTakeWav = Path.Combine(_testMediaDir, "p22b_unsaved_take.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(mainWav, durationMs: 6000, frequencyHz: 440);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(cartWav, durationMs: 6000, frequencyHz: 660);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(unsavedTakeWav, durationMs: 5000, frequencyHz: 880);
+
+        await using var engine = new NaudioBroadcastEngine();
+        await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+
+        await engine.PlayItemAsync(new QueueItemDto { Id = "P22B-MAIN", MediaId = "M-P22B", Title = "Main OnAir", FilePath = mainWav, DurationMs = 6000 });
+        Assert.True(await engine.TriggerCartAsync(new CartWallItemDto { Id = "P22B-CART", Label = "Jingle", FilePath = cartWav, DurationMs = 6000 }));
+
+        // Preview an unsaved Audio Editor / Voice Tracker file on isolated PFL bus
+        var tempTakeMedia = new MediaItemDto { Id = "VT-PREVIEW-TEST", Title = "Unsaved Take", FilePath = unsavedTakeWav, DurationMs = 5000 };
+        await engine.StartPrelistenAsync(tempTakeMedia, startAtMs: 500);
+
+        Assert.Equal(PlaybackStatus.Playing, engine.GetPrelistenStatus().Status);
+        Assert.Equal(PlaybackStatus.Playing, engine.Status);
+        Assert.Equal("P22B-MAIN", engine.CurrentItem?.Id);
+        Assert.Single(engine.GetActiveCartPlaybacks());
+
+        // Scrub and stop PFL without touching On-Air or Cartwall
+        await engine.SeekPrelistenAsync(1500);
+        await engine.StopPrelistenAsync();
+        Assert.Equal(PlaybackStatus.Stopped, engine.GetPrelistenStatus().Status);
+        Assert.Equal(PlaybackStatus.Playing, engine.Status);
+        Assert.Equal("P22B-MAIN", engine.CurrentItem?.Id);
+        Assert.Single(engine.GetActiveCartPlaybacks());
+
+        // Re-open PFL preview, then StopAllCarts — neither Main On-Air nor PFL may stop
+        await engine.StartPrelistenAsync(tempTakeMedia, startAtMs: 0);
+        await engine.StopAllCartsAsync();
+        Assert.Empty(engine.GetActiveCartPlaybacks());
+        Assert.Equal(PlaybackStatus.Playing, engine.Status);
+        Assert.Equal(PlaybackStatus.Playing, engine.GetPrelistenStatus().Status);
+    }
+
+    [Fact]
+    public async Task Mvp_RenderSeguePreviewWav_AndOutgoingFadeOutOverride_WorkCleanly()
+    {
+        string prevWav = Path.Combine(_testMediaDir, "mvp_prev.wav");
+        string vtWav = Path.Combine(_testMediaDir, "mvp_vt.wav");
+        string nextWav = Path.Combine(_testMediaDir, "mvp_next.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(prevWav, durationMs: 5000, frequencyHz: 330);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(vtWav, durationMs: 3000, frequencyHz: 550);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(nextWav, durationMs: 5000, frequencyHz: 440);
+
+        using var prod = new AudioProductionService(_testMediaDir);
+        var rendered = prod.RenderSeguePreviewWav(new SeguePreviewRenderRequestDto
+        {
+            PrevFilePath = prevWav,
+            VtFilePath = vtWav,
+            NextFilePath = nextWav,
+            VtStartOffsetMs = 0,
+            VtEndOffsetMs = 3000,
+            VtDurationMs = 3000,
+            PrevToVtOverlapMs = 1000,
+            VtToNextOverlapMs = 800,
+            PrevFadeOutMs = 1200,
+            VtFadeInMs = 200,
+            VtFadeOutMs = 300,
+            NextFadeInMs = 400,
+            Title = "MVP 3-Track Test"
+        });
+
+        Assert.True(rendered.Ok);
+        Assert.True(File.Exists(rendered.PreviewFilePath));
+        Assert.True(rendered.DurationMs > 3000);
+
+        await using var engine = new NaudioBroadcastEngine();
+        await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+
+        var insp = engine.InspectMediaFile(rendered.PreviewFilePath);
+        Assert.True(insp.IsValid);
+        Assert.Equal(2, insp.Channels);
+
+        await engine.PlayItemAsync(new QueueItemDto { Id = "MVP-1", MediaId = "M-1", Title = "Pre-Cut", FilePath = prevWav, DurationMs = 5000 });
+        await engine.PlayItemAsync(new QueueItemDto { Id = "MVP-2", MediaId = "M-2", Title = "VT", FilePath = vtWav, DurationMs = 3000, FadeInMs = 200 },
+            crossfadeFromActive: true, customCrossfadeMs: 1000, outgoingFadeOutMs: 1200);
+
+        Assert.Equal("MVP-2", engine.CurrentItem?.Id);
+        Assert.Equal(PlaybackStatus.Crossfading, engine.Status);
+    }
+
     public void Dispose()
     {
         try

@@ -413,6 +413,45 @@ public sealed class BroadcastScheduleEvaluatorTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task Step1_SchedulePauseAndHourPointEdit_CancelsObsoleteScheduledEventsWithoutExceptions()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string wav = Path.Combine(_tempDir, "cancel_sched.wav");
+        await File.WriteAllBytesAsync(wav, new byte[128]);
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "AD-ED", MediaNumber = "ADV-ED", Title = "Edited Spot", CategoryId = 2, FilePath = wav, DurationMs = 30000 });
+
+        var sch = new ScheduleDto
+        {
+            Id = "SCH-ED-1", Name = "Editable Campaign", ScheduleType = "Commercial", MediaId = "AD-ED",
+            StartDate = "2026-12-01", EndDate = "2026-12-31",
+            DaysOfWeek = new() { "Mon" }, HourPoints = new() { "10:00", "12:00" }, Priority = 1, Status = "active"
+        };
+        await _repo.UpsertScheduleAsync(sch);
+
+        var day = new DateTime(2026, 12, 14, 9, 0, 0); // Monday
+        var initial = await _evaluator.MaterializeDailyScheduleEventsAsync(day);
+        Assert.Equal(2, initial.Count);
+        Assert.All(initial, e => Assert.Equal(PlaybackRecordStatus.Scheduled, e.ExecutionStatus));
+
+        // Direct hour_points edit without creating any schedule_exceptions
+        await _repo.UpsertScheduleAsync(sch with { HourPoints = new() { "10:00" } });
+        var afterHourEdit = await _evaluator.MaterializeDailyScheduleEventsAsync(day);
+        Assert.Equal(PlaybackRecordStatus.Scheduled, afterHourEdit.Single(e => e.ScheduledTime == "10:00").ExecutionStatus);
+        Assert.Equal(PlaybackRecordStatus.Skipped, afterHourEdit.Single(e => e.ScheduledTime == "12:00").ExecutionStatus);
+
+        // Pausing the schedule cancels remaining unaired Scheduled events cleanly
+        await _repo.UpsertScheduleAsync(sch with { HourPoints = new() { "10:00" }, Status = "paused" });
+        var afterPause = await _evaluator.MaterializeDailyScheduleEventsAsync(day);
+        Assert.All(afterPause, e => Assert.Equal(PlaybackRecordStatus.Skipped, e.ExecutionStatus));
+
+        // Re-activating re-opens the unlogged slot without duplicating schedule_events rows
+        await _repo.UpsertScheduleAsync(sch with { HourPoints = new() { "10:00" }, Status = "active" });
+        var afterResume = await _evaluator.MaterializeDailyScheduleEventsAsync(day);
+        Assert.Equal(2, afterResume.Count);
+        Assert.Equal(PlaybackRecordStatus.Scheduled, afterResume.Single(e => e.ScheduledTime == "10:00").ExecutionStatus);
+    }
+
     public void Dispose()
     {
         _repo.Dispose();

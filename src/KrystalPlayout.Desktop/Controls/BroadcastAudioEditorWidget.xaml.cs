@@ -188,18 +188,18 @@ public partial class BroadcastAudioEditorWidget : UserControl
         PropYearBox.Text = m.Year?.ToString() ?? string.Empty;
         PropGainBox.Text = m.TrackGainDb.ToString("F1", CultureInfo.InvariantCulture);
         PropCustomFieldsBox.Text = m.CustomFieldsJson;
-        PropCreatedText.Text = _isNewUnsaved ? "Created: (Not yet saved)" : $"Created: {m.CreatedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
-        PropModifiedText.Text = _isNewUnsaved ? "Last Modified: --" : $"Last Modified: {m.UpdatedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
+        PropCreatedText.Text = _isNewUnsaved ? "Created: (Not yet saved)" : $"Created: {BroadcastDisplayHelper.FormatStationDateTime(m.CreatedAtUtc, _store)}";
+        PropModifiedText.Text = _isNewUnsaved ? "Last Modified: --" : $"Last Modified: {BroadcastDisplayHelper.FormatStationDateTime(m.UpdatedAtUtc, _store)}";
 
         CueInSecBox.Text = (m.CueInMs / 1000.0).ToString("F2", CultureInfo.InvariantCulture);
         IntroSecBox.Text = (m.IntroMs / 1000.0).ToString("F2", CultureInfo.InvariantCulture);
         long effectiveEom = m.EomMs > 0 ? m.EomMs : (m.CueOutMs > 0 ? m.CueOutMs : m.DurationMs);
         EomSecBox.Text = (effectiveEom / 1000.0).ToString("F2", CultureInfo.InvariantCulture);
 
-        RestStartDatePicker.SelectedDate = m.StartDateUtc?.ToLocalTime();
-        RestStartTimeBox.Text = m.StartDateUtc.HasValue ? m.StartDateUtc.Value.ToLocalTime().ToString("HH:mm") : "00:00";
-        RestEndDatePicker.SelectedDate = m.StopDateUtc?.ToLocalTime();
-        RestEndTimeBox.Text = m.StopDateUtc.HasValue ? m.StopDateUtc.Value.ToLocalTime().ToString("HH:mm") : "23:59";
+        RestStartDatePicker.SelectedDate = m.StartDateUtc.HasValue ? BroadcastDisplayHelper.ConvertToStationLocal(m.StartDateUtc.Value, _store) : null;
+        RestStartTimeBox.Text = m.StartDateUtc.HasValue ? BroadcastDisplayHelper.FormatStationDateTime(m.StartDateUtc.Value, _store, "HH:mm") : "00:00";
+        RestEndDatePicker.SelectedDate = m.StopDateUtc.HasValue ? BroadcastDisplayHelper.ConvertToStationLocal(m.StopDateUtc.Value, _store) : null;
+        RestEndTimeBox.Text = m.StopDateUtc.HasValue ? BroadcastDisplayHelper.FormatStationDateTime(m.StopDateUtc.Value, _store, "HH:mm") : "23:59";
         HourlyRestSummaryText.Text = string.IsNullOrWhiteSpace(_hourlyRestrictionsJson)
             ? "All days / hours permitted (no hourly restrictions configured)"
             : $"Configured hourly dayparts ({_hourlyRestrictionsJson.Split(',').Length} rule(s))";
@@ -353,7 +353,7 @@ public partial class BroadcastAudioEditorWidget : UserControl
                 }
 
                 string previewTitle = string.IsNullOrWhiteSpace(PropTitleBox.Text)
-                    ? Path.GetFileNameWithoutExtension(_workingAsset.FilePath)
+                    ? System.IO.Path.GetFileNameWithoutExtension(_workingAsset.FilePath)
                     : PropTitleBox.Text.Trim();
                 var res = await _client.StartPrelistenFileWithResultAsync(_workingAsset.FilePath, previewTitle, _workingAsset.DurationMs, _cursorMs);
                 if (!res.Ok)
@@ -619,6 +619,36 @@ public partial class BroadcastAudioEditorWidget : UserControl
         EditorStatusFooter.Text = $"✔ Staged imported file '{System.IO.Path.GetFileName(dlg.FileName)}'. Click Save Asset to commit.";
     }
 
+    internal void StageWorkingAudioFile(string filePath, long durationMs = 0)
+    {
+        if (_workingAsset == null || string.IsNullOrWhiteSpace(filePath)) return;
+        _workingAsset = _workingAsset with
+        {
+            FilePath = filePath,
+            OriginalFilename = System.IO.Path.GetFileName(filePath),
+            DurationMs = durationMs > 0 ? durationMs : _workingAsset.DurationMs,
+            IsMissing = false
+        };
+    }
+
+    internal IReadOnlyList<RotatorMemberDto> RotatorMembers => _rotatorMembers;
+
+    internal void AddRotatorMember(MediaItemDto chosen)
+    {
+        _rotatorMembers.Add(new RotatorMemberDto
+        {
+            MemberMediaId = chosen.Id,
+            MemberTitle = chosen.Title,
+            MemberArtist = chosen.Artist,
+            MemberMediaNumber = chosen.MediaNumber,
+            MemberDurationMs = chosen.DurationMs,
+            SortOrder = _rotatorMembers.Count,
+            IsEnabled = true
+        });
+        RotatorMembersListBox.ItemsSource = null;
+        RotatorMembersListBox.ItemsSource = _rotatorMembers;
+    }
+
     private async void ToolNormalizeBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_client == null || _workingAsset == null || string.IsNullOrWhiteSpace(_workingAsset.FilePath)) return;
@@ -669,18 +699,7 @@ public partial class BroadcastAudioEditorWidget : UserControl
 
         if (win.ShowDialog() == true && lb.SelectedItem is MediaItemDto chosen)
         {
-            _rotatorMembers.Add(new RotatorMemberDto
-            {
-                MemberMediaId = chosen.Id,
-                MemberTitle = chosen.Title,
-                MemberArtist = chosen.Artist,
-                MemberMediaNumber = chosen.MediaNumber,
-                MemberDurationMs = chosen.DurationMs,
-                SortOrder = _rotatorMembers.Count,
-                IsEnabled = true
-            });
-            RotatorMembersListBox.ItemsSource = null;
-            RotatorMembersListBox.ItemsSource = _rotatorMembers;
+            AddRotatorMember(chosen);
         }
     }
 
@@ -792,8 +811,9 @@ public partial class BroadcastAudioEditorWidget : UserControl
             mediaNum = $"{prefix}-{Random.Shared.Next(1000, 9999)}";
         }
 
-        DateTime? startUtc = CombineLocalDateAndTimeToUtc(RestStartDatePicker.SelectedDate, RestStartTimeBox.Text, defaultEndOfDay: false);
-        DateTime? stopUtc = CombineLocalDateAndTimeToUtc(RestEndDatePicker.SelectedDate, RestEndTimeBox.Text, defaultEndOfDay: true);
+        string? stationTzId = _store?.StationTimeZoneId;
+        DateTime? startUtc = CombineLocalDateAndTimeToUtc(RestStartDatePicker.SelectedDate, RestStartTimeBox.Text, defaultEndOfDay: false, stationTzId);
+        DateTime? stopUtc = CombineLocalDateAndTimeToUtc(RestEndDatePicker.SelectedDate, RestEndTimeBox.Text, defaultEndOfDay: true, stationTzId);
 
         var toSave = _workingAsset with
         {
@@ -844,7 +864,7 @@ public partial class BroadcastAudioEditorWidget : UserControl
         }
     }
 
-    internal static DateTime? CombineLocalDateAndTimeToUtc(DateTime? selectedDate, string? hhmmText, bool defaultEndOfDay)
+    internal static DateTime? CombineLocalDateAndTimeToUtc(DateTime? selectedDate, string? hhmmText, bool defaultEndOfDay, string? stationTimeZoneId = null)
     {
         if (!selectedDate.HasValue) return null;
         TimeSpan time = defaultEndOfDay ? new TimeSpan(23, 59, 0) : TimeSpan.Zero;
@@ -854,8 +874,9 @@ public partial class BroadcastAudioEditorWidget : UserControl
         {
             time = parsed;
         }
-        var local = DateTime.SpecifyKind(selectedDate.Value.Date.Add(time), DateTimeKind.Local);
-        return local.ToUniversalTime();
+        var stationLocal = DateTime.SpecifyKind(selectedDate.Value.Date.Add(time), DateTimeKind.Unspecified);
+        var stationClock = new StationClock(stationTimeZoneId);
+        return stationClock.ConvertStationLocalToUtc(stationLocal);
     }
 
     private static long ParseSecMs(string text, long fallbackMs, long maxMs)

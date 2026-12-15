@@ -1,8 +1,8 @@
 {
   "version": 2,
-  "dgSpecHash": "9Pl7Z9Dg1Xw=",
+  "dgSpecHash": "lDmf8/J0jlM=",
   "success": true,
-  "projectFilePath": "c:\\projects\\radio_playout\\tests\\KrystalPlayout.Audio.Tests\\KrystalPlayout.Audio.Tests.csproj",
+  "projectFilePath": "C:\\projects\\radio_playout\\tests\\KrystalPlayout.Audio.Tests\\KrystalPlayout.Audio.Tests.csproj",
   "expectedPackageFiles": [
     "C:\\Users\\CHRIS\\.nuget\\packages\\microsoft.codecoverage\\17.11.1\\microsoft.codecoverage.17.11.1.nupkg.sha512",
     "C:\\Users\\CHRIS\\.nuget\\packages\\microsoft.extensions.dependencyinjection.abstractions\\8.0.2\\microsoft.extensions.dependencyinjection.abstractions.8.0.2.nupkg.sha512",

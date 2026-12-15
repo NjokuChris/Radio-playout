@@ -85,6 +85,7 @@ public partial class BroadcastVoiceTrackerWidget : UserControl
             _store.QueueChanged -= OnStoreQueueChanged;
             _store.MediaLibraryChanged -= OnStoreMediaLibraryChanged;
             _store.StationNameChanged -= OnStoreStationNameChanged;
+            _store.OperatorSessionChanged -= OnStoreOperatorSessionChanged;
         }
 
         _store = store;
@@ -92,6 +93,7 @@ public partial class BroadcastVoiceTrackerWidget : UserControl
         _stationName = string.IsNullOrWhiteSpace(store.StationName) ? "Krystal 99.5 FM" : store.StationName.Trim();
         _destinationStation = _stationName;
         _currentRole = store.CurrentRole;
+        _store.OperatorSessionChanged += OnStoreOperatorSessionChanged;
         HeaderStationText.Text = _stationName.ToUpperInvariant();
         DistStationBox.Text = _stationName;
         DistributionQuickText.Text = $"Dest: {_destinationStation}";
@@ -111,6 +113,9 @@ public partial class BroadcastVoiceTrackerWidget : UserControl
 
         _ = LoadInputDevicesAsync();
     }
+
+    private void OnStoreOperatorSessionChanged(string _, string __, UserRole role) =>
+        Dispatcher.BeginInvoke(() => _currentRole = role);
 
     private void WireEmbeddedCartwallEventsOnce()
     {
@@ -294,7 +299,7 @@ public partial class BroadcastVoiceTrackerWidget : UserControl
         ProductionWorkspaceGrid.Visibility = Visibility.Visible;
 
         VtTitleBox.Text = string.IsNullOrWhiteSpace(_loadedSession?.Title) ? _currentVtEntry.Title : _loadedSession!.Title;
-        HeaderPlaylistText.Text = $"Today (On-Air) • {DateTime.Now:yyyy-MM-dd}";
+        HeaderPlaylistText.Text = $"Today (On-Air) • {(_store?.GetStationNow() ?? DateTime.Now):yyyy-MM-dd}";
         HeaderSubtitleText.Text = $"Editing Slot #{_currentVtEntry.Position} — {VtTitleBox.Text}";
 
         PopulateAdjacentAssetCards();
@@ -572,7 +577,8 @@ public partial class BroadcastVoiceTrackerWidget : UserControl
         if (_client == null) return;
         if (_state == VoiceTrackSessionState.Previewing)
         {
-            await _client.StopPrelistenAsync();
+            var stopped = await _client.StopPrelistenAsync();
+            if (stopped != null) _store?.UpdatePrelistenStatus(stopped);
             BluePreviewBtnText.Text = "PREVIEW";
             SetState(_hasUnsavedTake ? VoiceTrackSessionState.Completed : VoiceTrackSessionState.Saved);
             WorkflowFeedbackText.Text = "Preview stopped.";
@@ -588,11 +594,22 @@ public partial class BroadcastVoiceTrackerWidget : UserControl
         var res = await _client.StartPrelistenFileAsync(_activeRecordingPath, VtTitleBox.Text.Trim(), _recordedDurationMs, _workingTransition.VtStartOffsetMs);
         if (res != null)
         {
+            _store?.UpdatePrelistenStatus(res);
             SetState(VoiceTrackSessionState.Previewing);
             BluePreviewBtnText.Text = "STOP PFL";
             WorkflowFeedbackText.Text = $"🎧 Previewing '{VtTitleBox.Text.Trim()}' on isolated PFL/Cue output (On-Air untouched).";
         }
     }
+
+    internal void StageRecordedTakeForTest(string filePath, long durationMs)
+    {
+        _activeRecordingPath = filePath;
+        _recordedDurationMs = durationMs;
+        _hasUnsavedTake = true;
+        SetState(VoiceTrackSessionState.Completed);
+    }
+
+    internal Task<bool> TriggerSaveForTestAsync() => SaveCurrentVoiceTrackAsync();
 
     private async void PlayPreCutCompletelyBtn_Click(object sender, RoutedEventArgs e)
     {
@@ -1084,16 +1101,49 @@ public partial class BroadcastVoiceTrackerWidget : UserControl
     private async void SegPreviewBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_client == null || !HasPlayableTake()) return;
+
         long.TryParse(SegVtStartBox.Text, out long vs);
-        var res = await _client.StartPrelistenFileWithResultAsync(_activeRecordingPath, VtTitleBox.Text.Trim(), _recordedDurationMs, Math.Max(0, vs));
+        long.TryParse(SegVtEndBox.Text, out long ve);
+        long.TryParse(SegPrevToVtBox.Text, out long p2v);
+        long.TryParse(SegVtToNextBox.Text, out long v2n);
+        int.TryParse(SegVtFadeInBox.Text, out int vfi);
+        int.TryParse(SegVtFadeOutBox.Text, out int vfo);
+        int.TryParse(SegPrevFadeOutBox.Text, out int pfo);
+        int.TryParse(SegNextFadeInBox.Text, out int nfi);
+
+        var segueReq = new SeguePreviewRenderRequestDto
+        {
+            PrevFilePath = _prevMedia?.FilePath ?? _prevEntry?.FilePath,
+            VtFilePath = _activeRecordingPath,
+            NextFilePath = _nextMedia?.FilePath ?? _nextEntry?.FilePath,
+            VtStartOffsetMs = Math.Max(0, vs),
+            VtEndOffsetMs = Math.Max(0, ve),
+            VtDurationMs = _recordedDurationMs,
+            PrevToVtOverlapMs = Math.Clamp(p2v, 0, 15000),
+            VtToNextOverlapMs = Math.Clamp(v2n, 0, 15000),
+            PrevFadeOutMs = Math.Clamp(pfo, 0, 10000),
+            VtFadeInMs = Math.Clamp(vfi, 0, 10000),
+            VtFadeOutMs = Math.Clamp(vfo, 0, 10000),
+            NextFadeInMs = Math.Clamp(nfi, 0, 10000),
+            Title = $"SEG Preview: {VtTitleBox.Text.Trim()}"
+        };
+
+        var res = await _client.StartPrelistenSegueWithResultAsync(segueReq);
         if (!res.Ok)
         {
-            WorkflowFeedbackText.Text = $"⚠ Preview failed: {res.Message}";
-            return;
+            // Graceful fallback to solo VT preview if 3-track file read failed
+            res = await _client.StartPrelistenFileWithResultAsync(_activeRecordingPath, VtTitleBox.Text.Trim(), _recordedDurationMs, Math.Max(0, vs));
+            if (!res.Ok)
+            {
+                WorkflowFeedbackText.Text = $"⚠ Preview failed: {res.Message}";
+                return;
+            }
         }
+
         if (res.Data != null) _store?.UpdatePrelistenStatus(res.Data);
         SetState(VoiceTrackSessionState.Previewing);
         BluePreviewBtnText.Text = "STOP PFL";
+        WorkflowFeedbackText.Text = $"🎧 Previewing 3-track SEG on isolated PFL ({segueReq.PrevToVtOverlapMs} ms / {segueReq.VtToNextOverlapMs} ms)...";
     }
 
     // ================= DISTRIBUTION OVERRIDE =================
@@ -1240,7 +1290,7 @@ public partial class BroadcastVoiceTrackerWidget : UserControl
         {
             VersionBadge.Visibility = Visibility.Visible;
             VersionBadgeText.Text = $"v{_loadedSession.ActiveVersionNumber}";
-            VersionHistorySummaryText.Text = $"Saved versions: {_loadedSession.Versions.Count} • Last saved {_loadedSession.UpdatedAtUtc.ToLocalTime():HH:mm:ss}";
+            VersionHistorySummaryText.Text = $"Saved versions: {_loadedSession.Versions.Count} • Last saved {BroadcastDisplayHelper.FormatStationDateTime(_loadedSession.UpdatedAtUtc, _store, "HH:mm:ss")}";
         }
         else
         {

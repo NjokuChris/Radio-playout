@@ -650,3 +650,4 @@ C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\
 C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\win-x64\KrystalPlayout.Service.pdb
 C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\win-x64\KrystalPlayout.Service.genruntimeconfig.cache
 C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\win-x64\ref\KrystalPlayout.Service.dll
+c:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\win-x64\KrystalPlayout.Service.sourcelink.json

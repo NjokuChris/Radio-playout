@@ -34,16 +34,28 @@ public sealed class BroadcastScheduleEvaluator
     public Task<List<ScheduleEventDto>> MaterializeDailyScheduleEventsAsync(DateTime stationLocalNow, CancellationToken ct = default)
     {
         var evalZone = _stationClock.CurrentTimeZone;
-        return MaterializeDailyScheduleEventsInternalAsync(stationLocalNow, evalZone, ct);
+        return MaterializeDailyScheduleEventsInternalAsync(stationLocalNow, evalZone, removedQueueIds: null, cancelledEventIds: null, ct);
+    }
+
+    public async Task<(List<ScheduleEventDto> Events, ScheduleCancellationResult Cancellation)> MaterializeDailyScheduleEventsWithReconciliationAsync(
+        DateTime stationLocalNow,
+        CancellationToken ct = default)
+    {
+        var evalZone = _stationClock.CurrentTimeZone;
+        var cancelledEventIds = new List<string>();
+        var removedQueueIds = new List<string>();
+        var events = await MaterializeDailyScheduleEventsInternalAsync(stationLocalNow, evalZone, removedQueueIds, cancelledEventIds, ct);
+        return (events, new ScheduleCancellationResult(cancelledEventIds, removedQueueIds));
     }
 
     private async Task<List<ScheduleEventDto>> MaterializeDailyScheduleEventsInternalAsync(
         DateTime stationLocalNow,
         TimeZoneInfo evalZone,
+        List<string>? removedQueueIds = null,
+        List<string>? cancelledEventIds = null,
         CancellationToken ct = default)
     {
         string targetDate = stationLocalNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-        string dayOfWeek3 = stationLocalNow.ToString("ddd", CultureInfo.InvariantCulture); // Mon, Tue, etc.
 
         var schedules = await _repository.GetSchedulesAsync(ct);
         var exceptionsBySchedule = (await _repository.GetScheduleExceptionsForDateAsync(targetDate, ct))
@@ -52,69 +64,20 @@ public sealed class BroadcastScheduleEvaluator
 
         foreach (var sch in schedules)
         {
-            if (!string.Equals(sch.Status, "active", StringComparison.OrdinalIgnoreCase))
+            exceptionsBySchedule.TryGetValue(sch.Id, out var dayExceptions);
+            var validTimes = StationClock.ComputeEffectiveScheduleHourPointsForDate(sch, stationLocalNow, dayExceptions);
+
+            string cancelReason = !string.Equals(sch.Status, "active", StringComparison.OrdinalIgnoreCase)
+                ? $"Schedule status changed to '{sch.Status}'"
+                : "Cancelled/shifted by schedule update or exception";
+            var cancelRes = await _repository.CancelObsoleteScheduledEventsForDateAsync(sch.Id, targetDate, validTimes, cancelReason, ct);
+            if (cancelledEventIds != null && cancelRes.CancelledEventIds.Count > 0)
+                cancelledEventIds.AddRange(cancelRes.CancelledEventIds);
+            if (removedQueueIds != null && cancelRes.RemovedQueueItemIds.Count > 0)
+                removedQueueIds.AddRange(cancelRes.RemovedQueueItemIds);
+
+            if (validTimes.Count == 0)
                 continue;
-
-            if (string.CompareOrdinal(targetDate, sch.StartDate) < 0 || string.CompareOrdinal(targetDate, sch.EndDate) > 0)
-                continue;
-
-            if (sch.DaysOfWeek.Count > 0 && !sch.DaysOfWeek.Any(d => d.StartsWith(dayOfWeek3, StringComparison.OrdinalIgnoreCase)))
-                continue;
-
-            if (!StationClock.DateMatchesWeeksOfMonth(stationLocalNow, sch.WeeksOfMonth))
-                continue;
-
-            // Compute effective hour points for targetDate by layering per-date RTMS exceptions without mutating master schedule
-            List<string> effectiveHours = new(sch.HourPoints);
-            if (exceptionsBySchedule.TryGetValue(sch.Id, out var dayExceptions) && dayExceptions.Count > 0)
-            {
-                foreach (var ex in dayExceptions)
-                {
-                    if (ex.HourPointsOverride != null)
-                    {
-                        effectiveHours = new List<string>(ex.HourPointsOverride);
-                    }
-                    else
-                    {
-                        string exType = (ex.ExceptionType ?? string.Empty).Trim().ToLowerInvariant();
-                        if (exType is "cancel" or "cancelled" or "deleted")
-                        {
-                            if (!string.IsNullOrWhiteSpace(ex.OriginalTime))
-                            {
-                                string normOrig = NormalizeTimeHhMm(ex.OriginalTime);
-                                effectiveHours.RemoveAll(h => string.Equals(NormalizeTimeHhMm(h), normOrig, StringComparison.Ordinal));
-                            }
-                            else
-                            {
-                                effectiveHours.Clear();
-                            }
-                        }
-                        else if (exType is "shift" or "moved" or "override" && !string.IsNullOrWhiteSpace(ex.NewTime))
-                        {
-                            if (!string.IsNullOrWhiteSpace(ex.OriginalTime))
-                            {
-                                string normOrig = NormalizeTimeHhMm(ex.OriginalTime);
-                                effectiveHours.RemoveAll(h => string.Equals(NormalizeTimeHhMm(h), normOrig, StringComparison.Ordinal));
-                            }
-                            string normNew = NormalizeTimeHhMm(ex.NewTime);
-                            if (TimeSpan.TryParseExact(normNew, @"hh\:mm", CultureInfo.InvariantCulture, out _) &&
-                                !effectiveHours.Any(h => string.Equals(NormalizeTimeHhMm(h), normNew, StringComparison.Ordinal)))
-                            {
-                                effectiveHours.Add(normNew);
-                            }
-                        }
-                    }
-                }
-            }
-
-            var validTimes = new HashSet<string>(
-                effectiveHours.Select(NormalizeTimeHhMm).Where(t => TimeSpan.TryParseExact(t, @"hh\:mm", CultureInfo.InvariantCulture, out _)),
-                StringComparer.Ordinal);
-
-            if (exceptionsBySchedule.ContainsKey(sch.Id))
-            {
-                await _repository.CancelObsoleteScheduledEventsForDateAsync(sch.Id, targetDate, validTimes, ct);
-            }
 
             foreach (var normTime in validTimes)
             {
@@ -150,14 +113,16 @@ public sealed class BroadcastScheduleEvaluator
     /// Evaluates due and overdue schedule events at the given timestamp.
     /// Marks expired events (beyond grace period) as Missed, and returns executable events ordered by Priority DESC, ScheduledTime ASC.
     /// </summary>
-    public async Task<List<ResolvedScheduledAction>> EvaluateDueEventsAsync(
+    public async Task<List<ResolvedScheduledAction>> EvaluateDueEventsWithReconciliationAsync(
         DateTime stationLocalNow,
         OperatingMode currentOperatingMode,
         bool isLiveInputActive,
+        List<string>? removedQueueIds,
+        List<string>? cancelledEventIds,
         CancellationToken ct = default)
     {
         var cycleSnapshot = _stationClock.CaptureSnapshot();
-        var todayEvents = await MaterializeDailyScheduleEventsInternalAsync(stationLocalNow, cycleSnapshot.Zone, ct);
+        var todayEvents = await MaterializeDailyScheduleEventsInternalAsync(stationLocalNow, cycleSnapshot.Zone, removedQueueIds, cancelledEventIds, ct);
         var schedulesById = (await _repository.GetSchedulesAsync(ct)).ToDictionary(s => s.Id, s => s);
         var mediaById = (await _repository.GetMediaLibraryAsync(ct: ct)).ToDictionary(m => m.Id, m => m);
         var playlistsById = (await _repository.GetPlaylistsAsync(ct)).ToDictionary(p => p.Id, p => p);
@@ -276,8 +241,16 @@ public sealed class BroadcastScheduleEvaluator
         return actions
             .OrderBy(a => a.Event.Priority)
             .ThenBy(a => a.Event.ScheduledTime, StringComparer.Ordinal)
+            .ThenBy(a => a.Event.Id, StringComparer.Ordinal)
             .ToList();
     }
+
+    public Task<List<ResolvedScheduledAction>> EvaluateDueEventsAsync(
+        DateTime stationLocalNow,
+        OperatingMode currentOperatingMode,
+        bool isLiveInputActive,
+        CancellationToken ct = default) =>
+        EvaluateDueEventsWithReconciliationAsync(stationLocalNow, currentOperatingMode, isLiveInputActive, null, null, ct);
 
     public async Task<PriorityOneConflictMode> GetPriorityOneConflictModeAsync(CancellationToken ct = default)
     {

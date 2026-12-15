@@ -171,19 +171,28 @@ public partial class BroadcastCartwallWidget : UserControl
             _store.TelemetryChanged -= OnStoreTelemetryChanged;
             _store.SelectedLibraryAssetChanged -= OnStoreSelectedLibraryAssetChanged;
             _store.DomainStateChanged -= OnStoreDomainStateChanged;
+            _store.OperatorSessionChanged -= OnStoreOperatorSessionChanged;
         }
 
         _store = store;
-        AttachServiceClient(store.Client, store.CurrentRole, username);
+        AttachServiceClient(store.Client, store.CurrentRole, store.CurrentUsername);
 
         _store.TelemetryChanged += OnStoreTelemetryChanged;
         _store.SelectedLibraryAssetChanged += OnStoreSelectedLibraryAssetChanged;
         _store.DomainStateChanged += OnStoreDomainStateChanged;
+        _store.OperatorSessionChanged += OnStoreOperatorSessionChanged;
 
         SetSelectedLibraryAsset(_store.SelectedLibraryAsset);
         if (_store.Telemetry != null)
             OnLiveTelemetryUpdated(_store.Telemetry);
     }
+
+    private void OnStoreOperatorSessionChanged(string username, string _, UserRole role) =>
+        Dispatcher.BeginInvoke(() =>
+        {
+            _currentUsername = username;
+            _currentRole = role;
+        });
 
     private void OnStoreTelemetryChanged(PlaybackTelemetryDto telemetry) =>
         Dispatcher.BeginInvoke(() => OnLiveTelemetryUpdated(telemetry));
@@ -390,25 +399,6 @@ public partial class BroadcastCartwallWidget : UserControl
         {
             CartwallStatusText.Text = $"⚠ {msg}";
             return;
-        }
-
-        // Pre-populate 8 ready-to-drop empty pads (F1–F8) so the new Cartwall tab is immediately usable
-        for (int slot = 0; slot < 8; slot++)
-        {
-            await _client.SaveCartAsync(new CartWallItemDto
-            {
-                Id = $"CART-B{created.BankNumber}-SLOT-{slot + 1}",
-                BankNumber = created.BankNumber,
-                SlotIndex = slot,
-                Label = $"Slot {slot + 1}",
-                ColorHex = "#1E293B",
-                TextColorHex = "#FFFFFF",
-                FontSize = 12.0,
-                ShortcutKey = $"F{slot + 1}",
-                ActionType = CartwallActionType.PlayMediaAsset,
-                OutputRoute = "Main Program",
-                FadeOutMs = 250
-            });
         }
 
         _pages = await _client.GetCartwallPagesAsync();
@@ -789,11 +779,7 @@ public partial class BroadcastCartwallWidget : UserControl
 
         if (item.ActionType == CartwallActionType.ExecuteWorkflow)
         {
-            if (WorkflowRequested != null && !string.IsNullOrWhiteSpace(item.ActionTarget))
-            {
-                await WorkflowRequested.Invoke(item.ActionTarget);
-                CartwallStatusText.Text = $"Executed workflow: {item.ActionTarget}";
-            }
+            await InvokeWorkflowAsync(item.ActionTarget);
             return;
         }
 
@@ -871,6 +857,32 @@ public partial class BroadcastCartwallWidget : UserControl
         }
     }
 
+    internal async Task InvokeWorkflowAsync(string? actionTarget)
+    {
+        if (WorkflowRequested != null && !string.IsNullOrWhiteSpace(actionTarget))
+        {
+            await WorkflowRequested.Invoke(actionTarget);
+            CartwallStatusText.Text = $"Executed workflow: {actionTarget}";
+        }
+    }
+
+    internal async Task CueCartItemAsync(CartWallItemDto item, string displayLabel)
+    {
+        if (_client == null) return;
+        if (CueFileRequested != null)
+        {
+            await CueFileRequested.Invoke(item.FilePath, item.Label, item.DurationMs);
+            CartwallStatusText.Text = $"🎧 Prelistening '{displayLabel}' on PFL / Cue headphones.";
+        }
+        else
+        {
+            var res = await _client.StartPrelistenFileWithResultAsync(item.FilePath, item.Label, item.DurationMs);
+            CartwallStatusText.Text = res.Ok
+                ? $"🎧 Prelistening '{displayLabel}' on PFL / Cue headphones."
+                : $"⚠ Prelisten failed: {res.Message}";
+        }
+    }
+
     // ================= RIGHT-CLICK CONTEXT MENU (EFFORTLESS 1-CLICK MANAGEMENT) =================
     private void CartButton_RightClick(object sender, MouseButtonEventArgs e)
     {
@@ -905,21 +917,7 @@ public partial class BroadcastCartwallWidget : UserControl
             menu.Items.Add(playStop);
 
             var pfl = new MenuItem { Header = "🎧 Cue / Prelisten (PFL Headphones)" };
-            pfl.Click += async (_, _) =>
-            {
-                if (CueFileRequested != null)
-                {
-                    await CueFileRequested.Invoke(item.FilePath, item.Label, item.DurationMs);
-                    CartwallStatusText.Text = $"🎧 Prelistening '{vm.Label1}' on PFL / Cue headphones.";
-                }
-                else
-                {
-                    var res = await _client.StartPrelistenFileWithResultAsync(item.FilePath, item.Label, item.DurationMs);
-                    CartwallStatusText.Text = res.Ok
-                        ? $"🎧 Prelistening '{vm.Label1}' on PFL / Cue headphones."
-                        : $"⚠ Prelisten failed: {res.Message}";
-                }
-            };
+            pfl.Click += async (_, _) => await CueCartItemAsync(item, vm.Label1);
             menu.Items.Add(pfl);
 
             var loop = new MenuItem

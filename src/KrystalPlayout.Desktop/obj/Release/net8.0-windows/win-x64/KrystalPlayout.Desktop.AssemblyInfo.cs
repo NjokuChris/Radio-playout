@@ -10,10 +10,11 @@
 using System;
 using System.Reflection;
 
+[assembly: System.Runtime.CompilerServices.InternalsVisibleToAttribute("KrystalPlayout.Integration.Tests")]
 [assembly: System.Reflection.AssemblyCompanyAttribute("Krystal Technologies")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Release")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+b0da672398a007dde09eb06e43260e89a0455e22")]
 [assembly: System.Reflection.AssemblyProductAttribute("Krystal Playout")]
 [assembly: System.Reflection.AssemblyTitleAttribute("KrystalPlayout.Desktop")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

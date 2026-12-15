@@ -364,4 +364,82 @@ public sealed class StationClock
 
         return false;
     }
+
+    public static string NormalizeTimeHhMm(string? input)
+    {
+        if (string.IsNullOrWhiteSpace(input)) return "00:00";
+        string trimmed = input.Trim();
+        return trimmed.Length >= 5 ? trimmed[..5] : trimmed;
+    }
+
+    /// <summary>
+    /// Computes the authoritative set of valid HH:mm broadcast slots for a schedule on a given station-local date,
+    /// returning an empty set if the schedule is inactive, out of date range, excluded by day/week filters, or fully cancelled by exceptions.
+    /// </summary>
+    public static HashSet<string> ComputeEffectiveScheduleHourPointsForDate(
+        ScheduleDto sch,
+        DateTime stationLocalDate,
+        IReadOnlyList<ScheduleExceptionDto>? dayExceptions = null)
+    {
+        if (sch == null || !string.Equals(sch.Status, "active", StringComparison.OrdinalIgnoreCase))
+            return new HashSet<string>(StringComparer.Ordinal);
+
+        string targetDate = stationLocalDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        if (string.CompareOrdinal(targetDate, sch.StartDate) < 0 || string.CompareOrdinal(targetDate, sch.EndDate) > 0)
+            return new HashSet<string>(StringComparer.Ordinal);
+
+        string dayOfWeek3 = stationLocalDate.ToString("ddd", CultureInfo.InvariantCulture);
+        if (sch.DaysOfWeek.Count > 0 && !sch.DaysOfWeek.Any(d => d.StartsWith(dayOfWeek3, StringComparison.OrdinalIgnoreCase)))
+            return new HashSet<string>(StringComparer.Ordinal);
+
+        if (!DateMatchesWeeksOfMonth(stationLocalDate, sch.WeeksOfMonth))
+            return new HashSet<string>(StringComparer.Ordinal);
+
+        var effectiveHours = new List<string>(sch.HourPoints);
+        if (dayExceptions is { Count: > 0 })
+        {
+            foreach (var ex in dayExceptions)
+            {
+                if (ex.HourPointsOverride != null)
+                {
+                    effectiveHours = new List<string>(ex.HourPointsOverride);
+                }
+                else
+                {
+                    string exType = (ex.ExceptionType ?? string.Empty).Trim().ToLowerInvariant();
+                    if (exType is "cancel" or "cancelled" or "deleted")
+                    {
+                        if (!string.IsNullOrWhiteSpace(ex.OriginalTime))
+                        {
+                            string normOrig = NormalizeTimeHhMm(ex.OriginalTime);
+                            effectiveHours.RemoveAll(h => string.Equals(NormalizeTimeHhMm(h), normOrig, StringComparison.Ordinal));
+                        }
+                        else
+                        {
+                            effectiveHours.Clear();
+                        }
+                    }
+                    else if (exType is "shift" or "moved" or "override" && !string.IsNullOrWhiteSpace(ex.NewTime))
+                    {
+                        if (!string.IsNullOrWhiteSpace(ex.OriginalTime))
+                        {
+                            string normOrig = NormalizeTimeHhMm(ex.OriginalTime);
+                            effectiveHours.RemoveAll(h => string.Equals(NormalizeTimeHhMm(h), normOrig, StringComparison.Ordinal));
+                        }
+                        string normNew = NormalizeTimeHhMm(ex.NewTime);
+                        if (TimeSpan.TryParseExact(normNew, @"hh\:mm", CultureInfo.InvariantCulture, out _) &&
+                            !effectiveHours.Any(h => string.Equals(NormalizeTimeHhMm(h), normNew, StringComparison.Ordinal)))
+                        {
+                            effectiveHours.Add(normNew);
+                        }
+                    }
+                }
+            }
+        }
+
+        return effectiveHours
+            .Select(NormalizeTimeHhMm)
+            .Where(t => TimeSpan.TryParseExact(t, @"hh\:mm", CultureInfo.InvariantCulture, out _))
+            .ToHashSet(StringComparer.Ordinal);
+    }
 }

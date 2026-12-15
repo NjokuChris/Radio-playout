@@ -32,6 +32,7 @@ public sealed class StudioServiceClient : IAsyncDisposable
 
     public event Action<PlaybackTelemetryDto>? TelemetryReceived;
     public event Action<List<QueueItemDto>>? QueueReceived;
+    public event Action<RundownSnapshotDto>? RundownReceived;
     public event Action<PlaybackLogDto>? PlaybackLogged;
     public event Action<DomainStateChangedDto>? DomainStateChanged;
     public event Action<bool>? ConnectionStateChanged;
@@ -65,6 +66,7 @@ public sealed class StudioServiceClient : IAsyncDisposable
 
         _hubConnection.On<PlaybackTelemetryDto>("TelemetryUpdated", t => TelemetryReceived?.Invoke(t));
         _hubConnection.On<List<QueueItemDto>>("QueueUpdated", q => QueueReceived?.Invoke(q));
+        _hubConnection.On<RundownSnapshotDto>("RundownUpdated", rd => RundownReceived?.Invoke(rd));
         _hubConnection.On<PlaybackLogDto>("PlaybackLogged", l => PlaybackLogged?.Invoke(l));
         _hubConnection.On<DomainStateChangedDto>("DomainStateChanged", d => DomainStateChanged?.Invoke(d));
 
@@ -118,10 +120,19 @@ public sealed class StudioServiceClient : IAsyncDisposable
     {
         try
         {
-            var telemetry = await GetTelemetryAsync();
+            var telemetry = await GetTelemetryAsync(ct: default);
             if (telemetry != null) TelemetryReceived?.Invoke(telemetry);
-            var queue = await GetQueueAsync();
-            QueueReceived?.Invoke(queue);
+            var rundown = await GetRundownSnapshotAsync();
+            if (rundown != null)
+            {
+                RundownReceived?.Invoke(rundown);
+                QueueReceived?.Invoke(rundown.UpcomingQueue);
+            }
+            else
+            {
+                var queue = await GetQueueAsync();
+                QueueReceived?.Invoke(queue);
+            }
             DomainStateChanged?.Invoke(new DomainStateChangedDto("reconnect", null, "Reconnected to KrystalPlayoutService", DateTime.UtcNow));
         }
         catch (Exception ex)
@@ -438,6 +449,73 @@ public sealed class StudioServiceClient : IAsyncDisposable
         ExecuteCommandAsync(t => _http.PostAsJsonAsync("/api/v1/playout/live-input", new { Enabled = enabled, InputDeviceId = inputDeviceId, DuckMainDeckDb = duckDb }, t), enabled ? "Live Mic active." : "Live Mic off.", DefaultTimeout, ct);
     public Task SetLiveInputAsync(bool enabled, string? inputDeviceId = null, double duckDb = -12.0) => SetLiveInputWithResultAsync(enabled, inputDeviceId, duckDb);
 
+    // ================= AUTHORITATIVE RUNDOWN PROJECTION & COMMANDS =================
+    public async Task<RundownSnapshotDto?> GetRundownSnapshotAsync(CancellationToken ct = default) =>
+        (await ExecuteJsonAsync<RundownSnapshotDto>(t => _http.GetAsync("/api/v1/rundown", t), DefaultTimeout, ct)).Data;
+
+    public async Task<RundownCommandResultDto> ExecuteRundownCommandAsync(RundownCommandRequestDto req, CancellationToken ct = default)
+    {
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+        linkedCts.CancelAfter(DefaultTimeout);
+
+        try
+        {
+            using var res = await _http.PostAsJsonAsync("/api/v1/rundown/command", req, linkedCts.Token).ConfigureAwait(false);
+            string rawBody = await res.Content.ReadAsStringAsync(linkedCts.Token).ConfigureAwait(false);
+            int code = (int)res.StatusCode;
+
+            RundownCommandResultDto? parsed = null;
+            if (!string.IsNullOrWhiteSpace(rawBody))
+            {
+                try { parsed = JsonSerializer.Deserialize<RundownCommandResultDto>(rawBody, JsonOptions); }
+                catch { }
+            }
+
+            if (parsed != null)
+            {
+                if (parsed.Snapshot != null)
+                    RundownReceived?.Invoke(parsed.Snapshot);
+
+                if (!parsed.Ok && !string.IsNullOrWhiteSpace(parsed.Message))
+                    RecordError(parsed.Message);
+
+                return parsed;
+            }
+
+            string errMsg = $"HTTP {code} ({res.ReasonPhrase ?? "Error"})";
+            RecordError(errMsg);
+            return new RundownCommandResultDto
+            {
+                Ok = false,
+                StatusCode = code,
+                Message = errMsg
+            };
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && !_disposeCts.IsCancellationRequested)
+        {
+            const string timeoutErr = "Rundown command timed out after 15s.";
+            RecordError(timeoutErr);
+            return new RundownCommandResultDto { Ok = false, StatusCode = 408, Message = timeoutErr };
+        }
+        catch (HttpRequestException ex)
+        {
+            string err = $"Service communication error: {ex.Message}";
+            RecordError(err);
+            return new RundownCommandResultDto
+            {
+                Ok = false,
+                StatusCode = ex.StatusCode.HasValue ? (int)ex.StatusCode.Value : 0,
+                Message = err
+            };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            string err = $"Unexpected rundown command error: {ex.Message}";
+            RecordError(err);
+            return new RundownCommandResultDto { Ok = false, StatusCode = 0, Message = err };
+        }
+    }
+
     // ================= QUEUE OPERATIONS =================
     public Task<ApiResult> EnqueueMediaWithResultAsync(string mediaId, PlaybackSourceType source = PlaybackSourceType.LiveAssistManual, bool insertNext = false, CancellationToken ct = default) =>
         ExecuteCommandAsync(t => _http.PostAsJsonAsync("/api/v1/queue/enqueue", new { MediaId = mediaId, Source = source, InsertNext = insertNext, AddedBy = "STUDIO_OP" }, t), "Track queued.", DefaultTimeout, ct);
@@ -597,8 +675,12 @@ public sealed class StudioServiceClient : IAsyncDisposable
         ExecuteCommandAsync(t => _http.PostAsJsonAsync("/api/v1/playlists", playlist, t), $"Saved playlist '{playlist.Name}'.", DefaultTimeout, ct);
     public Task SavePlaylistAsync(PlaylistDto playlist) => SavePlaylistWithResultAsync(playlist);
 
-    public Task<ApiResult> LoadPlaylistToQueueWithResultAsync(string playlistId, bool replace = false, CancellationToken ct = default) =>
-        ExecuteCommandAsync(t => _http.PostAsync($"/api/v1/playlists/{Uri.EscapeDataString(playlistId)}/load?replace={replace}", null, t), "Loaded playlist to queue.", DefaultTimeout, ct);
+    public Task<ApiResult> LoadPlaylistToQueueWithResultAsync(string playlistId, bool replace = false, QueueReplacementPolicy? policy = null, CancellationToken ct = default)
+    {
+        string url = $"/api/v1/playlists/{Uri.EscapeDataString(playlistId)}/load?replace={replace.ToString().ToLowerInvariant()}";
+        if (policy.HasValue) url += $"&policy={(int)policy.Value}";
+        return ExecuteCommandAsync(t => _http.PostAsync(url, null, t), "Loaded playlist to queue.", DefaultTimeout, ct);
+    }
     public Task LoadPlaylistToQueueAsync(string playlistId, bool replace = false) => LoadPlaylistToQueueWithResultAsync(playlistId, replace);
 
     public Task<ApiResult> DeletePlaylistWithResultAsync(string playlistId, CancellationToken ct = default) =>
@@ -612,8 +694,13 @@ public sealed class StudioServiceClient : IAsyncDisposable
         ExecuteCommandAsync(t => _http.PostAsJsonAsync("/api/v1/schedules", schedule, t), $"Saved schedule '{schedule.Name}'.", DefaultTimeout, ct);
     public Task SaveScheduleAsync(ScheduleDto schedule) => SaveScheduleWithResultAsync(schedule);
 
-    public async Task<List<ScheduleEventDto>> GetScheduleEventsAsync(string? date = null, CancellationToken ct = default) =>
-        (await ExecuteJsonAsync<List<ScheduleEventDto>>(t => _http.GetAsync($"/api/v1/schedules/events?date={Uri.EscapeDataString(date ?? DateTime.Now.ToString("yyyy-MM-dd"))}", t), DefaultTimeout, ct)).Data ?? new();
+    public async Task<List<ScheduleEventDto>> GetScheduleEventsAsync(string? date = null, CancellationToken ct = default)
+    {
+        string url = string.IsNullOrWhiteSpace(date)
+            ? "/api/v1/schedules/events"
+            : $"/api/v1/schedules/events?date={Uri.EscapeDataString(date)}";
+        return (await ExecuteJsonAsync<List<ScheduleEventDto>>(t => _http.GetAsync(url, t), DefaultTimeout, ct)).Data ?? new();
+    }
 
     // ================= CARTWALL =================
     public async Task<List<CartWallItemDto>> GetCartsAsync(int bank = 1, CancellationToken ct = default) =>
@@ -738,6 +825,9 @@ public sealed class StudioServiceClient : IAsyncDisposable
     public async Task<PrelistenStatusDto?> StartPrelistenFileAsync(string filePath, string? title = null, long durationMs = 0, long? startAtMs = null) =>
         (await StartPrelistenFileWithResultAsync(filePath, title, durationMs, startAtMs)).Data;
 
+    public async Task<ApiResult<PrelistenStatusDto>> StartPrelistenSegueWithResultAsync(SeguePreviewRenderRequestDto req, CancellationToken ct = default) =>
+        await ExecuteJsonAsync<PrelistenStatusDto>(t => _http.PostAsJsonAsync("/api/v1/prelisten/start-segue", req, t), HeavyOperationTimeout, ct);
+
     // --- Voice Tracker Methods ---
     public async Task<VoiceTrackSessionDto?> GetVoiceTrackSessionAsync(string playlistEntryId, CancellationToken ct = default) =>
         (await ExecuteJsonAsync<VoiceTrackSessionDto>(t => _http.GetAsync($"/api/v1/voice-tracker/session/{Uri.EscapeDataString(playlistEntryId)}", t), DefaultTimeout, ct)).Data;
@@ -801,8 +891,12 @@ public sealed class StudioServiceClient : IAsyncDisposable
         ExecuteCommandAsync(t => _http.DeleteAsync($"/api/v1/clocks/{Uri.EscapeDataString(clockId)}", t), "Format clock deleted.", DefaultTimeout, ct);
     public Task DeleteFormatClockAsync(string clockId) => DeleteFormatClockWithResultAsync(clockId);
 
-    public async Task<ApiResult<GenerateClockLogResultDto>> GenerateFormatClockLogWithResultAsync(string clockId, bool loadToQueue = true, bool replaceQueue = false, CancellationToken ct = default) =>
-        await ExecuteJsonAsync<GenerateClockLogResultDto>(t => _http.PostAsync($"/api/v1/clocks/{Uri.EscapeDataString(clockId)}/generate?loadToQueue={loadToQueue.ToString().ToLowerInvariant()}&replaceQueue={replaceQueue.ToString().ToLowerInvariant()}", null, t), DefaultTimeout, ct);
+    public async Task<ApiResult<GenerateClockLogResultDto>> GenerateFormatClockLogWithResultAsync(string clockId, bool loadToQueue = true, bool replaceQueue = false, QueueReplacementPolicy? policy = null, CancellationToken ct = default)
+    {
+        string url = $"/api/v1/clocks/{Uri.EscapeDataString(clockId)}/generate?loadToQueue={loadToQueue.ToString().ToLowerInvariant()}&replaceQueue={replaceQueue.ToString().ToLowerInvariant()}";
+        if (policy.HasValue) url += $"&policy={(int)policy.Value}";
+        return await ExecuteJsonAsync<GenerateClockLogResultDto>(t => _http.PostAsync(url, null, t), DefaultTimeout, ct);
+    }
 
     public async Task<GenerateClockLogResultDto?> GenerateFormatClockLogAsync(string clockId, bool loadToQueue = true, bool replaceQueue = false) =>
         (await GenerateFormatClockLogWithResultAsync(clockId, loadToQueue, replaceQueue)).Data;

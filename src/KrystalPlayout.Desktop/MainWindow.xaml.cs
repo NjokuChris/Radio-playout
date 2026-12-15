@@ -50,7 +50,7 @@ public partial class MainWindow : Window
         _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         _clockTimer.Tick += (_, _) =>
         {
-            var now = DateTime.Now;
+            var now = _stateStore.GetStationNow();
             WallClockText.Text = now.ToString("HH:mm:ss");
             WallDateText.Text = now.ToString("ddd, dd MMM yyyy").ToUpperInvariant();
         };
@@ -86,6 +86,14 @@ public partial class MainWindow : Window
         _stateStore.DomainStateChanged += change => Dispatcher.InvokeAsync(async () => await HandleDomainRefreshAsync(change));
         _stateStore.StatusErrorOccurred += msg => Dispatcher.BeginInvoke(() => SetFooterStatus($"⚠ {msg}", isError: true));
         _stateStore.GlobalModesChanged += (_, _) => Dispatcher.InvokeAsync(UpdateGlobalModeVisuals);
+        _stateStore.OperatorSessionChanged += (username, displayName, role) => Dispatcher.InvokeAsync(() =>
+        {
+            if (OperatorSessionBtn != null)
+            {
+                OperatorSessionBtn.Content = $"👤 {username}";
+                OperatorSessionBtn.ToolTip = $"Signed in as {displayName} ({role}) — click to switch operator";
+            }
+        });
 
         // Attach shared store to extracted modular widgets
         StudioStackWidget.AttachStateStore(_stateStore);
@@ -135,6 +143,7 @@ public partial class MainWindow : Window
         };
         AdvancedPlaylistWidget.ExternalFilesDropped += paths => StudioMediaVaultWidget.ImportPathsAsync(paths, enqueueAfterImport: true);
         AdvancedPlaylistWidget.CueMediaRequested += mediaId => PflCueDeckPanel.TogglePrelistenMediaAsync(mediaId);
+        AdvancedPlaylistWidget.ManagePlaylistsRequested += () => NavPlaylistsRadio.IsChecked = true;
 
         PflCueDeckPanel.StatusMessageChanged += msg => SetFooterStatus(msg);
         StudioSchedulerWidget.StatusMessageChanged += msg => SetFooterStatus(msg);
@@ -162,7 +171,11 @@ public partial class MainWindow : Window
 
         StudioStationPlaylistsWidget.ImportCategoryProvider = () => StudioMediaVaultWidget.GetSelectedImportCategory();
         StudioStationPlaylistsWidget.CueMediaRequested += (mediaId, startMs) => PflCueDeckPanel.TogglePrelistenMediaAsync(mediaId, startMs);
-        StudioStationPlaylistsWidget.PlaylistLoadedToOnAir += () => _ = _stateStore.RefreshQueueAsync();
+        StudioStationPlaylistsWidget.PlaylistLoadedToOnAir += () =>
+        {
+            _ = _stateStore.RefreshQueueAsync();
+            Dispatcher.BeginInvoke(() => NavStudioRadio.IsChecked = true);
+        };
         StudioStationPlaylistsWidget.StatusMessageChanged += msg => SetFooterStatus(msg);
     }
 
@@ -187,7 +200,7 @@ public partial class MainWindow : Window
 
         await RefreshAllShellDataAsync();
 
-        AdvancedLibraryWidget.AttachServiceClient(_client, _stateStore.StationName);
+        AdvancedLibraryWidget.AttachServiceClient(_client, _stateStore.StationName, stateStore: _stateStore);
         AdvancedLibraryWidget.SelectedAssetChanged += asset => _stateStore.SetSelectedLibraryAsset(asset);
         AdvancedLibraryWidget.CueAssetRequested += asset => PflCueDeckPanel.TogglePrelistenMediaAsync(asset.Id);
         AdvancedLibraryWidget.LibraryMutated += () => _ = _stateStore.RefreshMediaAsync();
@@ -220,7 +233,7 @@ public partial class MainWindow : Window
                 ViewRightStudioDock.Visibility = Visibility.Collapsed;
                 ViewPlaylistManager.Visibility = Visibility.Visible;
                 AdvancedPlaylistWidget.Visibility = Visibility.Visible;
-                StudioStationPlaylistsWidget.Visibility = Visibility.Collapsed;
+                AdvancedPlaylistWidget.ShowLivePlaylistTab();
                 break;
             case "--capture-library-widget":
                 ViewRightStudioDock.Visibility = Visibility.Collapsed;
@@ -309,10 +322,9 @@ public partial class MainWindow : Window
         await VerifyStepAsync("Library (MediaVault Table)", () => LibraryViewTableBtn_Click(this, new RoutedEventArgs()), StudioMediaVaultWidget, "03_media_vault.png");
         LibraryViewWidgetBtn_Click(this, new RoutedEventArgs());
 
-        // 3. Playlists & Station Playlists sub-tabs
-        await VerifyStepAsync("Playlists (Live Broadcast)", () => { NavPlaylistsRadio.IsChecked = true; PlaylistViewAdvancedBtn_Click(this, new RoutedEventArgs()); }, AdvancedPlaylistWidget, "04_playlists_live.png");
-        await VerifyStepAsync("Playlists (Station Templates)", () => PlaylistViewStationBtn_Click(this, new RoutedEventArgs()), StudioStationPlaylistsWidget, "05_station_playlists.png");
-        PlaylistViewAdvancedBtn_Click(this, new RoutedEventArgs());
+        // 3. On-Air Live Air Log & Separated Saved Station Playlists workspace
+        await VerifyStepAsync("On-Air (Live Air Log)", () => { NavStudioRadio.IsChecked = true; AdvancedPlaylistWidget.ShowLivePlaylistTab(); }, AdvancedPlaylistWidget, "04_playlists_live.png");
+        await VerifyStepAsync("Playlists (Saved Templates)", () => NavPlaylistsRadio.IsChecked = true, StudioStationPlaylistsWidget, "05_station_playlists.png");
 
         // 4-10. Remaining extracted and hosted modules
         await VerifyStepAsync("Cartwall", () => NavCartwallRadio.IsChecked = true, StudioCartwallWidget, "06_cartwall.png");
@@ -321,6 +333,7 @@ public partial class MainWindow : Window
         await VerifyStepAsync("Scheduler & Format Clocks", () => NavSchedulerRadio.IsChecked = true, StudioSchedulerWidget, "09_scheduler.png");
         await VerifyStepAsync("RTMS Advertising", () => NavRtmsRadio.IsChecked = true, StudioRtmsAdsWidget, "10_rtms_ads.png");
         await VerifyStepAsync("Activity & Playback Logs", () => NavLogsRadio.IsChecked = true, StudioLogsWidget, "11_logs.png");
+        await VerifyStepAsync("Playback Logs (RTMS & Station TZ)", () => StudioLogsWidget.ActivatePlaybackLogsTab(), StudioLogsWidget, "11b_playback_logs.png");
         await VerifyStepAsync("Audio Devices & Diagnostics", () => NavDiagnosticsRadio.IsChecked = true, StudioAudioDiagnosticsWidget, "12_devices.png");
         await VerifyStepAsync("Settings (Categorized)", () => NavSettingsRadio.IsChecked = true, StudioSettingsWidget, "13_settings.png");
 
@@ -343,7 +356,6 @@ public partial class MainWindow : Window
         try
         {
             await _stateStore.RefreshAllAsync();
-            await StudioSchedulerWidget.LoadFormatClocksAsync();
             await StudioSettingsWidget.LoadSettingsAsync();
             SetFooterStatus("Connected to KrystalPlayoutService (http://127.0.0.1:5188) • Independent Background Audio Engine Active");
         }
@@ -442,7 +454,16 @@ public partial class MainWindow : Window
         LeftVuText.Text = $"{t.LeftLevelDb:F0} dB";
         RightVuText.Text = $"{t.RightLevelDb:F0} dB";
 
-        OutputDeviceStatusText.Text = $"OUT: {t.ActiveOutputDevice}";
+        bool isVirtualFallback = t.IsUsingBackupOutput || t.ActiveOutputDevice.Contains("Virtual", StringComparison.OrdinalIgnoreCase);
+        OutputDeviceStatusText.Text = isVirtualFallback
+            ? "⚠ VIRTUAL AUDIO (No HW)"
+            : $"OUT: {t.ActiveOutputDevice}";
+        OutputDeviceStatusText.Foreground = new SolidColorBrush(isVirtualFallback ? Color.FromRgb(253, 224, 71) : Color.FromRgb(203, 213, 225));
+        if (OutputDeviceBadgeBorder != null)
+        {
+            OutputDeviceBadgeBorder.Background = new SolidColorBrush(isVirtualFallback ? Color.FromRgb(69, 26, 3) : Color.FromRgb(19, 29, 43));
+            OutputDeviceBadgeBorder.BorderBrush = new SolidColorBrush(isVirtualFallback ? Color.FromRgb(245, 158, 11) : Color.FromRgb(36, 49, 69));
+        }
         RtmsStatusText.Text = $"RTMS: {t.RtmsSyncStatus} ({t.PendingRtmsSyncCount})";
 
         if (t.ActiveAlerts.Count > 0)
@@ -465,6 +486,67 @@ public partial class MainWindow : Window
             : Color.FromRgb(0, 230, 118));
     }
 
+    private void OperatorSessionBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Window
+        {
+            Title = "Switch Studio Operator Session",
+            Width = 360,
+            Height = 250,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Owner = this,
+            ResizeMode = ResizeMode.NoResize,
+            Background = new SolidColorBrush(Color.FromRgb(15, 23, 42)),
+            Foreground = Brushes.White
+        };
+
+        var root = new StackPanel { Margin = new Thickness(16) };
+        root.Children.Add(new TextBlock
+        {
+            Text = $"Active: {_stateStore.CurrentDisplayName} ({_stateStore.CurrentRole})",
+            FontSize = 11.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = new SolidColorBrush(Color.FromRgb(100, 181, 246)),
+            Margin = new Thickness(0, 0, 0, 10)
+        });
+        root.Children.Add(new TextBlock { Text = "Username (admin, manager, presenter, traffic, tech):", FontSize = 11, Margin = new Thickness(0, 0, 0, 3) });
+        var userBox = new TextBox { Text = _stateStore.CurrentUsername, Padding = new Thickness(6, 4, 6, 4), Margin = new Thickness(0, 0, 0, 8), Background = new SolidColorBrush(Color.FromRgb(8, 12, 18)), Foreground = Brushes.White, BorderBrush = new SolidColorBrush(Color.FromRgb(51, 65, 85)) };
+        root.Children.Add(userBox);
+
+        root.Children.Add(new TextBlock { Text = "Password:", FontSize = 11, Margin = new Thickness(0, 0, 0, 3) });
+        var passBox = new PasswordBox { Padding = new Thickness(6, 4, 6, 4), Margin = new Thickness(0, 0, 0, 8), Background = new SolidColorBrush(Color.FromRgb(8, 12, 18)), Foreground = Brushes.White, BorderBrush = new SolidColorBrush(Color.FromRgb(51, 65, 85)) };
+        root.Children.Add(passBox);
+
+        var errText = new TextBlock { FontSize = 10.5, Foreground = new SolidColorBrush(Color.FromRgb(248, 113, 113)), Margin = new Thickness(0, 0, 0, 8), Visibility = Visibility.Collapsed };
+        root.Children.Add(errText);
+
+        var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        var signInBtn = new Button { Content = "Sign In", Padding = new Thickness(14, 5, 14, 5), Margin = new Thickness(0, 0, 6, 0), Background = new SolidColorBrush(Color.FromRgb(30, 136, 229)), Foreground = Brushes.White, IsDefault = true };
+        var cancelBtn = new Button { Content = "Cancel", Padding = new Thickness(12, 5, 12, 5), Background = new SolidColorBrush(Color.FromRgb(30, 41, 59)), Foreground = Brushes.White, IsCancel = true };
+        signInBtn.Click += async (_, _) =>
+        {
+            signInBtn.IsEnabled = false;
+            var res = await _client.LoginWithResultAsync(userBox.Text.Trim(), passBox.Password);
+            signInBtn.IsEnabled = true;
+            if (!res.Ok || res.Data == null)
+            {
+                errText.Text = string.IsNullOrWhiteSpace(res.Message) ? "Invalid operator credentials." : res.Message;
+                errText.Visibility = Visibility.Visible;
+                return;
+            }
+            var parsedRole = Enum.TryParse<UserRole>(res.Data.Role, true, out var r) ? r : UserRole.PresenterDj;
+            _stateStore.SetOperatorSession(res.Data.Username, res.Data.DisplayName, parsedRole);
+            await RefreshAllShellDataAsync();
+            SetFooterStatus($"✔ Operator switched to {res.Data.DisplayName} ({parsedRole}).");
+            dlg.Close();
+        };
+        btns.Children.Add(signInBtn);
+        btns.Children.Add(cancelBtn);
+        root.Children.Add(btns);
+        dlg.Content = root;
+        dlg.ShowDialog();
+    }
+
     // ================= NAVIGATION & WORKSPACE SWITCHING =================
     private void NavRadio_Checked(object sender, RoutedEventArgs e)
     {
@@ -474,7 +556,8 @@ public partial class MainWindow : Window
 
         ViewRightStudioDock.Visibility = viewIdx == 8 ? Visibility.Visible : Visibility.Collapsed;
         ViewAudioLibrary.Visibility = viewIdx == 1 ? Visibility.Visible : Visibility.Collapsed;
-        ViewPlaylistManager.Visibility = (viewIdx == 0 || viewIdx == 2) ? Visibility.Visible : Visibility.Collapsed;
+        ViewPlaylistManager.Visibility = viewIdx == 0 ? Visibility.Visible : Visibility.Collapsed;
+        StudioStationPlaylistsWidget.Visibility = viewIdx == 2 ? Visibility.Visible : Visibility.Collapsed;
         StudioSchedulerWidget.Visibility = viewIdx == 3 ? Visibility.Visible : Visibility.Collapsed;
         StudioRtmsAdsWidget.Visibility = viewIdx == 4 ? Visibility.Visible : Visibility.Collapsed;
         StudioLogsWidget.Visibility = viewIdx == 5 ? Visibility.Visible : Visibility.Collapsed;
@@ -495,11 +578,14 @@ public partial class MainWindow : Window
                 SplitterColumn.Width = new GridLength(6);
                 ToggleExpandRightDockLabel.Text = "Expand";
             }
-            if (AdvancedPlaylistWidget != null) AdvancedPlaylistWidget.Visibility = Visibility.Visible;
-            if (StudioStationPlaylistsWidget != null) StudioStationPlaylistsWidget.Visibility = Visibility.Collapsed;
+            if (AdvancedPlaylistWidget != null)
+            {
+                AdvancedPlaylistWidget.Visibility = Visibility.Visible;
+                AdvancedPlaylistWidget.ShowLivePlaylistTab();
+            }
         }
         else if (viewIdx == 1) _ = AdvancedLibraryWidget?.RefreshAsync();
-        else if (viewIdx == 2) { /* Synchronized via StudioStateStore */ }
+        else if (viewIdx == 2) _ = _stateStore.RefreshPlaylistsAsync();
         else if (viewIdx == 3 || viewIdx == 4) _ = _stateStore.RefreshSchedulesAsync();
         else if (viewIdx == 5) _ = _stateStore.RefreshLogsAsync();
         else if (viewIdx == 8) _ = StudioCartwallWidget?.RefreshAsync();
@@ -519,20 +605,6 @@ public partial class MainWindow : Window
         AdvancedLibraryWidget.Visibility = Visibility.Collapsed;
         StudioMediaVaultWidget.Visibility = Visibility.Visible;
         StudioUiHelpers.SetTabButtonSelected(LibraryViewTableBtn, LibraryViewWidgetBtn);
-    }
-
-    private void PlaylistViewAdvancedBtn_Click(object sender, RoutedEventArgs e)
-    {
-        AdvancedPlaylistWidget.Visibility = Visibility.Visible;
-        StudioStationPlaylistsWidget.Visibility = Visibility.Collapsed;
-        StudioUiHelpers.SetTabButtonSelected(PlaylistViewAdvancedBtn, PlaylistViewStationBtn);
-    }
-
-    private void PlaylistViewStationBtn_Click(object sender, RoutedEventArgs e)
-    {
-        AdvancedPlaylistWidget.Visibility = Visibility.Collapsed;
-        StudioStationPlaylistsWidget.Visibility = Visibility.Visible;
-        StudioUiHelpers.SetTabButtonSelected(PlaylistViewStationBtn, PlaylistViewAdvancedBtn);
     }
 
     private void ToggleExpandRightDock_Click(object sender, RoutedEventArgs e)
@@ -623,7 +695,7 @@ public partial class MainWindow : Window
         {
             var res = await _client.TriggerTimeAnnouncementNowAsync();
             if (res != null)
-                LastTimeAnnouncementText.Text = $"Spoken ({res.TriggeredAtUtc.ToLocalTime():HH:mm:ss}): \"{res.SpokenPhrase}\"";
+                LastTimeAnnouncementText.Text = $"Spoken ({_stateStore.FormatStationLocal(res.TriggeredAtUtc, "HH:mm:ss")}): \"{res.SpokenPhrase}\"";
         }
         catch (Exception ex)
         {
@@ -691,6 +763,7 @@ public partial class MainWindow : Window
             {
                 string[] candidates =
                 {
+                    Path.GetFullPath(Path.Combine(baseDir, "..", "Service", "KrystalPlayout.Service.exe")),
                     Path.GetFullPath(Path.Combine(baseDir, "..", "ServiceClean3", "KrystalPlayout.Service.exe")),
                     Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "KrystalPlayout.Service", "bin", "Release", "net8.0-windows", "KrystalPlayout.Service.exe")),
                     Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "KrystalPlayout.Service", "bin", "Debug", "net8.0-windows", "KrystalPlayout.Service.exe"))

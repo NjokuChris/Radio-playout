@@ -32,12 +32,19 @@ public partial class BroadcastMediaVaultWidget : UserControl
     public void AttachStateStore(StudioStateStore store)
     {
         if (_store != null)
+        {
             _store.MediaLibraryChanged -= OnStoreMediaChanged;
+            _store.StationTimeZoneChanged -= OnStoreStationTimeZoneChanged;
+        }
 
         _store = store;
         _store.MediaLibraryChanged += OnStoreMediaChanged;
+        _store.StationTimeZoneChanged += OnStoreStationTimeZoneChanged;
         ApplyFilteredMedia(_store.MediaLibrary);
     }
+
+    private void OnStoreStationTimeZoneChanged(string _) =>
+        Dispatcher.BeginInvoke(() => { if (_store != null) ApplyFilteredMedia(_store.MediaLibrary); });
 
     private void OnStoreMediaChanged(IReadOnlyList<MediaItemDto> media) =>
         Dispatcher.BeginInvoke(() => ApplyFilteredMedia(media));
@@ -45,16 +52,37 @@ public partial class BroadcastMediaVaultWidget : UserControl
     private void ApplyFilteredMedia(IReadOnlyList<MediaItemDto> media)
     {
         string q = MediaSearchBox?.Text?.Trim() ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(q))
-        {
-            MediaLibraryDataGrid.ItemsSource = media;
-            return;
-        }
-        MediaLibraryDataGrid.ItemsSource = media.Where(m =>
-            m.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-            m.Artist.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-            m.MediaNumber.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+        IEnumerable<MediaItemDto> filtered = string.IsNullOrWhiteSpace(q)
+            ? media
+            : media.Where(m =>
+                m.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                m.Artist.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                m.MediaNumber.Contains(q, StringComparison.OrdinalIgnoreCase));
+
+        MediaLibraryDataGrid.ItemsSource = filtered.Select(m => new MediaVaultRow(
+            m,
+            m.MediaNumber,
+            m.Title,
+            m.Artist,
+            m.CategoryName,
+            m.FormattedDuration,
+            m.PlayCount,
+            BroadcastDisplayHelper.FormatLastPlayed(m.LastPlayedUtc, _store))).ToList();
     }
+
+    private MediaItemDto? GetSelectedMedia() =>
+        (MediaLibraryDataGrid.SelectedItem as MediaVaultRow)?.Media
+        ?? MediaLibraryDataGrid.SelectedItem as MediaItemDto;
+
+    private sealed record MediaVaultRow(
+        MediaItemDto Media,
+        string MediaNumber,
+        string Title,
+        string Artist,
+        string CategoryName,
+        string FormattedDuration,
+        int PlayCount,
+        string LastPlayedDisplay);
 
     public async Task<int> ImportPathsAsync(IEnumerable<string> rawPaths, bool enqueueAfterImport)
     {
@@ -87,7 +115,7 @@ public partial class BroadcastMediaVaultWidget : UserControl
     private async void MediaSearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
         if (_store == null) return;
-        try { MediaLibraryDataGrid.ItemsSource = await _store.Client.GetMediaAsync(MediaSearchBox.Text); } catch { }
+        try { ApplyFilteredMedia(await _store.Client.GetMediaAsync(MediaSearchBox.Text)); } catch { }
     }
 
     private async void ImportAudioFiles_Click(object sender, RoutedEventArgs e)
@@ -121,31 +149,31 @@ public partial class BroadcastMediaVaultWidget : UserControl
 
     private async void PrelistenSelectedMedia_Click(object sender, RoutedEventArgs e)
     {
-        if (MediaLibraryDataGrid.SelectedItem is MediaItemDto media && CueMediaRequested != null)
+        if (GetSelectedMedia() is MediaItemDto media && CueMediaRequested != null)
             await CueMediaRequested(media.Id);
     }
 
     private async void EnqueueSelectedMediaNext_Click(object sender, RoutedEventArgs e)
     {
-        if (_store != null && MediaLibraryDataGrid.SelectedItem is MediaItemDto media)
+        if (_store != null && GetSelectedMedia() is MediaItemDto media)
             await _store.Client.EnqueueMediaAsync(media.Id, PlaybackSourceType.LiveAssistManual, insertNext: true);
     }
 
     private async void EnqueueSelectedMediaEnd_Click(object sender, RoutedEventArgs e)
     {
-        if (_store != null && MediaLibraryDataGrid.SelectedItem is MediaItemDto media)
+        if (_store != null && GetSelectedMedia() is MediaItemDto media)
             await _store.Client.EnqueueMediaAsync(media.Id, PlaybackSourceType.LiveAssistManual, insertNext: false);
     }
 
     private async void AddSelectedLibraryMediaToPlaylist_Click(object sender, RoutedEventArgs e)
     {
-        if (MediaLibraryDataGrid.SelectedItem is MediaItemDto media && AddToSelectedPlaylistRequested != null)
+        if (GetSelectedMedia() is MediaItemDto media && AddToSelectedPlaylistRequested != null)
             await AddToSelectedPlaylistRequested(media);
     }
 
     private async void DeleteSelectedMedia_Click(object sender, RoutedEventArgs e)
     {
-        if (_store == null || MediaLibraryDataGrid.SelectedItem is not MediaItemDto media) return;
+        if (_store == null || GetSelectedMedia() is not MediaItemDto media) return;
 
         var safety = await _store.Client.CheckMediaDeletionSafetyAsync(media.Id);
         if (safety != null && !safety.CanDelete)
