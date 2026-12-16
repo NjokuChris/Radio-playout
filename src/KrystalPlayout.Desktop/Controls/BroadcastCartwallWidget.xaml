@@ -7,24 +7,24 @@
 
     <UserControl.Resources>
         <Style x:Key="CwHeaderBtn" TargetType="Button">
-            <Setter Property="Background" Value="#162030" />
+            <Setter Property="Background" Value="#152134" />
             <Setter Property="Foreground" Value="#E2E8F0" />
-            <Setter Property="BorderBrush" Value="#2A3A52" />
+            <Setter Property="BorderBrush" Value="#273954" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="Padding" Value="9,4" />
-            <Setter Property="Margin" Value="0,0,4,0" />
+            <Setter Property="Padding" Value="10,4" />
+            <Setter Property="Margin" Value="0,0,5,0" />
             <Setter Property="FontSize" Value="11" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="3" Padding="{TemplateBinding Padding}">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="5" Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#24354E" />
+                                <Setter TargetName="Bd" Property="Background" Value="#21334E" />
                                 <Setter TargetName="Bd" Property="BorderBrush" Value="#60A5FA" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
@@ -37,7 +37,7 @@
         </Style>
     </UserControl.Resources>
 
-    <Border Background="#0E1522" BorderBrush="#243145" BorderThickness="1" CornerRadius="4">
+    <Border Background="{StaticResource PanelBgBrush}" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="8">
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" /> <!-- Row 0: Main Header: CARTWALL | Page | Insert | Edit | Index | Prev/Next | Stop All -->
@@ -48,7 +48,7 @@
             </Grid.RowDefinitions>
 
             <!-- ROW 0: CARTWALL HEADER -->
-            <Border Grid.Row="0" Background="#111A2B" BorderBrush="#1E293B" BorderThickness="0,0,0,1" Padding="10,6">
+            <Border Grid.Row="0" Background="#0C1321" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,0,0,1" CornerRadius="8,8,0,0" Padding="12,8">
                 <DockPanel>
                     <!-- Right-aligned Page Navigation & Stop All -->
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
@@ -142,16 +142,16 @@
                                                     Background="{Binding BackgroundBrush}"
                                                     BorderBrush="{Binding BorderBrush}"
                                                     BorderThickness="{Binding BorderThickness}"
-                                                    CornerRadius="6"
+                                                    CornerRadius="8"
                                                     ClipToBounds="True">
                                                 <Grid>
-                                                    <!-- Subtle broadcast studio top sheen -->
-                                                    <Border CornerRadius="5" IsHitTestVisible="False">
+                                                    <!-- Subtle refined top edge highlight -->
+                                                    <Border CornerRadius="7" IsHitTestVisible="False">
                                                         <Border.Background>
                                                             <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                                                <GradientStop Color="#30FFFFFF" Offset="0.0" />
-                                                                <GradientStop Color="#08FFFFFF" Offset="0.5" />
-                                                                <GradientStop Color="#28000000" Offset="1.0" />
+                                                                <GradientStop Color="#16FFFFFF" Offset="0.0" />
+                                                                <GradientStop Color="#00000000" Offset="0.4" />
+                                                                <GradientStop Color="#22000000" Offset="1.0" />
                                                             </LinearGradientBrush>
                                                         </Border.Background>
                                                     </Border>

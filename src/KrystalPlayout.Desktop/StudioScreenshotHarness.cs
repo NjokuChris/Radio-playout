@@ -72,7 +72,10 @@ public static class StudioScreenshotHarness
         window.UpdateLayout();
         await Task.Delay(250);
 
-        var rtb = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        var dpi = VisualTreeHelper.GetDpi(window);
+        int pxW = Math.Max(1, (int)Math.Round(width * dpi.DpiScaleX));
+        int pxH = Math.Max(1, (int)Math.Round(height * dpi.DpiScaleY));
+        var rtb = new RenderTargetBitmap(pxW, pxH, dpi.PixelsPerInchX, dpi.PixelsPerInchY, PixelFormats.Pbgra32);
         rtb.Render(window);
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(rtb));

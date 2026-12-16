@@ -6,9 +6,9 @@
 
     <UserControl.Resources>
         <Style x:Key="EdBtn" TargetType="Button">
-            <Setter Property="Background" Value="#162030" />
+            <Setter Property="Background" Value="#152134" />
             <Setter Property="Foreground" Value="#E2E8F0" />
-            <Setter Property="BorderBrush" Value="#2A3A52" />
+            <Setter Property="BorderBrush" Value="#273954" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Padding" Value="10,5" />
             <Setter Property="Margin" Value="0,0,5,0" />
@@ -18,12 +18,12 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="3" Padding="{TemplateBinding Padding}">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="5" Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#24354E" />
+                                <Setter TargetName="Bd" Property="Background" Value="#21334E" />
                                 <Setter TargetName="Bd" Property="BorderBrush" Value="#60A5FA" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
@@ -36,16 +36,16 @@
         </Style>
 
         <Style x:Key="EdInput" TargetType="TextBox">
-            <Setter Property="Background" Value="#080C12" />
+            <Setter Property="Background" Value="#080D16" />
             <Setter Property="Foreground" Value="#FFFFFF" />
-            <Setter Property="BorderBrush" Value="#2A3A52" />
+            <Setter Property="BorderBrush" Value="#23344F" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="Padding" Value="7,5" />
+            <Setter Property="Padding" Value="8,5" />
             <Setter Property="FontSize" Value="11.5" />
         </Style>
     </UserControl.Resources>
 
-    <Border Background="#0E1522" BorderBrush="#243145" BorderThickness="1" CornerRadius="4">
+    <Border Background="{StaticResource PanelBgBrush}" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="8">
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" /> <!-- Row 0: Title Bar + New Menu + Layout Toggle -->
@@ -57,7 +57,7 @@
             </Grid.RowDefinitions>
 
             <!-- ROW 0: AUDIO EDITOR TITLE BAR -->
-            <Border Grid.Row="0" Background="#161D2B" BorderBrush="#263348" BorderThickness="0,0,0,1" Padding="10,7">
+            <Border Grid.Row="0" Background="#0C1321" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,0,0,1" CornerRadius="8,8,0,0" Padding="12,8">
                 <DockPanel>
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                         <Button x:Name="NewAssetMenuBtn" Content="+ New ▾" Background="#B91C1C" BorderBrush="#EF4444" Foreground="White" Style="{StaticResource EdBtn}" Click="NewAssetMenuBtn_Click" ToolTip="Create a new Audio asset, Multi-Station Media Asset, or Rotator" />
@@ -155,7 +155,7 @@
 
             <!-- ROW 4: METADATA WORKSPACE (TABBED OR ALL-IN-ONE) + EMPTY STATE -->
             <Grid Grid.Row="4">
-                <TabControl x:Name="EditorTabControl" Background="#0E1522" BorderThickness="0" Padding="8">
+                <TabControl x:Name="EditorTabControl" Background="#0D1422" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,1,0,0" Padding="10">
                     <!-- TAB 1: PROPERTIES -->
                     <TabItem Header="Properties">
                         <ScrollViewer VerticalScrollBarVisibility="Auto">

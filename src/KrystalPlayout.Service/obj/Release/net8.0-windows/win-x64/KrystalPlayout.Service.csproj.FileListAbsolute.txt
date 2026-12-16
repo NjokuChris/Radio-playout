@@ -385,7 +385,6 @@ C:\projects\radio_playout\src\KrystalPlayout.Service\bin\Release\net8.0-windows\
 C:\projects\radio_playout\src\KrystalPlayout.Service\bin\Release\net8.0-windows\win-x64\hostfxr.dll
 C:\projects\radio_playout\src\KrystalPlayout.Service\bin\Release\net8.0-windows\win-x64\hostpolicy.dll
 C:\projects\radio_playout\src\KrystalPlayout.Service\bin\Release\net8.0-windows\win-x64\mscordaccore.dll
-C:\projects\radio_playout\src\KrystalPlayout.Service\bin\Release\net8.0-windows\win-x64\mscordaccore_amd64_amd64_8.0.3326.52219.dll
 C:\projects\radio_playout\src\KrystalPlayout.Service\bin\Release\net8.0-windows\win-x64\mscordbi.dll
 C:\projects\radio_playout\src\KrystalPlayout.Service\bin\Release\net8.0-windows\win-x64\mscorrc.dll
 C:\projects\radio_playout\src\KrystalPlayout.Service\bin\Release\net8.0-windows\win-x64\msquic.dll
@@ -638,11 +637,6 @@ C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\
 C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\win-x64\KrystalPlayout.Service.MvcApplicationPartsAssemblyInfo.cache
 C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\win-x64\staticwebassets.build.json
 C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\win-x64\staticwebassets.development.json
-C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\win-x64\staticwebassets\msbuild.KrystalPlayout.Service.Microsoft.AspNetCore.StaticWebAssets.props
-C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\win-x64\staticwebassets\msbuild.build.KrystalPlayout.Service.props
-C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\win-x64\staticwebassets\msbuild.buildMultiTargeting.KrystalPlayout.Service.props
-C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\win-x64\staticwebassets\msbuild.buildTransitive.KrystalPlayout.Service.props
-C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\win-x64\staticwebassets.pack.json
 C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\win-x64\scopedcss\bundle\KrystalPlayout.Service.styles.css
 C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\win-x64\KrystalP.5C90D398.Up2Date
 C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\win-x64\KrystalPlayout.Service.dll
@@ -651,3 +645,13 @@ C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\
 C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\win-x64\KrystalPlayout.Service.genruntimeconfig.cache
 C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\win-x64\ref\KrystalPlayout.Service.dll
 c:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\win-x64\KrystalPlayout.Service.sourcelink.json
+C:\projects\radio_playout\src\KrystalPlayout.Service\bin\Release\net8.0-windows\win-x64\KrystalPlayout.Service.staticwebassets.endpoints.json
+C:\projects\radio_playout\src\KrystalPlayout.Service\bin\Release\net8.0-windows\win-x64\mscordaccore_amd64_amd64_8.0.3426.52217.dll
+C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\win-x64\rpswa.dswa.cache.json
+C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\win-x64\rjimswa.dswa.cache.json
+C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\win-x64\rjsmrazor.dswa.cache.json
+C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\win-x64\rjsmcshtml.dswa.cache.json
+C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\win-x64\scopedcss\scopedcss.cache
+C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\win-x64\staticwebassets.build.json.cache
+C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\win-x64\staticwebassets.build.endpoints.json
+C:\projects\radio_playout\src\KrystalPlayout.Service\obj\Release\net8.0-windows\win-x64\swae.build.ex.cache

@@ -859,6 +859,7 @@ public sealed record RundownCommandRequestDto
     public string? TargetItemId { get; init; }
     public List<string> ItemIds { get; init; } = new();
     public string? MediaId { get; init; }
+    public List<string> MediaIds { get; init; } = new();
     public string? AnchorItemId { get; init; }
     public RundownInsertPositionMode PositionMode { get; init; } = RundownInsertPositionMode.Next;
     public int? TargetZeroBasedIndex { get; init; }
@@ -872,6 +873,7 @@ public sealed record RundownCommandRequestDto
     public string? LinkedNextMediaId { get; init; }
     public string? OperatedBy { get; init; }
     public bool Crossfade { get; init; } = true;
+    public int? CrossfadeMs { get; init; }
 }
 
 /// <summary>
@@ -911,5 +913,26 @@ public sealed record SeguePreviewRenderResultDto
     public string Message { get; init; } = string.Empty;
     public string PreviewFilePath { get; init; } = string.Empty;
     public long DurationMs { get; init; }
+}
+
+public sealed record MediaImportResultDto
+{
+    public bool Ok { get; init; }
+    public int StatusCode { get; init; } = 200;
+    public bool ReusedExisting { get; init; }
+    public string FilePath { get; init; } = string.Empty;
+    public string Message { get; init; } = string.Empty;
+    public MediaItemDto? Asset { get; init; }
+}
+
+public sealed record BatchMediaImportResultDto
+{
+    public bool Ok { get; init; }
+    public int TotalRequested { get; init; }
+    public int ImportedCount { get; init; }
+    public int ReusedCount { get; init; }
+    public int FailedCount { get; init; }
+    public string Summary { get; init; } = string.Empty;
+    public List<MediaImportResultDto> Results { get; init; } = new();
 }
 

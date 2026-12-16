@@ -7,6 +7,48 @@ using KrystalPlayout.Shared;
 
 namespace KrystalPlayout.Desktop.Controls;
 
+internal static class AirLogPalette
+{
+    private static SolidColorBrush Freeze(byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+
+    public static readonly SolidColorBrush SlateFg = Freeze(148, 163, 184);
+    public static readonly SolidColorBrush SlateBg = Freeze(17, 26, 43);
+    public static readonly SolidColorBrush SlateBorder = Freeze(36, 52, 77);
+
+    public static readonly SolidColorBrush GreenFg = Freeze(74, 222, 128);
+    public static readonly SolidColorBrush GreenBg = Freeze(13, 45, 30);
+    public static readonly SolidColorBrush GreenBorder = Freeze(31, 111, 74);
+
+    public static readonly SolidColorBrush BlueFg = Freeze(96, 165, 250);
+    public static readonly SolidColorBrush BlueBg = Freeze(16, 40, 78);
+    public static readonly SolidColorBrush BlueBorder = Freeze(59, 130, 246);
+
+    public static readonly SolidColorBrush AmberFg = Freeze(251, 191, 36);
+    public static readonly SolidColorBrush AmberBg = Freeze(43, 29, 10);
+    public static readonly SolidColorBrush AmberBorder = Freeze(180, 83, 9);
+
+    public static readonly SolidColorBrush PurpleFg = Freeze(192, 132, 252);
+    public static readonly SolidColorBrush PurpleBg = Freeze(36, 19, 61);
+    public static readonly SolidColorBrush PurpleBorder = Freeze(126, 34, 206);
+
+    public static readonly SolidColorBrush TealFg = Freeze(94, 234, 212);
+    public static readonly SolidColorBrush TealBg = Freeze(13, 44, 43);
+    public static readonly SolidColorBrush TealBorder = Freeze(13, 148, 136);
+
+    public static readonly SolidColorBrush MissedFg = Freeze(251, 113, 133);
+    public static readonly SolidColorBrush MissedBg = Freeze(41, 22, 29);
+    public static readonly SolidColorBrush MissedBorder = Freeze(159, 18, 57);
+
+    public static readonly SolidColorBrush RedFg = Freeze(248, 113, 113);
+    public static readonly SolidColorBrush RedBg = Freeze(59, 17, 24);
+    public static readonly SolidColorBrush RedBorder = Freeze(220, 38, 38);
+}
+
 public sealed class PlaylistGridRow
 {
     public string Id { get; init; } = string.Empty;
@@ -18,7 +60,9 @@ public sealed class PlaylistGridRow
     public string StatusSymbol { get; init; } = "•";
     public string StatusText { get; init; } = "QUEUED";
     public string StatusTooltip { get; init; } = string.Empty;
-    public Brush StatusColor { get; init; } = new SolidColorBrush(Color.FromRgb(148, 163, 184));
+    public Brush StatusColor { get; init; } = AirLogPalette.SlateFg;
+    public Brush StatusBadgeBg { get; init; } = AirLogPalette.SlateBg;
+    public Brush StatusBadgeBorder { get; init; } = AirLogPalette.SlateBorder;
     public string Title { get; init; } = string.Empty;
     public string Artist { get; init; } = string.Empty;
     public long DurationMs { get; init; }
@@ -70,6 +114,11 @@ public partial class BroadcastPlaylistWidget : UserControl
     private int _selectedHour = DateTime.Now.Hour;
     private Point _dragStartPoint;
     private PlaylistGridRow? _dragRow;
+    private bool _autoResponsiveColumns = true;
+    private bool _showColPlays = true;
+    private bool _showColLastPlayed = true;
+    private bool _showColMediaId = true;
+    private bool _showColVtEdit = true;
 
     public event Action<QueueItemDto>? EditVoiceTrackRequested;
     public event Func<string[], Task>? ExternalFilesDropped;
@@ -404,9 +453,12 @@ public partial class BroadcastPlaylistWidget : UserControl
         }
     }
 
+    private long _rebuildGeneration;
+
     private async Task RebuildRowsForActiveTabAsync()
     {
         if (_store == null) return;
+        long generation = Interlocked.Increment(ref _rebuildGeneration);
         var tab = ActiveTab;
 
         var built = new List<PlaylistGridRow>();
@@ -429,7 +481,7 @@ public partial class BroadcastPlaylistWidget : UserControl
                         DateTime localStart = entry.ActualStartedAtUtc.HasValue
                             ? BroadcastDisplayHelper.ConvertToStationLocal(entry.ActualStartedAtUtc.Value, _store)
                             : stationNow;
-                        var (sym, txt, col) = FormatHistoricalStatus(entry.PlaybackState);
+                        var (sym, txt, col, bg, bdr) = FormatHistoricalStatus(entry.PlaybackState);
                         built.Add(new PlaylistGridRow
                         {
                             Id = entry.EntryId,
@@ -443,6 +495,8 @@ public partial class BroadcastPlaylistWidget : UserControl
                                 ? $"Actual start ({_store.StationTimeZoneId}): {localStart:HH:mm:ss} • Played: {TimeSpan.FromMilliseconds(entry.PlayedDurationMs):mm\\:ss} / Expected: {TimeSpan.FromMilliseconds(entry.ExpectedDurationMs):mm\\:ss}"
                                 : $"Failed: {entry.ErrorMessage}",
                             StatusColor = col,
+                            StatusBadgeBg = bg,
+                            StatusBadgeBorder = bdr,
                             Title = !string.IsNullOrWhiteSpace(entry.ClientName) && string.Equals(entry.CategoryName, "Advertisements", StringComparison.OrdinalIgnoreCase)
                                 ? $"{entry.Title} ({entry.ClientName})"
                                 : entry.Title,
@@ -462,6 +516,8 @@ public partial class BroadcastPlaylistWidget : UserControl
                     else if (entry.Kind == RundownEntryKind.OnAir)
                     {
                         var np = telemetry?.NowPlaying;
+                        var onAirStatus = telemetry?.Status ?? rundown.EngineStatus;
+                        bool isPaused = onAirStatus == PlaybackStatus.Paused;
                         built.Add(new PlaylistGridRow
                         {
                             Id = entry.EntryId,
@@ -469,12 +525,14 @@ public partial class BroadcastPlaylistWidget : UserControl
                             HourBucket = stationNow.Hour,
                             TimeDisplay = stationNow.ToString("HH:mm:ss"),
                             PlaceDisplay = "AIR",
-                            StatusSymbol = "▶",
-                            StatusText = (telemetry?.Status ?? rundown.EngineStatus) == PlaybackStatus.Paused ? "PAUSED" : "PLAYING",
+                            StatusSymbol = isPaused ? "⏸" : "▶",
+                            StatusText = isPaused ? "PAUSED" : "PLAYING",
                             StatusTooltip = telemetry != null
                                 ? $"On Air • Elapsed {TimeSpan.FromMilliseconds(telemetry.ElapsedMs):mm\\:ss} / Remaining -{TimeSpan.FromMilliseconds(telemetry.RemainingMs):mm\\:ss}"
                                 : "Currently playing On-Air",
-                            StatusColor = new SolidColorBrush(Color.FromRgb(74, 222, 128)),
+                            StatusColor = isPaused ? AirLogPalette.AmberFg : AirLogPalette.GreenFg,
+                            StatusBadgeBg = isPaused ? AirLogPalette.AmberBg : AirLogPalette.GreenBg,
+                            StatusBadgeBorder = isPaused ? AirLogPalette.AmberBorder : AirLogPalette.GreenBorder,
                             Title = entry.Title,
                             Artist = entry.Artist,
                             DurationMs = entry.DurationMs,
@@ -514,8 +572,14 @@ public partial class BroadcastPlaylistWidget : UserControl
                                 ? (entry.UnplayableReason ?? $"Missing media file: {entry.FilePath}")
                                 : (entry.IsRtmsLocked ? $"RTMS Locked Commercial ({entry.ClientName} / {entry.ContractNumber})" : $"Origin: {entry.ItemOrigin}"),
                             StatusColor = unplayable
-                                ? new SolidColorBrush(Color.FromRgb(248, 113, 113))
-                                : (isNext ? new SolidColorBrush(Color.FromRgb(96, 165, 250)) : new SolidColorBrush(Color.FromRgb(148, 163, 184))),
+                                ? AirLogPalette.RedFg
+                                : (isNext ? AirLogPalette.BlueFg : (entry.IsRtmsLocked ? AirLogPalette.PurpleFg : (entry.IsVoiceTrack ? AirLogPalette.TealFg : AirLogPalette.SlateFg))),
+                            StatusBadgeBg = unplayable
+                                ? AirLogPalette.RedBg
+                                : (isNext ? AirLogPalette.BlueBg : (entry.IsRtmsLocked ? AirLogPalette.PurpleBg : (entry.IsVoiceTrack ? AirLogPalette.TealBg : AirLogPalette.SlateBg))),
+                            StatusBadgeBorder = unplayable
+                                ? AirLogPalette.RedBorder
+                                : (isNext ? AirLogPalette.BlueBorder : (entry.IsRtmsLocked ? AirLogPalette.PurpleBorder : (entry.IsVoiceTrack ? AirLogPalette.TealBorder : AirLogPalette.SlateBorder))),
                             Title = entry.IsCopy ? $"{entry.Title} [Copy]" : entry.Title,
                             Artist = string.IsNullOrWhiteSpace(entry.Artist) ? entry.ClientName : entry.Artist,
                             DurationMs = entry.DurationMs,
@@ -548,9 +612,9 @@ public partial class BroadcastPlaylistWidget : UserControl
                             StatusTooltip = entry.IsRtmsLocked
                                 ? $"Future RTMS Commercial ({entry.ClientName} / {entry.ContractNumber}) at {entry.ScheduledTime}"
                                 : $"Future Scheduled Event at {entry.ScheduledTime}",
-                            StatusColor = entry.IsRtmsLocked
-                                ? new SolidColorBrush(Color.FromRgb(192, 132, 252))
-                                : new SolidColorBrush(Color.FromRgb(96, 165, 250)),
+                            StatusColor = entry.IsRtmsLocked ? AirLogPalette.PurpleFg : AirLogPalette.BlueFg,
+                            StatusBadgeBg = entry.IsRtmsLocked ? AirLogPalette.PurpleBg : AirLogPalette.BlueBg,
+                            StatusBadgeBorder = entry.IsRtmsLocked ? AirLogPalette.PurpleBorder : AirLogPalette.BlueBorder,
                             Title = entry.Title,
                             Artist = string.IsNullOrWhiteSpace(entry.Artist) ? entry.ClientName : entry.Artist,
                             DurationMs = entry.DurationMs,
@@ -579,7 +643,7 @@ public partial class BroadcastPlaylistWidget : UserControl
                         continue;
 
                     var localStart = BroadcastDisplayHelper.ConvertToStationLocal(log.StartedAtUtc, _store);
-                    var (sym, txt, col) = FormatHistoricalStatus(log.CompletionStatus);
+                    var (sym, txt, col, bg, bdr) = FormatHistoricalStatus(log.CompletionStatus);
                     mediaStats.TryGetValue(log.MediaId, out var histMedia);
                     built.Add(new PlaylistGridRow
                     {
@@ -594,6 +658,8 @@ public partial class BroadcastPlaylistWidget : UserControl
                             ? $"Actual start ({_store.StationTimeZoneId}): {localStart:HH:mm:ss} • Played: {TimeSpan.FromMilliseconds(log.PlayedDurationMs):mm\\:ss} / Expected: {TimeSpan.FromMilliseconds(log.ExpectedDurationMs):mm\\:ss}"
                             : $"Failed: {log.ErrorMessage}",
                         StatusColor = col,
+                        StatusBadgeBg = bg,
+                        StatusBadgeBorder = bdr,
                         Title = !string.IsNullOrWhiteSpace(log.ClientName) && string.Equals(log.MediaCategory, "Advertisements", StringComparison.OrdinalIgnoreCase)
                             ? $"{log.MediaTitle} ({log.ClientName})"
                             : log.MediaTitle,
@@ -614,6 +680,7 @@ public partial class BroadcastPlaylistWidget : UserControl
                 {
                     var np = telemetry.NowPlaying;
                     mediaStats.TryGetValue(np.MediaId, out var npMedia);
+                    bool fallbackPaused = telemetry.Status == PlaybackStatus.Paused;
                     built.Add(new PlaylistGridRow
                     {
                         Id = np.Id,
@@ -621,10 +688,12 @@ public partial class BroadcastPlaylistWidget : UserControl
                         HourBucket = stationNow.Hour,
                         TimeDisplay = stationNow.ToString("HH:mm:ss"),
                         PlaceDisplay = "AIR",
-                        StatusSymbol = "▶",
-                        StatusText = telemetry.Status == PlaybackStatus.Paused ? "PAUSED" : "PLAYING",
+                        StatusSymbol = fallbackPaused ? "⏸" : "▶",
+                        StatusText = fallbackPaused ? "PAUSED" : "PLAYING",
                         StatusTooltip = $"On Air • Elapsed {TimeSpan.FromMilliseconds(telemetry.ElapsedMs):mm\\:ss} / Remaining -{TimeSpan.FromMilliseconds(telemetry.RemainingMs):mm\\:ss}",
-                        StatusColor = new SolidColorBrush(Color.FromRgb(74, 222, 128)),
+                        StatusColor = fallbackPaused ? AirLogPalette.AmberFg : AirLogPalette.GreenFg,
+                        StatusBadgeBg = fallbackPaused ? AirLogPalette.AmberBg : AirLogPalette.GreenBg,
+                        StatusBadgeBorder = fallbackPaused ? AirLogPalette.AmberBorder : AirLogPalette.GreenBorder,
                         Title = np.Title,
                         Artist = np.Artist,
                         DurationMs = np.DurationMs,
@@ -657,13 +726,19 @@ public partial class BroadcastPlaylistWidget : UserControl
                         TimeDisplay = q.DisplayTime,
                         PlaceDisplay = isNext ? "NEXT" : $"#{q.Position}",
                         StatusSymbol = unplayable ? "⊗" : (isNext ? "▸" : (q.IsRtmsLocked ? "🔒" : "•")),
-                        StatusText = unplayable ? "MISSING" : (isNext ? "NEXT" : q.StateBadgeText),
+                        StatusText = unplayable ? "MISSING" : (isNext ? "NEXT" : (q.IsRtmsLocked ? "RTMS LOCK" : q.StateBadgeText)),
                         StatusTooltip = unplayable
                             ? (q.UnplayableReason ?? $"Missing media file: {q.FilePath}")
                             : (q.IsRtmsLocked ? $"RTMS Locked Commercial ({q.ClientName} / {q.ContractNumber})" : $"Source: {q.AddedBy}"),
                         StatusColor = unplayable
-                            ? new SolidColorBrush(Color.FromRgb(248, 113, 113))
-                            : (isNext ? new SolidColorBrush(Color.FromRgb(96, 165, 250)) : new SolidColorBrush(Color.FromRgb(148, 163, 184))),
+                            ? AirLogPalette.RedFg
+                            : (isNext ? AirLogPalette.BlueFg : (q.IsRtmsLocked ? AirLogPalette.PurpleFg : AirLogPalette.SlateFg)),
+                        StatusBadgeBg = unplayable
+                            ? AirLogPalette.RedBg
+                            : (isNext ? AirLogPalette.BlueBg : (q.IsRtmsLocked ? AirLogPalette.PurpleBg : AirLogPalette.SlateBg)),
+                        StatusBadgeBorder = unplayable
+                            ? AirLogPalette.RedBorder
+                            : (isNext ? AirLogPalette.BlueBorder : (q.IsRtmsLocked ? AirLogPalette.PurpleBorder : AirLogPalette.SlateBorder)),
                         Title = q.IsCopy ? $"{q.Title} [Copy]" : q.Title,
                         Artist = string.IsNullOrWhiteSpace(q.Artist) ? q.ClientName : q.Artist,
                         DurationMs = q.DurationMs,
@@ -700,7 +775,9 @@ public partial class BroadcastPlaylistWidget : UserControl
                     StatusSymbol = "•",
                     StatusText = "SAVED",
                     StatusTooltip = $"Saved in playlist '{tab.SavedPlaylist.Name}' (Crossfade {pi.CrossfadeMs}ms)",
-                    StatusColor = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
+                    StatusColor = AirLogPalette.SlateFg,
+                    StatusBadgeBg = AirLogPalette.SlateBg,
+                    StatusBadgeBorder = AirLogPalette.SlateBorder,
                     Title = pi.Title,
                     Artist = pi.Artist,
                     DurationMs = pi.DurationMs,
@@ -739,9 +816,9 @@ public partial class BroadcastPlaylistWidget : UserControl
                     StatusTooltip = isRtms
                         ? $"RTMS Scheduled ({parentSched?.ClientName} / {parentSched?.ContractNumber}) • Priority {ev.Priority}"
                         : $"Scheduled Event • Priority {ev.Priority}",
-                    StatusColor = isRtms
-                        ? new SolidColorBrush(Color.FromRgb(192, 132, 252))
-                        : new SolidColorBrush(Color.FromRgb(96, 165, 250)),
+                    StatusColor = isRtms ? AirLogPalette.PurpleFg : AirLogPalette.BlueFg,
+                    StatusBadgeBg = isRtms ? AirLogPalette.PurpleBg : AirLogPalette.BlueBg,
+                    StatusBadgeBorder = isRtms ? AirLogPalette.PurpleBorder : AirLogPalette.BlueBorder,
                     Title = !string.IsNullOrWhiteSpace(evMedia?.Title)
                         ? evMedia.Title
                         : (!string.IsNullOrWhiteSpace(ev.EventName) ? ev.EventName : (string.IsNullOrWhiteSpace(ev.Notes) ? ev.EventType : ev.Notes)),
@@ -764,7 +841,7 @@ public partial class BroadcastPlaylistWidget : UserControl
             foreach (var log in histLogs)
             {
                 var localStart = BroadcastDisplayHelper.ConvertToStationLocal(log.StartedAtUtc, _store);
-                var (sym, txt, col) = FormatHistoricalStatus(log.CompletionStatus);
+                var (sym, txt, col, bg, bdr) = FormatHistoricalStatus(log.CompletionStatus);
                 mediaStats.TryGetValue(log.MediaId, out var histMedia);
                 built.Add(new PlaylistGridRow
                 {
@@ -777,6 +854,8 @@ public partial class BroadcastPlaylistWidget : UserControl
                     StatusText = txt,
                     StatusTooltip = $"Verified log ({_store.StationTimeZoneId}) • Played {TimeSpan.FromMilliseconds(log.PlayedDurationMs):mm\\:ss}",
                     StatusColor = col,
+                    StatusBadgeBg = bg,
+                    StatusBadgeBorder = bdr,
                     Title = log.MediaTitle,
                     Artist = log.MediaArtist,
                     DurationMs = log.ExpectedDurationMs > 0 ? log.ExpectedDurationMs : log.PlayedDurationMs,
@@ -791,6 +870,9 @@ public partial class BroadcastPlaylistWidget : UserControl
                 });
             }
         }
+
+        if (generation != Volatile.Read(ref _rebuildGeneration))
+            return;
 
         _allLiveRows = built;
         ApplyLiveFilterAndNavigation();
@@ -962,13 +1044,15 @@ public partial class BroadcastPlaylistWidget : UserControl
         SetRundownSearchFilter(string.Empty);
     }
 
-    private static (string Symbol, string Text, Brush Color) FormatHistoricalStatus(PlaybackRecordStatus status) => status switch
+    private static (string Symbol, string Text, Brush Color, Brush BadgeBg, Brush BadgeBorder) FormatHistoricalStatus(PlaybackRecordStatus status) => status switch
     {
-        PlaybackRecordStatus.Completed => ("●", "COMPLETED", new SolidColorBrush(Color.FromRgb(74, 222, 128))),
-        PlaybackRecordStatus.PartiallyPlayed or PlaybackRecordStatus.Interrupted => ("◐", "PARTIAL", new SolidColorBrush(Color.FromRgb(251, 191, 36))),
-        PlaybackRecordStatus.Skipped or PlaybackRecordStatus.Missed or PlaybackRecordStatus.Cancelled => ("○", status.ToString().ToUpperInvariant(), new SolidColorBrush(Color.FromRgb(148, 163, 184))),
-        PlaybackRecordStatus.Failed => ("⊗", "FAILED", new SolidColorBrush(Color.FromRgb(248, 113, 113))),
-        _ => ("•", status.ToString().ToUpperInvariant(), new SolidColorBrush(Color.FromRgb(148, 163, 184)))
+        PlaybackRecordStatus.Completed => ("●", "COMPLETED", AirLogPalette.GreenFg, AirLogPalette.GreenBg, AirLogPalette.GreenBorder),
+        PlaybackRecordStatus.Started => ("▶", "STARTED", AirLogPalette.TealFg, AirLogPalette.TealBg, AirLogPalette.TealBorder),
+        PlaybackRecordStatus.PartiallyPlayed or PlaybackRecordStatus.Interrupted => ("◐", "PARTIAL", AirLogPalette.AmberFg, AirLogPalette.AmberBg, AirLogPalette.AmberBorder),
+        PlaybackRecordStatus.Missed => ("⚠", "MISSED", AirLogPalette.MissedFg, AirLogPalette.MissedBg, AirLogPalette.MissedBorder),
+        PlaybackRecordStatus.Skipped or PlaybackRecordStatus.Cancelled => ("○", status.ToString().ToUpperInvariant(), AirLogPalette.SlateFg, AirLogPalette.SlateBg, AirLogPalette.SlateBorder),
+        PlaybackRecordStatus.Failed => ("⊗", "FAILED", AirLogPalette.RedFg, AirLogPalette.RedBg, AirLogPalette.RedBorder),
+        _ => ("•", status.ToString().ToUpperInvariant(), AirLogPalette.SlateFg, AirLogPalette.SlateBg, AirLogPalette.SlateBorder)
     };
 
     private static string ShortCat(string category) => string.IsNullOrWhiteSpace(category)
@@ -1200,69 +1284,45 @@ public partial class BroadcastPlaylistWidget : UserControl
         await ShowMediaInsertDialogAsync(isVoiceTrack: true, defaultIdx);
     }
 
-    private async Task ShowMediaInsertDialogAsync(bool isVoiceTrack, int defaultTargetIndex)
+    private Task ShowMediaInsertDialogAsync(bool isVoiceTrack, int defaultTargetIndex)
     {
-        if (_store == null) return;
-        var mediaList = _store.MediaLibrary.Count > 0
-            ? _store.MediaLibrary.ToList()
-            : await _store.Client.GetMediaAsync();
+        if (_store == null) return Task.CompletedTask;
+        var currentSnap = LiveQueue;
+        string? initialAnchorId = defaultTargetIndex >= 0 && defaultTargetIndex < currentSnap.Count
+            && !currentSnap[defaultTargetIndex].IsCurrentPlaying
+            ? currentSnap[defaultTargetIndex].Id
+            : null;
 
         var win = new Window
         {
-            Title = isVoiceTrack ? "Insert Voice Track (Linked to Adjacent Assets)" : "Insert Media Asset into Broadcast Playlist",
-            Width = 540,
-            Height = 430,
+            Title = isVoiceTrack ? "Voice Track & Unrecorded VT Slot Picker" : "Universal Media Browser — Insert into Broadcast Air Log",
+            Width = 860,
+            Height = 580,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Owner = Window.GetWindow(this),
-            Background = new SolidColorBrush(Color.FromRgb(17, 24, 35)),
+            Background = new SolidColorBrush(Color.FromRgb(11, 17, 28)),
             Foreground = Brushes.White
         };
 
-        var root = new Grid { Margin = new Thickness(14) };
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var root = new Grid { Margin = new Thickness(12) };
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        var searchBox = new TextBox
-        {
-            Background = new SolidColorBrush(Color.FromRgb(8, 12, 18)),
-            Foreground = Brushes.White,
-            BorderBrush = new SolidColorBrush(Color.FromRgb(36, 49, 69)),
-            Padding = new Thickness(8, 5, 8, 5),
-            Margin = new Thickness(0, 0, 0, 8)
-        };
-        var hintText = new TextBlock
-        {
-            Text = "Tip: Double-click any track to insert immediately, or drag it straight onto the Stack or Playlist.",
-            FontSize = 10.5,
-            Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
-            Margin = new Thickness(0, 0, 0, 6)
-        };
-        var topPanel = new StackPanel();
-        topPanel.Children.Add(searchBox);
-        topPanel.Children.Add(hintText);
-        Grid.SetRow(topPanel, 0);
+        var browser = new BroadcastMediaBrowserControl();
+        browser.AttachStateStore(_store);
+        browser.ConfigurePickerMode(
+            isPickerMode: true,
+            defaultCategoryFilterId: isVoiceTrack ? (int)MediaCategoryType.VoiceTracks : null,
+            defaultImportCategoryId: isVoiceTrack ? (int)MediaCategoryType.VoiceTracks : (int)MediaCategoryType.Music,
+            headerLabel: isVoiceTrack ? "VOICE TRACK BROWSER" : "UNIVERSAL MEDIA BROWSER — AIR LOG");
+        if (CueMediaRequested != null)
+            browser.CueAssetRequested += asset => CueMediaRequested.Invoke(asset.Id);
+        Grid.SetRow(browser, 0);
 
-        var listBox = new ListBox
-        {
-            Background = new SolidColorBrush(Color.FromRgb(11, 17, 28)),
-            Foreground = Brushes.White,
-            BorderBrush = new SolidColorBrush(Color.FromRgb(36, 49, 69)),
-            ItemsSource = mediaList,
-            DisplayMemberPath = "Title",
-            Margin = new Thickness(0, 0, 0, 8)
-        };
-        Grid.SetRow(listBox, 1);
-
-        var posPanel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
-        posPanel.Children.Add(new TextBlock { Text = "Insert at:", VerticalAlignment = VerticalAlignment.Center, Foreground = Brushes.LightGray, Margin = new Thickness(0, 0, 8, 0) });
-        var posCombo = new ComboBox { Width = 220, SelectedIndex = 0 };
-        posCombo.Items.Add($"Selected Position (#{defaultTargetIndex + 1})");
+        var posCombo = new ComboBox { Width = 220, SelectedIndex = 0, Margin = new Thickness(6, 0, 10, 0) };
+        posCombo.Items.Add(initialAnchorId != null ? $"At Selected Row (#{defaultTargetIndex + 1})" : $"Selected Position (#{defaultTargetIndex + 1})");
         posCombo.Items.Add("Next-to-Play (#1)");
-        posCombo.Items.Add("End of Playlist");
-        posPanel.Children.Add(posCombo);
-        Grid.SetRow(posPanel, 2);
+        posCombo.Items.Add("End of Air Log");
 
         var dlgStatus = new TextBlock
         {
@@ -1274,8 +1334,9 @@ public partial class BroadcastPlaylistWidget : UserControl
             TextTrimming = TextTrimming.CharacterEllipsis
         };
 
-        async Task InsertChosenAsync(MediaItemDto chosen, bool closeAfter)
+        async Task InsertChosenBatchAsync(IReadOnlyList<MediaItemDto> chosen, bool closeAfter, bool blankVtSlot = false)
         {
+            if (!blankVtSlot && chosen.Count == 0) return;
             var currentQueue = LiveQueue;
             int targetIdx = posCombo.SelectedIndex switch
             {
@@ -1287,90 +1348,72 @@ public partial class BroadcastPlaylistWidget : UserControl
             string? prevMediaId = isVoiceTrack && targetIdx > 0 && targetIdx - 1 < currentQueue.Count ? currentQueue[targetIdx - 1].MediaId : null;
             string? nextMediaId = isVoiceTrack && targetIdx < currentQueue.Count ? currentQueue[targetIdx].MediaId : null;
 
-            var res = await _store!.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+            RundownInsertPositionMode mode = posCombo.SelectedIndex switch
             {
-                Command = RundownCommandType.Insert,
-                MediaId = chosen.Id,
-                PositionMode = posCombo.SelectedIndex switch
-                {
-                    1 => RundownInsertPositionMode.Next,
-                    2 => RundownInsertPositionMode.End,
-                    _ => RundownInsertPositionMode.AtIndex
-                },
-                TargetZeroBasedIndex = posCombo.SelectedIndex == 0 ? targetIdx : null,
+                1 => RundownInsertPositionMode.Next,
+                2 => RundownInsertPositionMode.End,
+                _ => initialAnchorId != null ? RundownInsertPositionMode.BeforeItem : RundownInsertPositionMode.AtIndex
+            };
+
+            var req = new RundownCommandRequestDto
+            {
+                Command = !blankVtSlot && chosen.Count > 1 ? RundownCommandType.InsertBatch : RundownCommandType.Insert,
+                MediaId = blankVtSlot ? null : (chosen.Count == 1 ? chosen[0].Id : null),
+                MediaIds = !blankVtSlot && chosen.Count > 1 ? chosen.Select(m => m.Id).ToList() : new List<string>(),
+                AnchorItemId = mode == RundownInsertPositionMode.BeforeItem ? initialAnchorId : null,
+                PositionMode = mode,
+                TargetZeroBasedIndex = mode == RundownInsertPositionMode.AtIndex ? targetIdx : null,
                 Source = PlaybackSourceType.LiveAssistManual,
                 IsVoiceTrack = isVoiceTrack,
                 LinkedPrevMediaId = prevMediaId,
                 LinkedNextMediaId = nextMediaId,
                 OperatedBy = "STUDIO_OP"
-            });
+            };
 
+            var res = await _store.ExecuteRundownCommandAsync(req);
             WidgetStatusText.Text = res.Ok ? $"✔ {res.Message}" : $"⚠ {res.Message}";
             dlgStatus.Text = WidgetStatusText.Text;
             dlgStatus.Foreground = new SolidColorBrush(res.Ok ? Color.FromRgb(74, 222, 128) : Color.FromRgb(251, 191, 36));
             if (res.Ok && closeAfter)
-            {
                 win.Close();
-            }
         }
 
-        Point dlgDragStart = default;
-        MediaItemDto? dlgDragMedia = null;
-        listBox.PreviewMouseLeftButtonDown += (_, args) =>
-        {
-            dlgDragStart = args.GetPosition(null);
-            var dep = args.OriginalSource as DependencyObject;
-            while (dep != null && dep is not ListBoxItem)
-                dep = VisualTreeHelper.GetParent(dep);
-            dlgDragMedia = (dep as ListBoxItem)?.DataContext as MediaItemDto;
-        };
-        listBox.MouseMove += (_, args) =>
-        {
-            if (args.LeftButton != MouseButtonState.Pressed || dlgDragMedia == null) return;
-            var pos = args.GetPosition(null);
-            if (Math.Abs(pos.X - dlgDragStart.X) > 6 || Math.Abs(pos.Y - dlgDragStart.Y) > 6)
-            {
-                var m = dlgDragMedia;
-                dlgDragMedia = null;
-                DragDrop.DoDragDrop(listBox, new DataObject(typeof(MediaItemDto), m), DragDropEffects.Copy);
-            }
-        };
-        listBox.MouseDoubleClick += async (_, _) =>
-        {
-            if (listBox.SelectedItem is MediaItemDto chosen)
-                await InsertChosenAsync(chosen, closeAfter: false);
-        };
+        browser.AssetsActivatedRequested += async chosen => await InsertChosenBatchAsync(chosen, closeAfter: false);
 
-        searchBox.TextChanged += (_, _) =>
-        {
-            string q = searchBox.Text.Trim();
-            listBox.ItemsSource = string.IsNullOrWhiteSpace(q)
-                ? mediaList
-                : mediaList.Where(m => m.Title.Contains(q, StringComparison.OrdinalIgnoreCase) || m.Artist.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
-        };
-
-        var footerDock = new DockPanel();
+        var footerDock = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
         var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         DockPanel.SetDock(btns, Dock.Right);
-        var okBtn = new Button { Content = isVoiceTrack ? "Insert Voice Track" : "Insert Media", Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(0, 0, 8, 0), Background = new SolidColorBrush(Color.FromRgb(30, 136, 229)), Foreground = Brushes.White, IsDefault = true };
+
+        if (isVoiceTrack)
+        {
+            var blankVtBtn = new Button { Content = "🎙 Insert Unrecorded VT Slot", Padding = new Thickness(11, 6, 11, 6), Margin = new Thickness(0, 0, 8, 0), Background = new SolidColorBrush(Color.FromRgb(124, 58, 237)), Foreground = Brushes.White };
+            blankVtBtn.Click += async (_, _) => await InsertChosenBatchAsync(Array.Empty<MediaItemDto>(), closeAfter: true, blankVtSlot: true);
+            btns.Children.Add(blankVtBtn);
+        }
+
+        var okBtn = new Button { Content = isVoiceTrack ? "Insert Selected VT" : "Insert Selected", Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(0, 0, 8, 0), Background = new SolidColorBrush(Color.FromRgb(30, 136, 229)), Foreground = Brushes.White, IsDefault = true };
         var cancelBtn = new Button { Content = "Close", Padding = new Thickness(12, 6, 12, 6), IsCancel = true, Background = new SolidColorBrush(Color.FromRgb(30, 41, 59)), Foreground = Brushes.White };
-        okBtn.Click += async (_, _) => { if (listBox.SelectedItem is MediaItemDto chosen) await InsertChosenAsync(chosen, closeAfter: isVoiceTrack); };
+        okBtn.Click += async (_, _) => await InsertChosenBatchAsync(browser.SelectedAssetsOrdered, closeAfter: isVoiceTrack);
         cancelBtn.Click += (_, _) => win.Close();
         btns.Children.Add(okBtn);
         btns.Children.Add(cancelBtn);
-        footerDock.Children.Add(btns);
-        footerDock.Children.Add(dlgStatus);
-        Grid.SetRow(footerDock, 3);
 
-        root.Children.Add(topPanel);
-        root.Children.Add(listBox);
-        root.Children.Add(posPanel);
+        var leftBar = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        leftBar.Children.Add(new TextBlock { Text = "Insert at:", VerticalAlignment = VerticalAlignment.Center, Foreground = Brushes.LightGray });
+        leftBar.Children.Add(posCombo);
+        leftBar.Children.Add(dlgStatus);
+
+        footerDock.Children.Add(btns);
+        footerDock.Children.Add(leftBar);
+        Grid.SetRow(footerDock, 1);
+
+        root.Children.Add(browser);
         root.Children.Add(footerDock);
         win.Content = root;
 
-        // Modeless Show() allows dragging tracks directly onto the Stack or Playlist behind the picker!
         win.Show();
-        searchBox.Focus();
+        browser.FocusSearchBox();
+        return Task.CompletedTask;
     }
 
     // ================= PHASE 2: MORE MENU =================
@@ -1429,8 +1472,75 @@ public partial class BroadcastPlaylistWidget : UserControl
         };
         menu.Items.Add(clearEligible);
 
+        menu.Items.Add(new Separator());
+
+        var colsMenu = new MenuItem { Header = "◫  Columns Visibility" };
+        var autoCol = new MenuItem { Header = "Auto-Fit Columns to Window Width", IsCheckable = true, IsChecked = _autoResponsiveColumns };
+        autoCol.Click += (_, _) =>
+        {
+            _autoResponsiveColumns = autoCol.IsChecked;
+            ApplyResponsiveAirLogColumns(PlaylistGrid.ActualWidth);
+        };
+        colsMenu.Items.Add(autoCol);
+        colsMenu.Items.Add(new Separator());
+
+        MenuItem MakeColToggle(string title, bool current, Action<bool> setter)
+        {
+            var mi = new MenuItem { Header = title, IsCheckable = true, IsChecked = current };
+            mi.Click += (_, _) =>
+            {
+                _autoResponsiveColumns = false;
+                setter(mi.IsChecked);
+                ApplyResponsiveAirLogColumns(PlaylistGrid.ActualWidth);
+            };
+            return mi;
+        }
+        colsMenu.Items.Add(MakeColToggle("Show Plays", _showColPlays, v => _showColPlays = v));
+        colsMenu.Items.Add(MakeColToggle("Show Last Played", _showColLastPlayed, v => _showColLastPlayed = v));
+        colsMenu.Items.Add(MakeColToggle("Show Media ID", _showColMediaId, v => _showColMediaId = v));
+        colsMenu.Items.Add(MakeColToggle("Show VT / Edit", _showColVtEdit, v => _showColVtEdit = v));
+        menu.Items.Add(colsMenu);
+
         MoreBtn.ContextMenu = menu;
         menu.IsOpen = true;
+    }
+
+    private void PlaylistGrid_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        ApplyResponsiveAirLogColumns(e.NewSize.Width);
+    }
+
+    public void ApplyResponsiveAirLogColumns(double availableWidth)
+    {
+        if (ColPlays == null || ColLastPlayed == null || ColMediaId == null || ColVtEdit == null)
+            return;
+
+        if (!_autoResponsiveColumns)
+        {
+            ColPlays.Visibility = _showColPlays ? Visibility.Visible : Visibility.Collapsed;
+            ColLastPlayed.Visibility = _showColLastPlayed ? Visibility.Visible : Visibility.Collapsed;
+            ColMediaId.Visibility = _showColMediaId ? Visibility.Visible : Visibility.Collapsed;
+            ColVtEdit.Visibility = _showColVtEdit ? Visibility.Visible : Visibility.Collapsed;
+            return;
+        }
+
+        // Core unclipped baseline (▶ + TIME + PLACE + STATUS + TITLE + ARTIST + DUR ~ 520 px)
+        if (availableWidth <= 0) return;
+
+        bool showPlays = availableWidth >= 600;
+        bool showLastPlayed = availableWidth >= 705;
+        bool showMediaId = availableWidth >= 820;
+        bool showVtEdit = availableWidth >= 880;
+
+        _showColPlays = showPlays;
+        _showColLastPlayed = showLastPlayed;
+        _showColMediaId = showMediaId;
+        _showColVtEdit = showVtEdit;
+
+        ColPlays.Visibility = showPlays ? Visibility.Visible : Visibility.Collapsed;
+        ColLastPlayed.Visibility = showLastPlayed ? Visibility.Visible : Visibility.Collapsed;
+        ColMediaId.Visibility = showMediaId ? Visibility.Visible : Visibility.Collapsed;
+        ColVtEdit.Visibility = showVtEdit ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private async Task ShowOpenPlaylistDialogAsync()
@@ -1682,10 +1792,8 @@ public partial class BroadcastPlaylistWidget : UserControl
     private void PlaylistGrid_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         _dragStartPoint = e.GetPosition(null);
-        var dep = e.OriginalSource as DependencyObject;
-        while (dep != null && dep is not DataGridRow)
-            dep = VisualTreeHelper.GetParent(dep);
-        var row = (dep as DataGridRow)?.Item as PlaylistGridRow;
+        var dep = StudioUiHelpers.FindVisualParent<DataGridRow>(e.OriginalSource as DependencyObject);
+        var row = dep?.Item as PlaylistGridRow;
         _dragRow = (row != null && !row.IsHistorical && !row.IsCurrentPlaying && !row.IsRtmsLocked && row.SourceQueueItem != null) ? row : null;
     }
 
@@ -1716,21 +1824,35 @@ public partial class BroadcastPlaylistWidget : UserControl
             if (e.Data.GetData(DataFormats.FileDrop) is string[] paths && paths.Length > 0 && ExternalFilesDropped != null)
             {
                 await ExternalFilesDropped.Invoke(paths);
-                await _store.RefreshQueueAsync();
-                WidgetStatusText.Text = $"✔ Dropped {paths.Length} item(s) from Windows Explorer into Broadcast Playlist.";
+                WidgetStatusText.Text = $"✔ Processed {paths.Length} dropped item(s) into Broadcast Air Log.";
             }
             return;
         }
 
         // Compute target row for anchor-safe drop insertion/move
-        var dep = e.OriginalSource as DependencyObject;
-        while (dep != null && dep is not DataGridRow)
-            dep = VisualTreeHelper.GetParent(dep);
-        var targetRow = (dep as DataGridRow)?.Item as PlaylistGridRow;
+        var dep = StudioUiHelpers.FindVisualParent<DataGridRow>(e.OriginalSource as DependencyObject);
+        var targetRow = dep?.Item as PlaylistGridRow;
         string? anchorId = targetRow?.SourceQueueItem != null && !targetRow.IsCurrentPlaying ? targetRow.SourceQueueItem.Id : null;
         var posMode = anchorId != null ? RundownInsertPositionMode.BeforeItem : RundownInsertPositionMode.End;
 
-        // 2. Dragged from BroadcastLibraryWidget (MediaItemDto)
+        // 2a. Multi-item Dragged from Universal Media Browser (List<MediaItemDto>)
+        if (e.Data.GetDataPresent(typeof(List<MediaItemDto>)) && e.Data.GetData(typeof(List<MediaItemDto>)) is List<MediaItemDto> mediaBatch && mediaBatch.Count > 0)
+        {
+            var res = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+            {
+                Command = mediaBatch.Count == 1 ? RundownCommandType.Insert : RundownCommandType.InsertBatch,
+                MediaId = mediaBatch.Count == 1 ? mediaBatch[0].Id : null,
+                MediaIds = mediaBatch.Count > 1 ? mediaBatch.Select(m => m.Id).ToList() : new List<string>(),
+                AnchorItemId = anchorId,
+                PositionMode = posMode,
+                Source = PlaybackSourceType.LiveAssistManual,
+                OperatedBy = "PLAYLIST_DROP"
+            });
+            WidgetStatusText.Text = res.Ok ? $"✔ {res.Message}" : $"⚠ {res.Message}";
+            return;
+        }
+
+        // 2b. Single MediaItemDto drop
         if (e.Data.GetDataPresent(typeof(MediaItemDto)) && e.Data.GetData(typeof(MediaItemDto)) is MediaItemDto media)
         {
             var res = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
@@ -1934,14 +2056,16 @@ public partial class BroadcastPlaylistWidget : UserControl
         int? newFadeMs = PromptPositionDialog("Segue Transition Editor", $"Set crossfade duration (ms, 0–10000) between:\n1) {first.Title}\n2) {second.Title}", first.CrossfadeMs, 0, 10000);
         if (!newFadeMs.HasValue) return;
 
-        var saved = await _store.Client.SaveCuePointsAsync(first.MediaId, outroMs: newFadeMs.Value);
-        if (saved == null)
+        var res = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
         {
-            WidgetStatusText.Text = $"⚠ Failed to save segue crossfade: {_store.Client.LastErrorMessage ?? "service error"}";
-            return;
-        }
-        WidgetStatusText.Text = $"✔ Saved segue crossfade ({newFadeMs.Value} ms) for '{first.Title}' → '{second.Title}'.";
-        await Task.WhenAll(_store.RefreshMediaAsync(), _store.RefreshQueueAsync());
+            Command = RundownCommandType.UpdateSegue,
+            TargetItemId = first.Id,
+            CrossfadeMs = newFadeMs.Value,
+            OperatedBy = "STUDIO_OP"
+        });
+        WidgetStatusText.Text = res.Ok
+            ? $"✔ Saved segue crossfade ({newFadeMs.Value} ms) for '{first.Title}' → '{second.Title}'."
+            : $"⚠ {res.Message}";
     }
 
     private async void EditMediaBtn_Click(object sender, RoutedEventArgs e)

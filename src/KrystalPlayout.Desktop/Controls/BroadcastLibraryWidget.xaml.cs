@@ -107,10 +107,8 @@ public partial class BroadcastLibraryWidget : UserControl
     private void AssetTilesListBox_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         _dragStartPoint = e.GetPosition(null);
-        var dep = e.OriginalSource as DependencyObject;
-        while (dep != null && dep is not ListBoxItem)
-            dep = VisualTreeHelper.GetParent(dep);
-        _dragCandidateAsset = (dep as ListBoxItem)?.DataContext is LibraryTileVm vm ? vm.Media : null;
+        var dep = StudioUiHelpers.FindVisualParent<ListBoxItem>(e.OriginalSource as DependencyObject);
+        _dragCandidateAsset = dep?.DataContext is LibraryTileVm vm ? vm.Media : null;
     }
 
     private void AssetTilesListBox_MouseMove(object sender, MouseEventArgs e)
@@ -140,23 +138,42 @@ public partial class BroadcastLibraryWidget : UserControl
             SearchFeedbackText.Visibility = Visibility.Visible;
             return;
         }
-        var (ok, msg) = await _client.InsertMediaAtPositionAsync(_selectedAsset.Id, 0, PlaybackSourceType.LiveAssistManual, addedBy: "LIB_PLAY_NOW");
-        if (!ok)
+        if (_store != null)
         {
-            SearchFeedbackText.Text = $"⚠ {msg}";
-            SearchFeedbackText.Visibility = Visibility.Visible;
-            return;
-        }
-        var q = await _client.GetQueueAsync();
-        var item = q.FirstOrDefault(x => x.MediaId == _selectedAsset.Id);
-        if (item != null)
-        {
-            var playRes = await _client.PlayQueueItemNowWithResultAsync(item.Id);
+            var insRes = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+            {
+                Command = RundownCommandType.Insert,
+                MediaId = _selectedAsset.Id,
+                PositionMode = RundownInsertPositionMode.Next,
+                Source = PlaybackSourceType.LiveAssistManual,
+                OperatedBy = _currentUsername
+            });
+            if (!insRes.Ok || insRes.AffectedItemIds.Count == 0)
+            {
+                SearchFeedbackText.Text = $"⚠ {insRes.Message}";
+                SearchFeedbackText.Visibility = Visibility.Visible;
+                return;
+            }
+            var playRes = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+            {
+                Command = RundownCommandType.PlayNow,
+                TargetItemId = insRes.AffectedItemIds[0],
+                Crossfade = true,
+                OperatedBy = _currentUsername
+            });
             if (!playRes.Ok)
             {
                 SearchFeedbackText.Text = $"⚠ {playRes.Message}";
                 SearchFeedbackText.Visibility = Visibility.Visible;
             }
+            return;
+        }
+
+        var (ok, msg) = await _client.InsertMediaAtPositionAsync(_selectedAsset.Id, 0, PlaybackSourceType.LiveAssistManual, addedBy: "LIB_PLAY_NOW");
+        if (!ok)
+        {
+            SearchFeedbackText.Text = $"⚠ {msg}";
+            SearchFeedbackText.Visibility = Visibility.Visible;
         }
     }
 
@@ -381,6 +398,19 @@ public partial class BroadcastLibraryWidget : UserControl
             MessageBox.Show("Cannot insert asset: the audio file is missing or unavailable on disk.", "Media Unavailable", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
+        if (_store != null)
+        {
+            var r = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+            {
+                Command = RundownCommandType.Insert,
+                MediaId = _selectedAsset.Id,
+                PositionMode = RundownInsertPositionMode.Next,
+                Source = PlaybackSourceType.LiveAssistManual,
+                OperatedBy = _currentUsername
+            });
+            LibraryStatusFooter.Text = r.Ok ? $"✔ {r.Message}" : $"⚠ {r.Message}";
+            return;
+        }
         var (ok, msg) = await _client.InsertMediaAtPositionAsync(_selectedAsset.Id, 0, PlaybackSourceType.LiveAssistManual, addedBy: _currentUsername);
         LibraryStatusFooter.Text = ok ? $"✔ {msg}" : $"⚠ {msg}";
     }
@@ -391,6 +421,19 @@ public partial class BroadcastLibraryWidget : UserControl
         if (_selectedAsset.IsMissing || !File.Exists(_selectedAsset.FilePath))
         {
             MessageBox.Show("Cannot insert asset: the audio file is missing or unavailable on disk.", "Media Unavailable", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        if (_store != null)
+        {
+            var r = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+            {
+                Command = RundownCommandType.Insert,
+                MediaId = _selectedAsset.Id,
+                PositionMode = RundownInsertPositionMode.End,
+                Source = PlaybackSourceType.LiveAssistManual,
+                OperatedBy = _currentUsername
+            });
+            LibraryStatusFooter.Text = r.Ok ? $"✔ {r.Message}" : $"⚠ {r.Message}";
             return;
         }
         var queue = await _client.GetQueueAsync();

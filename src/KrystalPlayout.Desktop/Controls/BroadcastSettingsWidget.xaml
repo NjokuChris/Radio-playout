@@ -1,19 +1,19 @@
 <UserControl x:Class="KrystalPlayout.Desktop.Controls.BroadcastSettingsWidget"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <Border Background="{StaticResource PanelBgBrush}" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="4" Margin="6,6,6,4">
+    <Border Style="{StaticResource StudioPanelContainer}" Margin="0">
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="215" />
+                <ColumnDefinition Width="178" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
 
             <!-- Left Category Navigation Tree -->
-            <Border Grid.Row="0" Grid.RowSpan="2" Grid.Column="0" Background="#0B111C" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,0,1,0" Padding="8,10">
+            <Border Grid.Row="0" Grid.RowSpan="2" Grid.Column="0" Background="#0A101B" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,0,1,0" CornerRadius="8,0,0,8" Padding="6,12">
                 <StackPanel>
                     <TextBlock Text="SETTINGS" FontSize="10.5" FontWeight="Black" Foreground="#64748B" Margin="10,0,0,8" />
                     <RadioButton x:Name="SettingsCatGeneralRadio" Content="⚙   General" GroupName="SettingsCat" IsChecked="True" Tag="0" Style="{StaticResource SidebarNavButton}" Checked="SettingsCategory_Checked" />
@@ -26,19 +26,19 @@
             </Border>
 
             <!-- Right Settings Content Host -->
-            <ScrollViewer Grid.Row="0" Grid.Column="1" VerticalScrollBarVisibility="Auto" Padding="20,16">
-                <Grid MaxWidth="820" HorizontalAlignment="Left">
+            <ScrollViewer Grid.Row="0" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" Padding="18,16">
+                <Grid MaxWidth="820" MinWidth="460" HorizontalAlignment="Stretch">
 
                     <!-- PAGE 0: GENERAL -->
                     <StackPanel x:Name="SettingsPageGeneral" Visibility="Visible">
                         <TextBlock Text="General" FontWeight="Black" FontSize="15" Foreground="#FFFFFF" Margin="0,0,0,4" />
-                        <TextBlock Text="Station call sign, startup preferences, window behavior, and voice-track storage." FontSize="11.5" Foreground="#8A9BB2" Margin="0,0,0,14" />
+                        <TextBlock Text="Station call sign, startup preferences, window behavior, and voice-track storage." FontSize="11.5" Foreground="#8A9BB2" Margin="0,0,0,14" TextWrapping="Wrap" />
 
                         <Grid Margin="0,0,0,14">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="24" />
-                                <ColumnDefinition Width="290" />
+                                <ColumnDefinition Width="1.1*" MinWidth="210" />
+                                <ColumnDefinition Width="18" />
+                                <ColumnDefinition Width="0.9*" MinWidth="200" />
                             </Grid.ColumnDefinitions>
 
                             <StackPanel Grid.Column="0">
@@ -46,9 +46,15 @@
                                 <TextBox x:Name="SettingStationNameBox" Background="#080C12" Foreground="White" BorderBrush="#243145" Padding="8,6" Text="Krystal 99.5 FM" Margin="0,0,0,14" />
 
                                 <TextBlock Text="Startup &amp; Window Behavior" FontSize="11" FontWeight="Bold" Foreground="#64B5F6" Margin="0,0,0,6" />
-                                <CheckBox x:Name="SettingStartWithWindowsCheck" Content="Start Krystal Playout with Windows" Foreground="#E2E8F0" FontSize="12" Margin="0,0,0,8" />
-                                <CheckBox x:Name="SettingAskOnCloseCheck" Content="Ask confirmation on close (keep service vs. stop all)" IsChecked="True" Foreground="#E2E8F0" FontSize="12" Margin="0,0,0,8" />
-                                <CheckBox x:Name="SettingKeepScheduledCheck" Content="Do not remove scheduled tracks from playlist on exit" IsChecked="True" Foreground="#E2E8F0" FontSize="12" Margin="0,0,0,14" />
+                                <CheckBox x:Name="SettingStartWithWindowsCheck" Foreground="#E2E8F0" FontSize="11.5" Margin="0,0,0,8">
+                                    <TextBlock Text="Start Krystal Playout with Windows" TextWrapping="Wrap" />
+                                </CheckBox>
+                                <CheckBox x:Name="SettingAskOnCloseCheck" IsChecked="True" Foreground="#E2E8F0" FontSize="11.5" Margin="0,0,0,8">
+                                    <TextBlock Text="Ask confirmation on close (keep service vs. stop all)" TextWrapping="Wrap" />
+                                </CheckBox>
+                                <CheckBox x:Name="SettingKeepScheduledCheck" IsChecked="True" Foreground="#E2E8F0" FontSize="11.5" Margin="0,0,0,14">
+                                    <TextBlock Text="Do not remove scheduled tracks from playlist on exit" TextWrapping="Wrap" />
+                                </CheckBox>
 
                                 <TextBlock Text="Voice Track &amp; Sweeper Folder" FontSize="11" FontWeight="SemiBold" Foreground="#CBD5E1" Margin="0,0,0,4" />
                                 <Grid>
@@ -80,6 +86,12 @@
                                 <ComboBox x:Name="SettingVolumeScaleCombo" SelectedIndex="0" Padding="8,6" Margin="0,0,0,12">
                                     <ComboBoxItem Content="Logarithmic (dB)" />
                                     <ComboBoxItem Content="Linear" />
+                                </ComboBox>
+
+                                <TextBlock Text="Workspace Density" FontSize="11" FontWeight="SemiBold" Foreground="#CBD5E1" Margin="0,0,0,4" />
+                                <ComboBox x:Name="SettingWorkspaceDensityCombo" SelectedIndex="0" Padding="8,6" Margin="0,0,0,12" SelectionChanged="SettingWorkspaceDensityCombo_SelectionChanged" ToolTip="Switch row spacing between balanced Standard and dense Compact studio layout">
+                                    <ComboBoxItem Content="Standard (Balanced Console)" Tag="Standard" />
+                                    <ComboBoxItem Content="Compact (Maximum Tracks)" Tag="Compact" />
                                 </ComboBox>
                             </StackPanel>
                         </Grid>

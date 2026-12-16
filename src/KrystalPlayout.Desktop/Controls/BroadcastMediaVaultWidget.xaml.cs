@@ -88,28 +88,43 @@ public partial class BroadcastMediaVaultWidget : UserControl
     {
         if (_store == null) return 0;
         var (catId, catName) = GetSelectedImportCategory();
-        var audioFiles = StudioUiHelpers.ExpandAudioFiles(rawPaths);
-
-        int importedCount = 0;
-        foreach (var file in audioFiles)
+        var audioFiles = StudioUiHelpers.ScanAudioPaths(rawPaths, out var scanErrors);
+        if (audioFiles.Count == 0)
         {
-            try
-            {
-                var dto = StudioUiHelpers.BuildMediaDtoFromFilePath(file, catId, catName);
-                var imported = await _store.Client.ImportMediaFileAsync(dto);
-                importedCount++;
+            StatusMessageChanged?.Invoke(scanErrors.Count > 0
+                ? $"⚠ Import failed: {scanErrors[0]}"
+                : "⚠ No supported audio files found.");
+            return 0;
+        }
 
-                if (enqueueAfterImport && imported != null)
-                    await _store.Client.EnqueueMediaAsync(imported.Id, PlaybackSourceType.LiveAssistManual, insertNext: false);
-            }
-            catch { }
+        var dtos = audioFiles.Select(f => StudioUiHelpers.BuildMediaDtoFromFilePath(f, catId, catName)).ToList();
+        var batchRes = await _store.Client.ImportMediaBatchAsync(dtos);
+        if (!batchRes.Ok || batchRes.Data == null)
+        {
+            StatusMessageChanged?.Invoke($"⚠ Import failed: {batchRes.Message}");
+            return 0;
+        }
+
+        var assets = batchRes.Data.Results.Where(r => r.Ok && r.Asset != null).Select(r => r.Asset!).ToList();
+        string msg = StudioUiHelpers.FormatBatchImportSummary(batchRes.Data, scanErrors);
+
+        if (enqueueAfterImport && assets.Count > 0)
+        {
+            var insRes = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+            {
+                Command = assets.Count == 1 ? RundownCommandType.Insert : RundownCommandType.InsertBatch,
+                MediaId = assets.Count == 1 ? assets[0].Id : null,
+                MediaIds = assets.Count > 1 ? assets.Select(a => a.Id).ToList() : new List<string>(),
+                PositionMode = RundownInsertPositionMode.End,
+                Source = PlaybackSourceType.LiveAssistManual,
+                OperatedBy = _store.CurrentUsername
+            });
+            msg = insRes.Ok ? $"{msg} Queued {insRes.AffectedItemIds.Count} item(s)." : $"{msg} Queue issue: {insRes.Message}";
         }
 
         await _store.RefreshMediaAsync();
-        if (enqueueAfterImport) await _store.RefreshQueueAsync();
-
-        StatusMessageChanged?.Invoke($"Imported {importedCount} audio file(s) into {catName}" + (enqueueAfterImport ? " and added to Broadcast Playlist." : "."));
-        return importedCount;
+        StatusMessageChanged?.Invoke(msg);
+        return assets.Count;
     }
 
     private async void MediaSearchBox_TextChanged(object sender, TextChangedEventArgs e)
@@ -156,13 +171,33 @@ public partial class BroadcastMediaVaultWidget : UserControl
     private async void EnqueueSelectedMediaNext_Click(object sender, RoutedEventArgs e)
     {
         if (_store != null && GetSelectedMedia() is MediaItemDto media)
-            await _store.Client.EnqueueMediaAsync(media.Id, PlaybackSourceType.LiveAssistManual, insertNext: true);
+        {
+            var res = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+            {
+                Command = RundownCommandType.Insert,
+                MediaId = media.Id,
+                PositionMode = RundownInsertPositionMode.Next,
+                Source = PlaybackSourceType.LiveAssistManual,
+                OperatedBy = _store.CurrentUsername
+            });
+            StatusMessageChanged?.Invoke(res.Ok ? $"✔ {res.Message}" : $"⚠ {res.Message}");
+        }
     }
 
     private async void EnqueueSelectedMediaEnd_Click(object sender, RoutedEventArgs e)
     {
         if (_store != null && GetSelectedMedia() is MediaItemDto media)
-            await _store.Client.EnqueueMediaAsync(media.Id, PlaybackSourceType.LiveAssistManual, insertNext: false);
+        {
+            var res = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+            {
+                Command = RundownCommandType.Insert,
+                MediaId = media.Id,
+                PositionMode = RundownInsertPositionMode.End,
+                Source = PlaybackSourceType.LiveAssistManual,
+                OperatedBy = _store.CurrentUsername
+            });
+            StatusMessageChanged?.Invoke(res.Ok ? $"✔ {res.Message}" : $"⚠ {res.Message}");
+        }
     }
 
     private async void AddSelectedLibraryMediaToPlaylist_Click(object sender, RoutedEventArgs e)

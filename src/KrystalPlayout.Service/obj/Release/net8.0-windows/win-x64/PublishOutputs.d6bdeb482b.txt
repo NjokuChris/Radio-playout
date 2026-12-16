@@ -201,6 +201,7 @@ C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Service\System.Draw
 C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Service\System.IO.Packaging.dll
 C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Service\System.Printing.dll
 C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Service\System.Resources.Extensions.dll
+C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Service\System.Security.Cryptography.Pkcs.dll
 C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Service\System.Security.Cryptography.ProtectedData.dll
 C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Service\System.Security.Cryptography.Xml.dll
 C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Service\System.Security.Permissions.dll
@@ -356,7 +357,6 @@ C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Service\Microsoft.J
 C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Service\Microsoft.Net.Http.Headers.dll
 C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Service\System.Diagnostics.EventLog.Messages.dll
 C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Service\System.IO.Pipelines.dll
-C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Service\System.Security.Cryptography.Pkcs.dll
 C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Service\System.Threading.RateLimiting.dll
 C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Service\Microsoft.DiaSymReader.Native.amd64.dll
 C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Service\System.IO.Compression.Native.dll
@@ -368,7 +368,7 @@ C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Service\createdump.
 C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Service\hostfxr.dll
 C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Service\hostpolicy.dll
 C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Service\mscordaccore.dll
-C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Service\mscordaccore_amd64_amd64_8.0.3326.52219.dll
+C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Service\mscordaccore_amd64_amd64_8.0.3426.52217.dll
 C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Service\mscordbi.dll
 C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Service\mscorrc.dll
 C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Service\msquic.dll

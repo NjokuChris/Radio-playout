@@ -351,17 +351,29 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
         DateTime startedAtUtc = DateTime.UtcNow;
         ActiveDeckChannel? newDeck = null;
 
-        // Zero-latency swap: consume pre-cued deck if it matches the requested queue item
+        // Zero-latency swap: consume pre-cued deck only if identity, file path, cue window, and fade settings still match
+        ActiveDeckChannel? stalePreCued = null;
         lock (_stateLock)
         {
             if (_preCuedDeck != null &&
                 string.Equals(_preCuedDeck.Item.Id, item.Id, StringComparison.Ordinal) &&
-                string.Equals(_preCuedDeck.Item.FilePath, item.FilePath, StringComparison.OrdinalIgnoreCase))
+                string.Equals(_preCuedDeck.Item.FilePath, item.FilePath, StringComparison.OrdinalIgnoreCase) &&
+                _preCuedDeck.Item.CustomStartMs == item.CustomStartMs &&
+                _preCuedDeck.Item.CustomEndMs == item.CustomEndMs &&
+                _preCuedDeck.Item.FadeInMs == item.FadeInMs &&
+                _preCuedDeck.Item.FadeOutMs == item.FadeOutMs)
             {
                 newDeck = _preCuedDeck;
                 _preCuedDeck = null;
             }
+            else if (_preCuedDeck != null &&
+                     string.Equals(_preCuedDeck.Item.Id, item.Id, StringComparison.Ordinal))
+            {
+                stalePreCued = _preCuedDeck;
+                _preCuedDeck = null;
+            }
         }
+        stalePreCued?.Dispose();
 
         string playbackEventId = newDeck?.PlaybackEventId ?? Guid.NewGuid().ToString("N");
 

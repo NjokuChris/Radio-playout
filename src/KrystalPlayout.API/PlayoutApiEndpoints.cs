@@ -363,23 +363,56 @@ public static class PlayoutApiEndpoints
 
         api.MapPost("/media", async (MediaItemDto item, IAudioEngine engine, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
         {
+            var res = await ImportOrUpdateSingleMediaAsync(item, forceUpdateExisting: !string.IsNullOrWhiteSpace(item.Id) && (await repo.GetMediaByIdAsync(item.Id)) != null, engine, repo, orchestrator);
+            if (!res.Ok)
+                return Results.Json(new { Ok = false, Message = res.Message, Result = res }, statusCode: res.StatusCode);
+            return Results.Ok(res.Asset);
+        });
+
+        api.MapPost("/media/import-with-result", async (MediaItemDto item, IAudioEngine engine, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
+        {
+            var res = await ImportOrUpdateSingleMediaAsync(item, forceUpdateExisting: false, engine, repo, orchestrator);
+            return Results.Json(res, statusCode: res.StatusCode);
+        });
+
+        api.MapPost("/media/import-batch", async (List<MediaItemDto> items, IAudioEngine engine, PlayoutRepository repo, PlayoutOrchestrator orchestrator) =>
+        {
+            var results = new List<MediaImportResultDto>();
+            foreach (var item in items ?? new List<MediaItemDto>())
+            {
+                results.Add(await ImportOrUpdateSingleMediaAsync(item, forceUpdateExisting: false, engine, repo, orchestrator));
+            }
+            int imported = results.Count(r => r.Ok && !r.ReusedExisting);
+            int reused = results.Count(r => r.Ok && r.ReusedExisting);
+            int failed = results.Count(r => !r.Ok);
+            string summary = $"Imported {imported}, reused {reused} existing, failed {failed} of {results.Count} file(s).";
+            return Results.Ok(new BatchMediaImportResultDto
+            {
+                Ok = failed == 0 || imported + reused > 0,
+                TotalRequested = results.Count,
+                ImportedCount = imported,
+                ReusedCount = reused,
+                FailedCount = failed,
+                Summary = summary,
+                Results = results
+            });
+        });
+
+        static async Task<MediaImportResultDto> ImportOrUpdateSingleMediaAsync(
+            MediaItemDto item,
+            bool forceUpdateExisting,
+            IAudioEngine engine,
+            PlayoutRepository repo,
+            PlayoutOrchestrator orchestrator)
+        {
             bool isRotator = item.AssetType == MediaAssetType.Rotator;
             if (!isRotator && (string.IsNullOrWhiteSpace(item.FilePath) || !File.Exists(item.FilePath)))
-                return Results.BadRequest(new { Ok = false, Message = "Cannot register asset: audio file does not exist or is inaccessible." });
-
-            bool isNew = string.IsNullOrWhiteSpace(item.Id) || (await repo.GetMediaByIdAsync(item.Id)) == null;
-            string effectiveId = string.IsNullOrWhiteSpace(item.Id) ? Guid.NewGuid().ToString("N") : item.Id;
-
-            if (!string.IsNullOrWhiteSpace(item.MediaNumber))
-            {
-                bool idAvailable = await repo.IsMediaNumberAvailableAsync(item.MediaNumber, isNew ? null : effectiveId);
-                if (!idAvailable)
-                    return Results.Conflict(new { Ok = false, Message = $"Media Asset ID '{item.MediaNumber}' is already assigned to another asset." });
-            }
+                return new MediaImportResultDto { Ok = false, StatusCode = 400, FilePath = item.FilePath ?? "", Message = "Cannot import: audio file does not exist or is inaccessible." };
 
             MediaItemDto enriched;
             if (isRotator)
             {
+                string effectiveId = string.IsNullOrWhiteSpace(item.Id) ? Guid.NewGuid().ToString("N") : item.Id;
                 enriched = item with
                 {
                     Id = effectiveId,
@@ -392,26 +425,55 @@ public static class PlayoutApiEndpoints
             {
                 var inspection = engine.InspectMediaFile(item.FilePath);
                 if (!inspection.IsValid && item.DurationMs <= 0)
-                    return Results.BadRequest(new { Ok = false, Message = inspection.ErrorMessage ?? "Unsupported or unreadable audio file." });
+                    return new MediaImportResultDto { Ok = false, StatusCode = 400, FilePath = item.FilePath, Message = inspection.ErrorMessage ?? "Unsupported or unreadable audio file." };
+
+                string sha = string.IsNullOrWhiteSpace(item.ChecksumSha256)
+                    ? PlayoutRepository.ComputeFileSha256(item.FilePath)
+                    : item.ChecksumSha256;
 
                 enriched = item with
                 {
-                    Id = effectiveId,
+                    Id = string.IsNullOrWhiteSpace(item.Id) ? Guid.NewGuid().ToString("N") : item.Id,
                     DurationMs = inspection.IsValid ? inspection.DurationMs : item.DurationMs,
                     Format = inspection.IsValid ? inspection.Format : item.Format,
-                    FileSizeBytes = inspection.FileSizeBytes,
+                    FileSizeBytes = inspection.FileSizeBytes > 0 ? inspection.FileSizeBytes : item.FileSizeBytes,
+                    ChecksumSha256 = sha,
                     IsMissing = !inspection.IsValid && !File.Exists(item.FilePath)
                 };
             }
 
-            string savedId = await repo.UpsertMediaItemAsync(enriched);
-            enriched = enriched with { Id = savedId };
-            await repo.UpdateAudioEditorExtendedMetadataAsync(enriched);
-            await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", isNew ? "MEDIA_CREATE" : "MEDIA_EDIT",
-                $"{(isNew ? "Created" : "Updated")} {enriched.AssetType} asset '{enriched.Title}' ({enriched.MediaNumber})", "AudioEditor", savedId);
-            orchestrator.NotifyDomainChanged("media", savedId, $"{enriched.Title} updated");
-            return Results.Ok(await repo.GetMediaExtendedByIdAsync(savedId) ?? enriched);
-        });
+            if (forceUpdateExisting)
+            {
+                if (!string.IsNullOrWhiteSpace(enriched.MediaNumber) &&
+                    !await repo.IsMediaNumberAvailableAsync(enriched.MediaNumber, enriched.Id))
+                {
+                    return new MediaImportResultDto { Ok = false, StatusCode = 409, FilePath = enriched.FilePath, Message = $"Media Asset ID '{enriched.MediaNumber}' is already assigned to another asset." };
+                }
+
+                string savedId = await repo.UpsertMediaItemAsync(enriched);
+                enriched = enriched with { Id = savedId };
+                await repo.UpdateAudioEditorExtendedMetadataAsync(enriched);
+                await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", "MEDIA_EDIT",
+                    $"Updated {enriched.AssetType} asset '{enriched.Title}' ({enriched.MediaNumber})", "AudioEditor", savedId);
+                orchestrator.NotifyDomainChanged("media", savedId, $"{enriched.Title} updated");
+                var loaded = await repo.GetMediaExtendedByIdAsync(savedId) ?? enriched;
+                return new MediaImportResultDto { Ok = true, StatusCode = 200, ReusedExisting = false, FilePath = loaded.FilePath, Message = $"Updated '{loaded.Title}'.", Asset = loaded };
+            }
+
+            var importOutcome = await repo.UpsertOrReuseMediaAssetAsync(enriched, preserveExistingMetadataOnReuse: true);
+            if (!importOutcome.Ok || importOutcome.Asset == null)
+                return importOutcome;
+
+            if (!importOutcome.ReusedExisting)
+            {
+                await repo.UpdateAudioEditorExtendedMetadataAsync(importOutcome.Asset);
+                await repo.RecordActivityLogAsync("STUDIO_OP", "Operator", "MEDIA_CREATE",
+                    $"Imported {importOutcome.Asset.AssetType} asset '{importOutcome.Asset.Title}' ({importOutcome.Asset.MediaNumber})", "MediaLibrary", importOutcome.Asset.Id);
+                orchestrator.NotifyDomainChanged("media", importOutcome.Asset.Id, $"{importOutcome.Asset.Title} imported");
+            }
+
+            return importOutcome with { Asset = await repo.GetMediaExtendedByIdAsync(importOutcome.Asset.Id) ?? importOutcome.Asset };
+        }
 
         // Audio Editor: Recording, Metering, Normalization, Auto-Cue & Rotators
         api.MapGet("/audio-editor/inputs", (IAudioProductionService prod) =>

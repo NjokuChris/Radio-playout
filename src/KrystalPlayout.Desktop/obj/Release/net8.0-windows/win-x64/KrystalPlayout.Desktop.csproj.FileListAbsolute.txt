@@ -247,7 +247,6 @@ C:\projects\radio_playout\src\KrystalPlayout.Desktop\bin\Release\net8.0-windows\
 C:\projects\radio_playout\src\KrystalPlayout.Desktop\bin\Release\net8.0-windows\win-x64\hostfxr.dll
 C:\projects\radio_playout\src\KrystalPlayout.Desktop\bin\Release\net8.0-windows\win-x64\hostpolicy.dll
 C:\projects\radio_playout\src\KrystalPlayout.Desktop\bin\Release\net8.0-windows\win-x64\mscordaccore.dll
-C:\projects\radio_playout\src\KrystalPlayout.Desktop\bin\Release\net8.0-windows\win-x64\mscordaccore_amd64_amd64_8.0.3326.52219.dll
 C:\projects\radio_playout\src\KrystalPlayout.Desktop\bin\Release\net8.0-windows\win-x64\mscordbi.dll
 C:\projects\radio_playout\src\KrystalPlayout.Desktop\bin\Release\net8.0-windows\win-x64\mscorrc.dll
 C:\projects\radio_playout\src\KrystalPlayout.Desktop\bin\Release\net8.0-windows\win-x64\msquic.dll
@@ -530,3 +529,6 @@ c:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Release\net8.0-windows\
 c:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Release\net8.0-windows\win-x64\Controls\BroadcastPlaylistWidget.baml
 c:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Release\net8.0-windows\win-x64\Controls\BroadcastVoiceTrackerWidget.baml
 c:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Release\net8.0-windows\win-x64\KrystalPlayout.Desktop.sourcelink.json
+C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Release\net8.0-windows\win-x64\Controls\BroadcastMediaBrowserControl.baml
+C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Release\net8.0-windows\win-x64\Controls\BroadcastMediaBrowserControl.g.cs
+C:\projects\radio_playout\src\KrystalPlayout.Desktop\bin\Release\net8.0-windows\win-x64\mscordaccore_amd64_amd64_8.0.3426.52217.dll

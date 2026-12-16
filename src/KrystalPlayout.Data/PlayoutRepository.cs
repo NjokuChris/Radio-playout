@@ -1045,116 +1045,397 @@ public sealed class PlayoutRepository : IDisposable
         try
         {
             await using var conn = OpenConnection();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "CREATE INDEX IF NOT EXISTS idx_media_files_checksum ON media_files(checksum_sha256);";
+            await cmd.ExecuteNonQueryAsync(ct);
 
-            // Prevent duplicate media_files rows for the same physical file path + title
-            string effectiveId = item.Id;
-            if (!string.IsNullOrWhiteSpace(item.FilePath) &&
-                !item.FilePath.StartsWith("rotator://", StringComparison.OrdinalIgnoreCase))
+            var res = await UpsertOrReuseMediaAssetLockedAsync(conn, item, preserveExistingMetadataOnReuse: false, deduplicateByContentAndPath: false, ct);
+            return res.Asset?.Id ?? item.Id;
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
+    public static string ComputeFileSha256(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || filePath.StartsWith("rotator://", StringComparison.OrdinalIgnoreCase) || !File.Exists(filePath))
+            return string.Empty;
+        try
+        {
+            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            byte[] hash = SHA256.HashData(fs);
+            return Convert.ToHexString(hash).ToLowerInvariant();
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    public async Task<MediaImportResultDto> UpsertOrReuseMediaAssetAsync(
+        MediaItemDto item,
+        bool preserveExistingMetadataOnReuse = true,
+        CancellationToken ct = default)
+    {
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            await using var conn = OpenConnection();
+            await using var idxCmd = conn.CreateCommand();
+            idxCmd.CommandText = "CREATE INDEX IF NOT EXISTS idx_media_files_checksum ON media_files(checksum_sha256);";
+            await idxCmd.ExecuteNonQueryAsync(ct);
+
+            return await UpsertOrReuseMediaAssetLockedAsync(conn, item, preserveExistingMetadataOnReuse, deduplicateByContentAndPath: true, ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
+    private async Task<MediaImportResultDto> UpsertOrReuseMediaAssetLockedAsync(
+        SqliteConnection conn,
+        MediaItemDto item,
+        bool preserveExistingMetadataOnReuse,
+        bool deduplicateByContentAndPath,
+        CancellationToken ct)
+    {
+        bool isRotator = item.AssetType == MediaAssetType.Rotator ||
+                         (!string.IsNullOrWhiteSpace(item.FilePath) && item.FilePath.StartsWith("rotator://", StringComparison.OrdinalIgnoreCase));
+        string effectiveChecksum = !isRotator && string.IsNullOrWhiteSpace(item.ChecksumSha256)
+            ? ComputeFileSha256(item.FilePath)
+            : (item.ChecksumSha256 ?? string.Empty);
+
+        MediaItemDto? matchedExisting = null;
+        if (!isRotator && deduplicateByContentAndPath)
+        {
+            if (!string.IsNullOrWhiteSpace(item.FilePath))
             {
-                await using var checkCmd = conn.CreateCommand();
-                checkCmd.CommandText = "SELECT id FROM media_files WHERE LOWER(file_path) = LOWER($path) AND LOWER(title) = LOWER($title) LIMIT 1;";
-                checkCmd.Parameters.AddWithValue("$path", item.FilePath);
-                checkCmd.Parameters.AddWithValue("$title", item.Title ?? string.Empty);
-                var existingObj = await checkCmd.ExecuteScalarAsync(ct);
-                if (existingObj is string existingId && !string.IsNullOrWhiteSpace(existingId))
-                {
-                    effectiveId = existingId;
-                }
+                await using var pathCmd = conn.CreateCommand();
+                pathCmd.CommandText = $@"
+                    SELECT {MediaSelectColumnsSql}
+                    FROM media_files m
+                    LEFT JOIN media_categories c ON c.id = m.category_id
+                    WHERE LOWER(m.file_path) = LOWER($path)
+                    LIMIT 1;";
+                pathCmd.Parameters.AddWithValue("$path", item.FilePath);
+                await using var r = await pathCmd.ExecuteReaderAsync(ct);
+                if (await r.ReadAsync(ct))
+                    matchedExisting = ReadMediaItemFromReader(r);
             }
 
+            if (matchedExisting == null && !string.IsNullOrWhiteSpace(effectiveChecksum))
+            {
+                await using var shaCmd = conn.CreateCommand();
+                shaCmd.CommandText = $@"
+                    SELECT {MediaSelectColumnsSql}
+                    FROM media_files m
+                    LEFT JOIN media_categories c ON c.id = m.category_id
+                    WHERE m.checksum_sha256 = $sha AND m.checksum_sha256 <> ''
+                    ORDER BY m.is_missing ASC, m.created_at ASC
+                    LIMIT 1;";
+                shaCmd.Parameters.AddWithValue("$sha", effectiveChecksum);
+                await using var r = await shaCmd.ExecuteReaderAsync(ct);
+                if (await r.ReadAsync(ct))
+                    matchedExisting = ReadMediaItemFromReader(r);
+            }
+        }
+
+        if (matchedExisting == null && item.RtmsMediaId.HasValue)
+        {
+            await using var rtmsCmd = conn.CreateCommand();
+            rtmsCmd.CommandText = $@"
+                SELECT {MediaSelectColumnsSql}
+                FROM media_files m
+                LEFT JOIN media_categories c ON c.id = m.category_id
+                WHERE m.rtms_media_id = $rmid
+                LIMIT 1;";
+            rtmsCmd.Parameters.AddWithValue("$rmid", item.RtmsMediaId.Value);
+            await using var r = await rtmsCmd.ExecuteReaderAsync(ct);
+            if (await r.ReadAsync(ct))
+                matchedExisting = ReadMediaItemFromReader(r);
+        }
+
+        if (matchedExisting == null && !string.IsNullOrWhiteSpace(item.Id))
+        {
+            await using var idCmd = conn.CreateCommand();
+            idCmd.CommandText = $@"
+                SELECT {MediaSelectColumnsSql}
+                FROM media_files m
+                LEFT JOIN media_categories c ON c.id = m.category_id
+                WHERE m.id = $id
+                LIMIT 1;";
+            idCmd.Parameters.AddWithValue("$id", item.Id);
+            await using var r = await idCmd.ExecuteReaderAsync(ct);
+            if (await r.ReadAsync(ct))
+                matchedExisting = ReadMediaItemFromReader(r);
+        }
+
+        if (matchedExisting != null && preserveExistingMetadataOnReuse)
+        {
+            bool physicalExists = !string.IsNullOrWhiteSpace(matchedExisting.FilePath) && File.Exists(matchedExisting.FilePath);
+            string updatedPath = !physicalExists && !string.IsNullOrWhiteSpace(item.FilePath) && File.Exists(item.FilePath)
+                ? item.FilePath
+                : matchedExisting.FilePath;
+            string updatedChecksum = !string.IsNullOrWhiteSpace(matchedExisting.ChecksumSha256)
+                ? matchedExisting.ChecksumSha256
+                : effectiveChecksum;
+            long updatedSize = matchedExisting.FileSizeBytes > 0 ? matchedExisting.FileSizeBytes : item.FileSizeBytes;
+            long updatedDur = matchedExisting.DurationMs > 0 ? matchedExisting.DurationMs : item.DurationMs;
+            bool nowMissing = !isRotator && (string.IsNullOrWhiteSpace(updatedPath) || !File.Exists(updatedPath));
+
+            if (!string.Equals(updatedPath, matchedExisting.FilePath, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(updatedChecksum, matchedExisting.ChecksumSha256, StringComparison.OrdinalIgnoreCase) ||
+                updatedSize != matchedExisting.FileSizeBytes ||
+                updatedDur != matchedExisting.DurationMs ||
+                nowMissing != matchedExisting.IsMissing)
+            {
+                await using var healCmd = conn.CreateCommand();
+                healCmd.CommandText = @"
+                    UPDATE media_files
+                    SET file_path = $path,
+                        checksum_sha256 = $sha,
+                        file_size_bytes = $sz,
+                        duration_ms = $dur,
+                        is_missing = $miss,
+                        updated_at = $now
+                    WHERE id = $id;";
+                healCmd.Parameters.AddWithValue("$path", updatedPath);
+                healCmd.Parameters.AddWithValue("$sha", updatedChecksum);
+                healCmd.Parameters.AddWithValue("$sz", updatedSize);
+                healCmd.Parameters.AddWithValue("$dur", updatedDur);
+                healCmd.Parameters.AddWithValue("$miss", nowMissing ? 1 : 0);
+                healCmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
+                healCmd.Parameters.AddWithValue("$id", matchedExisting.Id);
+                await healCmd.ExecuteNonQueryAsync(ct);
+
+                matchedExisting = matchedExisting with
+                {
+                    FilePath = updatedPath,
+                    ChecksumSha256 = updatedChecksum,
+                    FileSizeBytes = updatedSize,
+                    DurationMs = updatedDur,
+                    IsMissing = nowMissing
+                };
+            }
+
+            return new MediaImportResultDto
+            {
+                Ok = true,
+                StatusCode = 200,
+                ReusedExisting = true,
+                FilePath = item.FilePath,
+                Message = $"Reused existing library asset '{matchedExisting.Title}' ({matchedExisting.MediaNumber}).",
+                Asset = matchedExisting
+            };
+        }
+
+        string effectiveId = matchedExisting?.Id ?? (string.IsNullOrWhiteSpace(item.Id) ? Guid.NewGuid().ToString("N") : item.Id);
+        string effectiveMediaNum = item.MediaNumber?.Trim() ?? string.Empty;
+        bool needsAutoNum = string.IsNullOrWhiteSpace(effectiveMediaNum) ||
+                            effectiveMediaNum.StartsWith("AUTO", StringComparison.OrdinalIgnoreCase);
+
+        if (!needsAutoNum)
+        {
+            await using var numChk = conn.CreateCommand();
+            numChk.CommandText = "SELECT COUNT(*) FROM media_files WHERE LOWER(media_number) = LOWER($num) AND id <> $id;";
+            numChk.Parameters.AddWithValue("$num", effectiveMediaNum);
+            numChk.Parameters.AddWithValue("$id", effectiveId);
+            if (Convert.ToInt32(await numChk.ExecuteScalarAsync(ct)) > 0)
+            {
+                if (matchedExisting == null)
+                    needsAutoNum = true;
+                else
+                    return new MediaImportResultDto
+                    {
+                        Ok = false,
+                        StatusCode = 409,
+                        FilePath = item.FilePath,
+                        Message = $"Media Asset ID '{effectiveMediaNum}' is already assigned to another asset."
+                    };
+            }
+        }
+
+        if (needsAutoNum)
+        {
+            effectiveMediaNum = await GenerateNextSequentialMediaNumberLockedAsync(conn, ct);
+        }
+
+        await using var cmd = conn.CreateCommand();
+        string nowIso = DateTime.UtcNow.ToString("O");
+        cmd.CommandText = @"
+            INSERT INTO media_files (
+                id, media_number, title, artist, album, category_id, file_path, original_filename,
+                file_size_bytes, format, duration_ms, cue_in_ms, cue_out_ms, intro_ms, outro_ms,
+                track_gain_db, checksum_sha256, is_missing, rtms_media_id, client_name,
+                product_name, description, keywords, release_year, stop_date_utc, fade_in_ms, fade_out_ms,
+                asset_type, start_date_utc, eom_ms, hourly_restrictions_json, station_associations_json,
+                distribution_status, custom_fields_json,
+                created_at, updated_at
+            ) VALUES (
+                $id, $num, $title, $artist, $album, $catId, $path, $orig,
+                $size, $fmt, $dur, $cueIn, $cueOut, $intro, $outro,
+                $gain, $checksum, $missing, $rtmsId, $client,
+                $product, $desc, $keywords, $year, $stopDate, $fadeIn, $fadeOut,
+                $assetType, $startDate, $eomMs, $hourly, $stations,
+                $distStatus, $customFields,
+                $now, $now
+            )
+            ON CONFLICT(id) DO UPDATE SET
+                media_number = excluded.media_number,
+                title = excluded.title,
+                artist = excluded.artist,
+                album = excluded.album,
+                category_id = excluded.category_id,
+                file_path = excluded.file_path,
+                original_filename = excluded.original_filename,
+                file_size_bytes = excluded.file_size_bytes,
+                format = excluded.format,
+                duration_ms = excluded.duration_ms,
+                cue_in_ms = excluded.cue_in_ms,
+                cue_out_ms = excluded.cue_out_ms,
+                intro_ms = excluded.intro_ms,
+                outro_ms = excluded.outro_ms,
+                track_gain_db = excluded.track_gain_db,
+                checksum_sha256 = excluded.checksum_sha256,
+                is_missing = excluded.is_missing,
+                rtms_media_id = excluded.rtms_media_id,
+                client_name = excluded.client_name,
+                product_name = excluded.product_name,
+                description = excluded.description,
+                keywords = excluded.keywords,
+                release_year = excluded.release_year,
+                stop_date_utc = excluded.stop_date_utc,
+                fade_in_ms = excluded.fade_in_ms,
+                fade_out_ms = excluded.fade_out_ms,
+                asset_type = excluded.asset_type,
+                start_date_utc = excluded.start_date_utc,
+                eom_ms = excluded.eom_ms,
+                hourly_restrictions_json = excluded.hourly_restrictions_json,
+                station_associations_json = excluded.station_associations_json,
+                distribution_status = excluded.distribution_status,
+                custom_fields_json = excluded.custom_fields_json,
+                updated_at = excluded.updated_at;
+        ";
+        cmd.Parameters.AddWithValue("$id", effectiveId);
+        cmd.Parameters.AddWithValue("$num", effectiveMediaNum);
+        cmd.Parameters.AddWithValue("$title", item.Title);
+        cmd.Parameters.AddWithValue("$artist", item.Artist);
+        cmd.Parameters.AddWithValue("$album", item.Album);
+        cmd.Parameters.AddWithValue("$catId", item.CategoryId > 0 ? item.CategoryId : 1);
+        cmd.Parameters.AddWithValue("$path", item.FilePath);
+        cmd.Parameters.AddWithValue("$orig", string.IsNullOrWhiteSpace(item.OriginalFilename) ? Path.GetFileName(item.FilePath) : item.OriginalFilename);
+        cmd.Parameters.AddWithValue("$size", item.FileSizeBytes);
+        cmd.Parameters.AddWithValue("$fmt", item.Format);
+        cmd.Parameters.AddWithValue("$dur", item.DurationMs);
+        cmd.Parameters.AddWithValue("$cueIn", item.CueInMs);
+        cmd.Parameters.AddWithValue("$cueOut", item.CueOutMs);
+        cmd.Parameters.AddWithValue("$intro", item.IntroMs);
+        cmd.Parameters.AddWithValue("$outro", item.OutroMs);
+        cmd.Parameters.AddWithValue("$gain", item.TrackGainDb);
+        cmd.Parameters.AddWithValue("$checksum", effectiveChecksum);
+        cmd.Parameters.AddWithValue("$missing", item.IsMissing ? 1 : 0);
+        cmd.Parameters.AddWithValue("$rtmsId", item.RtmsMediaId.HasValue ? item.RtmsMediaId.Value : DBNull.Value);
+        cmd.Parameters.AddWithValue("$client", item.ClientName);
+        cmd.Parameters.AddWithValue("$product", item.ProductName ?? string.Empty);
+        cmd.Parameters.AddWithValue("$desc", item.Description ?? string.Empty);
+        cmd.Parameters.AddWithValue("$keywords", item.Keywords ?? string.Empty);
+        cmd.Parameters.AddWithValue("$year", item.Year.HasValue ? item.Year.Value : DBNull.Value);
+        cmd.Parameters.AddWithValue("$stopDate", item.StopDateUtc.HasValue ? item.StopDateUtc.Value.ToUniversalTime().ToString("O") : DBNull.Value);
+        cmd.Parameters.AddWithValue("$fadeIn", item.FadeInMs);
+        cmd.Parameters.AddWithValue("$fadeOut", item.FadeOutMs);
+        cmd.Parameters.AddWithValue("$assetType", (int)item.AssetType);
+        cmd.Parameters.AddWithValue("$startDate", item.StartDateUtc.HasValue ? item.StartDateUtc.Value.ToUniversalTime().ToString("O") : DBNull.Value);
+        cmd.Parameters.AddWithValue("$eomMs", Math.Max(0, item.EomMs));
+        cmd.Parameters.AddWithValue("$hourly", item.HourlyRestrictionsJson ?? string.Empty);
+        cmd.Parameters.AddWithValue("$stations", item.StationAssociationsJson ?? string.Empty);
+        cmd.Parameters.AddWithValue("$distStatus", string.IsNullOrWhiteSpace(item.DistributionStatus) ? "Local Station Ready" : item.DistributionStatus);
+        cmd.Parameters.AddWithValue("$customFields", item.CustomFieldsJson ?? string.Empty);
+        cmd.Parameters.AddWithValue("$now", nowIso);
+        await cmd.ExecuteNonQueryAsync(ct);
+
+        await using var reloadCmd = conn.CreateCommand();
+        reloadCmd.CommandText = $@"
+            SELECT {MediaSelectColumnsSql}
+            FROM media_files m
+            LEFT JOIN media_categories c ON c.id = m.category_id
+            WHERE m.id = $id
+            LIMIT 1;";
+        reloadCmd.Parameters.AddWithValue("$id", effectiveId);
+        await using var reloadReader = await reloadCmd.ExecuteReaderAsync(ct);
+        MediaItemDto saved = await reloadReader.ReadAsync(ct)
+            ? ReadMediaItemFromReader(reloadReader)
+            : item with { Id = effectiveId, MediaNumber = effectiveMediaNum, ChecksumSha256 = effectiveChecksum };
+
+        return new MediaImportResultDto
+        {
+            Ok = true,
+            StatusCode = 200,
+            ReusedExisting = false,
+            FilePath = item.FilePath,
+            Message = $"Imported '{saved.Title}' ({saved.MediaNumber}).",
+            Asset = saved
+        };
+    }
+
+    private static async Task<string> GenerateNextSequentialMediaNumberLockedAsync(SqliteConnection conn, CancellationToken ct)
+    {
+        int nextNumber = 1;
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = @"
+                SELECT media_number
+                FROM media_files
+                WHERE UPPER(media_number) LIKE 'MED-%';";
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                string raw = r.GetString(0);
+                if (raw.Length > 4 && int.TryParse(raw[4..], out int parsed) && parsed >= nextNumber && parsed < 900000)
+                {
+                    nextNumber = parsed + 1;
+                }
+            }
+        }
+
+        while (true)
+        {
+            string candidate = $"MED-{nextNumber:D5}";
+            await using var checkCmd = conn.CreateCommand();
+            checkCmd.CommandText = "SELECT COUNT(*) FROM media_files WHERE LOWER(media_number) = LOWER($num);";
+            checkCmd.Parameters.AddWithValue("$num", candidate);
+            if (Convert.ToInt32(await checkCmd.ExecuteScalarAsync(ct)) == 0)
+                return candidate;
+            nextNumber++;
+        }
+    }
+
+    public const string VoiceTrackPlaceholderMediaId = "__VT_PLACEHOLDER__";
+
+    public async Task<string> EnsureVoiceTrackPlaceholderMediaAsync(CancellationToken ct = default)
+    {
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            await using var conn = OpenConnection();
             await using var cmd = conn.CreateCommand();
             string nowIso = DateTime.UtcNow.ToString("O");
             cmd.CommandText = @"
-                INSERT INTO media_files (
+                INSERT OR IGNORE INTO media_files (
                     id, media_number, title, artist, album, category_id, file_path, original_filename,
                     file_size_bytes, format, duration_ms, cue_in_ms, cue_out_ms, intro_ms, outro_ms,
-                    track_gain_db, checksum_sha256, is_missing, rtms_media_id, client_name,
-                    product_name, description, keywords, release_year, stop_date_utc, fade_in_ms, fade_out_ms,
-                    asset_type, start_date_utc, eom_ms, hourly_restrictions_json, station_associations_json,
-                    distribution_status, custom_fields_json,
-                    created_at, updated_at
+                    track_gain_db, checksum_sha256, is_missing, created_at, updated_at
                 ) VALUES (
-                    $id, $num, $title, $artist, $album, $catId, $path, $orig,
-                    $size, $fmt, $dur, $cueIn, $cueOut, $intro, $outro,
-                    $gain, $checksum, $missing, $rtmsId, $client,
-                    $product, $desc, $keywords, $year, $stopDate, $fadeIn, $fadeOut,
-                    $assetType, $startDate, $eomMs, $hourly, $stations,
-                    $distStatus, $customFields,
-                    $now, $now
-                )
-                ON CONFLICT(id) DO UPDATE SET
-                    media_number = excluded.media_number,
-                    title = excluded.title,
-                    artist = excluded.artist,
-                    album = excluded.album,
-                    category_id = excluded.category_id,
-                    file_path = excluded.file_path,
-                    original_filename = excluded.original_filename,
-                    file_size_bytes = excluded.file_size_bytes,
-                    format = excluded.format,
-                    duration_ms = excluded.duration_ms,
-                    cue_in_ms = excluded.cue_in_ms,
-                    cue_out_ms = excluded.cue_out_ms,
-                    intro_ms = excluded.intro_ms,
-                    outro_ms = excluded.outro_ms,
-                    track_gain_db = excluded.track_gain_db,
-                    checksum_sha256 = excluded.checksum_sha256,
-                    is_missing = excluded.is_missing,
-                    rtms_media_id = excluded.rtms_media_id,
-                    client_name = excluded.client_name,
-                    product_name = excluded.product_name,
-                    description = excluded.description,
-                    keywords = excluded.keywords,
-                    release_year = excluded.release_year,
-                    stop_date_utc = excluded.stop_date_utc,
-                    fade_in_ms = excluded.fade_in_ms,
-                    fade_out_ms = excluded.fade_out_ms,
-                    asset_type = excluded.asset_type,
-                    start_date_utc = excluded.start_date_utc,
-                    eom_ms = excluded.eom_ms,
-                    hourly_restrictions_json = excluded.hourly_restrictions_json,
-                    station_associations_json = excluded.station_associations_json,
-                    distribution_status = excluded.distribution_status,
-                    custom_fields_json = excluded.custom_fields_json,
-                    updated_at = excluded.updated_at;
-            ";
-            cmd.Parameters.AddWithValue("$id", effectiveId);
-            cmd.Parameters.AddWithValue("$num", string.IsNullOrWhiteSpace(item.MediaNumber) ? $"MED-{effectiveId[..Math.Min(6, effectiveId.Length)].ToUpperInvariant()}" : item.MediaNumber);
-            cmd.Parameters.AddWithValue("$title", item.Title);
-            cmd.Parameters.AddWithValue("$artist", item.Artist);
-            cmd.Parameters.AddWithValue("$album", item.Album);
-            cmd.Parameters.AddWithValue("$catId", item.CategoryId > 0 ? item.CategoryId : 1);
-            cmd.Parameters.AddWithValue("$path", item.FilePath);
-            cmd.Parameters.AddWithValue("$orig", string.IsNullOrWhiteSpace(item.OriginalFilename) ? Path.GetFileName(item.FilePath) : item.OriginalFilename);
-            cmd.Parameters.AddWithValue("$size", item.FileSizeBytes);
-            cmd.Parameters.AddWithValue("$fmt", item.Format);
-            cmd.Parameters.AddWithValue("$dur", item.DurationMs);
-            cmd.Parameters.AddWithValue("$cueIn", item.CueInMs);
-            cmd.Parameters.AddWithValue("$cueOut", item.CueOutMs);
-            cmd.Parameters.AddWithValue("$intro", item.IntroMs);
-            cmd.Parameters.AddWithValue("$outro", item.OutroMs);
-            cmd.Parameters.AddWithValue("$gain", item.TrackGainDb);
-            cmd.Parameters.AddWithValue("$checksum", item.ChecksumSha256 ?? string.Empty);
-            cmd.Parameters.AddWithValue("$missing", item.IsMissing ? 1 : 0);
-            cmd.Parameters.AddWithValue("$rtmsId", item.RtmsMediaId.HasValue ? item.RtmsMediaId.Value : DBNull.Value);
-            cmd.Parameters.AddWithValue("$client", item.ClientName);
-            cmd.Parameters.AddWithValue("$product", item.ProductName ?? string.Empty);
-            cmd.Parameters.AddWithValue("$desc", item.Description ?? string.Empty);
-            cmd.Parameters.AddWithValue("$keywords", item.Keywords ?? string.Empty);
-            cmd.Parameters.AddWithValue("$year", item.Year.HasValue ? item.Year.Value : DBNull.Value);
-            cmd.Parameters.AddWithValue("$stopDate", item.StopDateUtc.HasValue ? item.StopDateUtc.Value.ToUniversalTime().ToString("O") : DBNull.Value);
-            cmd.Parameters.AddWithValue("$fadeIn", item.FadeInMs);
-            cmd.Parameters.AddWithValue("$fadeOut", item.FadeOutMs);
-            cmd.Parameters.AddWithValue("$assetType", (int)item.AssetType);
-            cmd.Parameters.AddWithValue("$startDate", item.StartDateUtc.HasValue ? item.StartDateUtc.Value.ToUniversalTime().ToString("O") : DBNull.Value);
-            cmd.Parameters.AddWithValue("$eomMs", Math.Max(0, item.EomMs));
-            cmd.Parameters.AddWithValue("$hourly", item.HourlyRestrictionsJson ?? string.Empty);
-            cmd.Parameters.AddWithValue("$stations", item.StationAssociationsJson ?? string.Empty);
-            cmd.Parameters.AddWithValue("$distStatus", string.IsNullOrWhiteSpace(item.DistributionStatus) ? "Local Station Ready" : item.DistributionStatus);
-            cmd.Parameters.AddWithValue("$customFields", item.CustomFieldsJson ?? string.Empty);
+                    $id, 'VT-SLOT', 'Voice Track (Unrecorded)', 'Presenter Mic / VT', '', 10, '', '',
+                    0, 'VT', 15000, 0, 0, 0, 0,
+                    0, '', 0, $now, $now
+                );";
+            cmd.Parameters.AddWithValue("$id", VoiceTrackPlaceholderMediaId);
             cmd.Parameters.AddWithValue("$now", nowIso);
             await cmd.ExecuteNonQueryAsync(ct);
-            return effectiveId;
+            return VoiceTrackPlaceholderMediaId;
         }
         finally
         {
@@ -1171,7 +1452,7 @@ public sealed class PlayoutRepository : IDisposable
             SELECT {MediaSelectColumnsSql}
             FROM media_files m
             LEFT JOIN media_categories c ON c.id = m.category_id
-            WHERE 1=1
+            WHERE m.id <> '{VoiceTrackPlaceholderMediaId}'
         ");
 
         if (categoryId.HasValue && categoryId.Value > 0)
@@ -1614,8 +1895,10 @@ public sealed class PlayoutRepository : IDisposable
         while (await r.ReadAsync(ct))
         {
             string filePath = r.GetString(7);
+            string mediaId = r.GetString(2);
             bool isRotator = filePath.StartsWith("rotator://", StringComparison.OrdinalIgnoreCase);
-            bool isMissing = r.GetInt32(27) == 1 || (!isRotator && !File.Exists(filePath));
+            bool isVtPlaceholder = string.Equals(mediaId, VoiceTrackPlaceholderMediaId, StringComparison.OrdinalIgnoreCase);
+            bool isMissing = r.GetInt32(27) == 1 || (!isRotator && !isVtPlaceholder && !File.Exists(filePath));
 
             list.Add(new QueueItemDto
             {
@@ -2781,6 +3064,7 @@ public sealed class PlayoutRepository : IDisposable
                     $beh, $atype, $atarget, $route, $fade, $vol, $now
                 )
                 ON CONFLICT(bank_number, slot_index) DO UPDATE SET
+                    id = excluded.id,
                     label = excluded.label,
                     display_label_2 = excluded.display_label_2,
                     display_label_3 = excluded.display_label_3,
@@ -2977,7 +3261,7 @@ public sealed class PlayoutRepository : IDisposable
                     )
                     VALUES (
                         $id, $bank, $slot, $label, '#1E293B', $key,
-                        '', 0, 0.0, $now,
+                        NULL, 0, 0.0, $now,
                         '#FFFFFF', 12.0, 0, 250, 'Main Program'
                     );
                 ";
@@ -3751,7 +4035,7 @@ public sealed class PlayoutRepository : IDisposable
         int totalLibraryCount;
         await using (var totalCmd = conn.CreateCommand())
         {
-            totalCmd.CommandText = "SELECT COUNT(*) FROM media_files;";
+            totalCmd.CommandText = $"SELECT COUNT(*) FROM media_files WHERE id <> '{VoiceTrackPlaceholderMediaId}';";
             totalLibraryCount = Convert.ToInt32(await totalCmd.ExecuteScalarAsync(ct));
         }
 
@@ -3768,7 +4052,7 @@ public sealed class PlayoutRepository : IDisposable
             };
         }
 
-        var where = new StringBuilder(" WHERE 1=1");
+        var where = new StringBuilder($" WHERE m.id <> '{VoiceTrackPlaceholderMediaId}'");
         var parameters = new List<(string Name, object Value)>();
 
         if (!string.IsNullOrWhiteSpace(parsed.CategoryCode))

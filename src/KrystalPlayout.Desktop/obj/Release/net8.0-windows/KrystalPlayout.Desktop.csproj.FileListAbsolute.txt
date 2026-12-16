@@ -121,3 +121,5 @@ c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22c\Releas
 c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22c\Release\net8.0-windows\KrystalPlayout.Desktop.runtimeconfig.json
 c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22c\Release\net8.0-windows\KrystalPlayout.Desktop.dll
 c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22c\Release\net8.0-windows\KrystalPlayout.Desktop.pdb
+C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Release\net8.0-windows\Controls\BroadcastMediaBrowserControl.baml
+C:\projects\radio_playout\src\KrystalPlayout.Desktop\obj\Release\net8.0-windows\Controls\BroadcastMediaBrowserControl.g.cs

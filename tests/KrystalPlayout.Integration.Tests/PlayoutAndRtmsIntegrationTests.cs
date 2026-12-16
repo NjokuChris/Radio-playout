@@ -3699,7 +3699,7 @@ public sealed class PlayoutAndRtmsIntegrationTests : IDisposable
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Services.AddSingleton(_repo);
         builder.Services.AddSingleton<StationClock>();
-        builder.Services.AddSingleton<IAudioEngine>(_ => new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0, DefaultCrossfadeMs = 0 });
+        builder.Services.AddSingleton<IAudioEngine>(_ => new NaudioBroadcastEngine { SimulationSpeedFactor = 0.25, DefaultCrossfadeMs = 0 });
         builder.Services.AddSingleton<IAudioProductionService>(_ => new AudioProductionService(Path.Combine(_tempDir, "Staging")));
         builder.Services.AddSingleton<BroadcastScheduleEvaluator>();
         builder.Services.AddSingleton<FormatClockGenerator>();
@@ -3972,7 +3972,7 @@ public sealed class PlayoutAndRtmsIntegrationTests : IDisposable
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Services.AddSingleton(_repo);
         builder.Services.AddSingleton(clock);
-        builder.Services.AddSingleton<IAudioEngine>(_ => new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0, DefaultCrossfadeMs = 0 });
+        builder.Services.AddSingleton<IAudioEngine>(_ => new NaudioBroadcastEngine { SimulationSpeedFactor = 0.25, DefaultCrossfadeMs = 0 });
         builder.Services.AddSingleton<IAudioProductionService>(_ => new AudioProductionService(Path.Combine(_tempDir, "Staging")));
         builder.Services.AddSingleton<BroadcastScheduleEvaluator>();
         builder.Services.AddSingleton<FormatClockGenerator>();
@@ -4189,11 +4189,15 @@ public sealed class PlayoutAndRtmsIntegrationTests : IDisposable
                         grid.Children.Add(stationPlaylistsWidget);
 
                         stationPlaylistsWidget.SetLibraryPickerSearch("Sunrise", expandResults: true);
+                        await stationPlaylistsWidget.PlaylistMediaBrowser.RefreshAsync();
                         await Task.Delay(120);
                         hostWindow.UpdateLayout();
 
-                        Assert.Equal(System.Windows.Visibility.Visible, stationPlaylistsWidget.LibrarySearchResultsGrid.Visibility);
-                        var matches = stationPlaylistsWidget.LibrarySearchResultsGrid.ItemsSource!.Cast<MediaItemDto>().ToList();
+                        Assert.Equal(System.Windows.Visibility.Visible, stationPlaylistsWidget.PlaylistMediaBrowserHost.Visibility);
+                        var matches = stationPlaylistsWidget.PlaylistMediaBrowser.AssetTilesListBox.ItemsSource!
+                            .Cast<KrystalPlayout.Desktop.Controls.LibraryTileVm>()
+                            .Select(vm => vm.Media)
+                            .ToList();
                         Assert.Single(matches);
                         Assert.Equal("S3-M1", matches[0].Id);
 
@@ -4243,6 +4247,8 @@ public sealed class PlayoutAndRtmsIntegrationTests : IDisposable
     [Fact]
     public async Task Mvp_CartwallPageSeeds8Pads_HealthReportsVirtualOutput_AndSegPreviewEndpointPlaysIsolatedPfl()
     {
+        await _repo.InitializeDatabaseAsync();
+
         // 1. Atomic 8-slot seeding when creating any new Cartwall page
         var (pageOk, _, createdPage) = await _repo.CreateCartwallPageAsync("Morning FX Bank");
         Assert.True(pageOk);
@@ -4260,14 +4266,16 @@ public sealed class PlayoutAndRtmsIntegrationTests : IDisposable
         BroadcastTestSignalGenerator.GenerateWavSineFile(vtWav, durationMs: 2500, frequencyHz: 520);
         BroadcastTestSignalGenerator.GenerateWavSineFile(nextWav, durationMs: 4000, frequencyHz: 440);
 
-        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MVP-PREV", MediaNumber = "MUS-P", Title = "Prev Song", Artist = "Artist A", CategoryId = 1, CategoryName = "Music", FilePath = prevWav, DurationMs = 4000 });
-        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MVP-NEXT", MediaNumber = "MUS-N", Title = "Next Song", Artist = "Artist B", CategoryId = 1, CategoryName = "Music", FilePath = nextWav, DurationMs = 4000 });
+        var prevMedia = new MediaItemDto { Id = "MVP-PREV", MediaNumber = "MUS-P", Title = "Prev Song", Artist = "Artist A", CategoryId = 1, CategoryName = "Music", FilePath = prevWav, DurationMs = 4000 };
+        var nextMedia = new MediaItemDto { Id = "MVP-NEXT", MediaNumber = "MUS-N", Title = "Next Song", Artist = "Artist B", CategoryId = 1, CategoryName = "Music", FilePath = nextWav, DurationMs = 4000 };
+        await _repo.UpsertMediaItemAsync(prevMedia);
+        await _repo.UpsertMediaItemAsync(nextMedia);
 
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Services.AddSingleton(_repo);
         builder.Services.AddSingleton(new StationClock());
-        builder.Services.AddSingleton<IAudioEngine>(_ => new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0, DefaultCrossfadeMs = 0 });
+        builder.Services.AddSingleton<IAudioEngine>(_ => new NaudioBroadcastEngine { SimulationSpeedFactor = 0.25, DefaultCrossfadeMs = 0 });
         builder.Services.AddSingleton<IAudioProductionService>(_ => new AudioProductionService(Path.Combine(_tempDir, "Staging")));
         builder.Services.AddSingleton<BroadcastScheduleEvaluator>();
         builder.Services.AddSingleton<FormatClockGenerator>();
@@ -4312,19 +4320,20 @@ public sealed class PlayoutAndRtmsIntegrationTests : IDisposable
             Assert.Equal(UserRole.PresenterDj, store.CurrentRole);
 
             // 5. Queue Pre-Cut -> VT -> Post-Cut, start On-Air playback, and fire isolated 3-track SEG preview endpoint
-            await orchestrator.InsertMediaAtPositionAsync("MVP-PREV", 0);
-            await orchestrator.InsertMediaAtPositionAsync("MVP-PREV", 1, isVoiceTrack: true, linkedPrevMediaId: "MVP-PREV", linkedNextMediaId: "MVP-NEXT");
-            await orchestrator.InsertMediaAtPositionAsync("MVP-NEXT", 2);
+            await orchestrator.InsertMediaAtPositionAsync(prevMedia, 0);
+            await orchestrator.InsertMediaAtPositionAsync(prevMedia, 1, isVoiceTrack: true, linkedPrevMediaId: "MVP-PREV", linkedNextMediaId: "MVP-NEXT");
+            await orchestrator.InsertMediaAtPositionAsync(nextMedia, 2);
             var vtSlot = (await orchestrator.GetQueueSnapshotAsync()).Single(q => q.IsVoiceTrack);
 
             var saveVtRes = await client.SaveVoiceTrackAsync(new SaveVoiceTrackRequestDto
             {
                 PlaylistEntryId = vtSlot.Id,
-                SourceAudioFilePath = vtWav,
+                StagingFilePath = vtWav,
+                DurationMs = 2500,
                 Title = "MVP Live VT",
-                RecordedBy = "presenter",
-                LinkedPrevMediaId = "MVP-PREV",
-                LinkedNextMediaId = "MVP-NEXT",
+                OperatedBy = "presenter",
+                PreviousMediaId = "MVP-PREV",
+                FollowingMediaId = "MVP-NEXT",
                 Transition = new VoiceTrackTransitionDto
                 {
                     VtStartOffsetMs = 0,
@@ -4340,7 +4349,7 @@ public sealed class PlayoutAndRtmsIntegrationTests : IDisposable
             Assert.NotNull(saveVtRes);
             Assert.True(saveVtRes!.Ok);
 
-            await orchestrator.SetOperatingModeAsync(OperatingMode.Automated, "MVP_TEST");
+            await orchestrator.SetOperatingModeAsync(OperatingMode.LiveAssist, "MVP_TEST");
             await orchestrator.PlayNextFromQueueAsync(crossfade: false);
             Assert.Equal("MVP-PREV", engine.CurrentItem?.MediaId);
 
@@ -4370,7 +4379,1403 @@ public sealed class PlayoutAndRtmsIntegrationTests : IDisposable
             Assert.Equal("MVP-NEXT", engine.CurrentItem?.MediaId);
             Assert.Equal(350, engine.CurrentItem?.FadeInMs);
 
-            await orchestrator.StopAllAsync("MVP_END");
+            await client.StopPrelistenAsync();
+            await client.StopWithResultAsync(0);
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task M4_RtmsCollisionProtection_TwoCampaignsSameFilename_DownloadIntoIsolatedFiles()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string adDir = Path.Combine(_tempDir, "RtmsCollisionAds");
+        Directory.CreateDirectory(adDir);
+
+        string wav1Src = Path.Combine(_tempDir, "src_spot1.wav");
+        string wav2Src = Path.Combine(_tempDir, "src_spot2.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wav1Src, 1200, 440.0);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(wav2Src, 1600, 660.0);
+        byte[] bytes1 = await File.ReadAllBytesAsync(wav1Src);
+        byte[] bytes2 = await File.ReadAllBytesAsync(wav2Src);
+
+        var mockHandler = new MockRtmsHttpMessageHandler(req =>
+        {
+            string path = req.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/api/health", StringComparison.OrdinalIgnoreCase))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"status\":\"ok\"}", Encoding.UTF8, "application/json")
+                };
+            }
+            if (path.EndsWith("/api/station-settings", StringComparison.OrdinalIgnoreCase))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"data\":{\"station_name\":\"KRYSTAL 99.5 FM\",\"timezone\":\"Africa/Lagos\"}}", Encoding.UTF8, "application/json")
+                };
+            }
+            if (path.EndsWith("/api/schedules", StringComparison.OrdinalIgnoreCase))
+            {
+                string json = JsonSerializer.Serialize(new[]
+                {
+                    new
+                    {
+                        id = 701,
+                        media_id = 501,
+                        title = "Campaign One",
+                        product_name = "Brand A",
+                        media_number = "ADV-501",
+                        start_date = "2026-12-01",
+                        end_date = "2026-12-31",
+                        duration = 30,
+                        priority = 2,
+                        hour_points = new[] { "11:00" },
+                        status = "active",
+                        media = new { id = 501, filename = "spot.wav", download_url = "http://rtms.local/cdn/501/spot.wav", file_size = bytes1.Length },
+                        client = new { name = "Client A", contract_number = "CON-501", category_id = 1 }
+                    },
+                    new
+                    {
+                        id = 702,
+                        media_id = 502,
+                        title = "Campaign Two",
+                        product_name = "Brand B",
+                        media_number = "ADV-502",
+                        start_date = "2026-12-01",
+                        end_date = "2026-12-31",
+                        duration = 30,
+                        priority = 2,
+                        hour_points = new[] { "12:00" },
+                        status = "active",
+                        media = new { id = 502, filename = "spot.wav", download_url = "http://rtms.local/cdn/502/spot.wav", file_size = bytes2.Length },
+                        client = new { name = "Client B", contract_number = "CON-502", category_id = 2 }
+                    }
+                });
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+            }
+            if (path.EndsWith("/api/media/501/download", StringComparison.OrdinalIgnoreCase))
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes1) };
+            if (path.EndsWith("/api/media/502/download", StringComparison.OrdinalIgnoreCase))
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes2) };
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        var clock = new StationClock("Africa/Lagos");
+        var adapter = new RtmsIntegrationAdapter(new HttpClient(mockHandler), _repo, adDir, clock);
+        var summary = await adapter.SynchronizeAsync();
+        Assert.True(summary.Success);
+
+        var mediaList = await _repo.GetMediaLibraryAsync();
+        var m501 = Assert.Single(mediaList, m => m.RtmsMediaId == 501);
+        var m502 = Assert.Single(mediaList, m => m.RtmsMediaId == 502);
+
+        Assert.NotEqual(m501.FilePath, m502.FilePath);
+        Assert.Equal("rtms_501_spot.wav", Path.GetFileName(m501.FilePath));
+        Assert.Equal("rtms_502_spot.wav", Path.GetFileName(m502.FilePath));
+        Assert.Equal(PlayoutRepository.ComputeFileSha256(wav1Src), m501.ChecksumSha256);
+        Assert.Equal(PlayoutRepository.ComputeFileSha256(wav2Src), m502.ChecksumSha256);
+    }
+
+    [Fact]
+    public async Task M4_FullOperatorJourney_10FilesImportFilterMultiSelectPflStackAirLogPlaylistCartwallAndRestartRecovery()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string dbPath = _repo.DatabaseFilePath;
+
+        string importFolder = Path.Combine(_tempDir, "M4JourneyAudio");
+        Directory.CreateDirectory(importFolder);
+        var trackPaths = new List<string>();
+        for (int i = 1; i <= 10; i++)
+        {
+            string p = Path.Combine(importFolder, $"Artist {i:D2} - Journey Track {i:D2}.wav");
+            BroadcastTestSignalGenerator.GenerateWavSineFile(p, 1400 + i * 50, 320.0 + i * 25.0);
+            trackPaths.Add(p);
+        }
+
+        string duplicateCopy = Path.Combine(_tempDir, "duplicate_of_track03.wav");
+        File.Copy(trackPaths[2], duplicateCopy, overwrite: true);
+
+        string corruptFile = Path.Combine(_tempDir, "corrupt_file.wav");
+        await File.WriteAllBytesAsync(corruptFile, new byte[] { 0x00, 0x01, 0x02, 0x03 });
+        string missingFile = Path.Combine(_tempDir, "does_not_exist.wav");
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton(_repo);
+        builder.Services.AddSingleton<StationClock>(_ => new StationClock("Africa/Lagos"));
+        builder.Services.AddSingleton<IAudioEngine>(_ => new NaudioBroadcastEngine { SimulationSpeedFactor = 0.25, DefaultCrossfadeMs = 0 });
+        builder.Services.AddSingleton<IAudioProductionService>(new AudioProductionService(_tempDir));
+        builder.Services.AddSingleton<BroadcastScheduleEvaluator>();
+        builder.Services.AddSingleton<FormatClockGenerator>();
+        builder.Services.AddSingleton<NowPlayingExporter>();
+        builder.Services.AddSingleton<PlayoutOrchestrator>();
+        builder.Services.AddSingleton<BroadcastMaintenanceService>();
+        builder.Services.AddSingleton<SessionTokenService>();
+        builder.Services.AddHttpClient<RtmsIntegrationAdapter>();
+        builder.Services.AddSignalR();
+
+        await using var app = builder.Build();
+        app.MapKrystalPlayoutApi();
+        await app.StartAsync();
+
+        try
+        {
+            string baseAddress = app.Services.GetRequiredService<IServer>()
+                .Features.Get<IServerAddressesFeature>()!
+                .Addresses.First();
+
+            var engine = app.Services.GetRequiredService<IAudioEngine>();
+            await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+            var orchestrator = app.Services.GetRequiredService<PlayoutOrchestrator>();
+            await orchestrator.InitializeAsync();
+            await orchestrator.SetOperatingModeAsync(OperatingMode.LiveAssist, "M4_OP");
+
+            await using var client = new KrystalPlayout.Desktop.StudioServiceClient(baseAddress);
+            await client.ConnectAsync();
+
+            var tcs = new TaskCompletionSource<Exception?>();
+            var staThread = new Thread(() =>
+            {
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
+                if (System.Windows.Application.Current == null)
+                {
+                    if (System.Windows.Application.ResourceAssembly == null)
+                        System.Windows.Application.ResourceAssembly = typeof(KrystalPlayout.Desktop.App).Assembly;
+                    var wpfApp = new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+                    wpfApp.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+                    {
+                        Source = new Uri("/KrystalPlayout.Desktop;component/Themes/StudioTheme.xaml", UriKind.Relative)
+                    });
+                }
+
+                _ = dispatcher.InvokeAsync(async () =>
+                {
+                    try
+                    {
+                        using var store = new KrystalPlayout.Desktop.StudioStateStore(client);
+                        await store.RefreshAllAsync();
+
+                        var browser = new KrystalPlayout.Desktop.Controls.BroadcastMediaBrowserControl();
+                        var stackWidget = new KrystalPlayout.Desktop.Controls.BroadcastStackWidget();
+                        var playlistWidget = new KrystalPlayout.Desktop.Controls.BroadcastPlaylistWidget();
+                        var stationPlaylists = new KrystalPlayout.Desktop.Controls.BroadcastStationPlaylistsWidget();
+                        var cartwall = new KrystalPlayout.Desktop.Controls.BroadcastCartwallWidget();
+
+                        browser.AttachStateStore(store);
+                        stackWidget.AttachStateStore(store);
+                        playlistWidget.AttachStateStore(store);
+                        stationPlaylists.AttachStateStore(store);
+                        cartwall.AttachStateStore(store);
+
+                        string? previewTriggeredId = null;
+                        browser.CueAssetRequested += async asset =>
+                        {
+                            previewTriggeredId = asset.Id;
+                            await client.StartPrelistenAsync(asset.Id);
+                        };
+
+                        var hostWindow = new System.Windows.Window
+                        {
+                            Width = 1280,
+                            Height = 760,
+                            ShowInTaskbar = false,
+                            WindowStyle = System.Windows.WindowStyle.None,
+                            Left = -32000,
+                            Top = -32000,
+                            Content = new System.Windows.Controls.Grid
+                            {
+                                Children = { browser, stackWidget, playlistWidget, stationPlaylists, cartwall }
+                            }
+                        };
+                        hostWindow.Show();
+                        hostWindow.UpdateLayout();
+                        await Task.Delay(250);
+
+                        // 1. Import 8 tracks as Music + 2 tracks as Jingles via Universal Media Browser
+                        var musicBatch = await browser.ImportPathsAsync(trackPaths.Take(8), (int)MediaCategoryType.Music, "Music", enqueueAfterImport: false);
+                        Assert.NotNull(musicBatch);
+                        Assert.Equal(8, musicBatch!.ImportedCount);
+                        Assert.Equal(0, musicBatch.FailedCount);
+
+                        var jingleBatch = await browser.ImportPathsAsync(trackPaths.Skip(8), (int)MediaCategoryType.Jingles, "Jingles", enqueueAfterImport: false);
+                        Assert.NotNull(jingleBatch);
+                        Assert.Equal(2, jingleBatch!.ImportedCount);
+
+                        // Critical rule: Importing MUST NOT start Main Program playback
+                        Assert.Equal(PlaybackStatus.Stopped, engine.Status);
+
+                        await browser.RefreshAsync();
+                        Assert.Equal(10, store.MediaLibrary.Count);
+                        var allMediaNumbers = store.MediaLibrary.Select(m => m.MediaNumber).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                        Assert.Equal(10, allMediaNumbers.Count);
+
+                        // 2. Category filter -> Jingles (2 items), then All Categories + Search -> 07
+                        var catCombo = browser.CategoryFilterCombo;
+                        var jinglesCat = catCombo.ItemsSource!.Cast<MediaCategoryDto>().First(c => c.Id == (int)MediaCategoryType.Jingles);
+                        catCombo.SelectedItem = jinglesCat;
+                        await Task.Delay(260);
+                        var filteredJingles = browser.AssetTilesListBox.ItemsSource!.Cast<KrystalPlayout.Desktop.Controls.LibraryTileVm>().ToList();
+                        Assert.Equal(2, filteredJingles.Count);
+
+                        var allCat = catCombo.ItemsSource!.Cast<MediaCategoryDto>().First(c => c.Id == 0);
+                        catCombo.SelectedItem = allCat;
+                        await Task.Delay(260);
+
+                        // 3. Multi-select 3 tracks in explicit non-display order: Track 07, Track 02, Track 09
+                        var vms = browser.AssetTilesListBox.ItemsSource!.Cast<KrystalPlayout.Desktop.Controls.LibraryTileVm>().ToList();
+                        var vm07 = vms.Single(v => v.Title == "Journey Track 07");
+                        var vm02 = vms.Single(v => v.Title == "Journey Track 02");
+                        var vm09 = vms.Single(v => v.Title == "Journey Track 09");
+                        browser.AssetTilesListBox.SelectedItems.Clear();
+                        browser.AssetTilesListBox.SelectedItems.Add(vm07);
+                        await Task.Delay(20);
+                        browser.AssetTilesListBox.SelectedItems.Add(vm02);
+                        await Task.Delay(20);
+                        browser.AssetTilesListBox.SelectedItems.Add(vm09);
+                        await Task.Delay(50);
+
+                        var orderedSel = browser.SelectedAssetsOrdered;
+                        Assert.Equal(new[] { "Journey Track 07", "Journey Track 02", "Journey Track 09" }, orderedSel.Select(x => x.Title).ToArray());
+
+                        string smokeM4Dir = @"C:\Users\CHRIS\.gemini\antigravity\brain\369d2046-2507-40a3-96c3-5be469e29ba4\smoke_m4";
+                        Directory.CreateDirectory(smokeM4Dir);
+                        stackWidget.Visibility = System.Windows.Visibility.Collapsed;
+                        playlistWidget.Visibility = System.Windows.Visibility.Collapsed;
+                        stationPlaylists.Visibility = System.Windows.Visibility.Collapsed;
+                        cartwall.Visibility = System.Windows.Visibility.Collapsed;
+                        browser.Visibility = System.Windows.Visibility.Visible;
+                        hostWindow.UpdateLayout();
+                        await StudioScreenshotHarness.CaptureSingleViewPngAsync(hostWindow, Path.Combine(smokeM4Dir, "01_browser_tiles.png"), 1280, 760);
+                        browser.SetViewMode(false);
+                        await Task.Delay(80);
+                        await StudioScreenshotHarness.CaptureSingleViewPngAsync(hostWindow, Path.Combine(smokeM4Dir, "02_browser_table.png"), 1280, 760);
+                        browser.SetViewMode(true);
+
+                        // 4. Isolated PFL Preview of primary selected track (On-Air remains Stopped)
+                        browser.PflPreviewBtn.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                        await Task.Delay(200);
+                        Assert.Equal(vm07.Media.Id, previewTriggeredId);
+                        Assert.Equal(PlaybackStatus.Playing, engine.GetPrelistenStatus().Status);
+                        Assert.Equal(PlaybackStatus.Stopped, engine.Status);
+                        await client.StopPrelistenAsync();
+
+                        // 5. Bulk insert into Stack preserving [07, 02, 09] order -> Stack & Air Log stay in lockstep
+                        var batchRes = await store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+                        {
+                            Command = RundownCommandType.InsertBatch,
+                            MediaIds = orderedSel.Select(m => m.Id).ToList(),
+                            PositionMode = RundownInsertPositionMode.End,
+                            ExpectedRundownVersion = store.RundownVersion
+                        });
+                        Assert.True(batchRes.Ok);
+                        await Task.Delay(200);
+                        Assert.Equal(new[] { "Journey Track 07", "Journey Track 02", "Journey Track 09" }, store.LiveQueue.Select(q => q.Title).ToArray());
+
+                        // 6. Move Journey Track 09 before Journey Track 07 in Stack, then Insert Journey Track 01 at Anchor (Journey Track 02)
+                        var q09 = store.LiveQueue.Single(q => q.Title == "Journey Track 09");
+                        var q07 = store.LiveQueue.Single(q => q.Title == "Journey Track 07");
+                        var moveRes = await store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+                        {
+                            Command = RundownCommandType.Move,
+                            TargetItemId = q09.Id,
+                            AnchorItemId = q07.Id,
+                            PositionMode = RundownInsertPositionMode.BeforeItem,
+                            ExpectedRundownVersion = store.RundownVersion
+                        });
+                        Assert.True(moveRes.Ok);
+
+                        var track01 = vms.Single(v => v.Title == "Journey Track 01").Media;
+                        var q02 = store.LiveQueue.Single(q => q.Title == "Journey Track 02");
+                        var insAnchorRes = await store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+                        {
+                            Command = RundownCommandType.Insert,
+                            MediaId = track01.Id,
+                            AnchorItemId = q02.Id,
+                            PositionMode = RundownInsertPositionMode.BeforeItem,
+                            ExpectedRundownVersion = store.RundownVersion
+                        });
+                        Assert.True(insAnchorRes.Ok);
+                        await Task.Delay(220);
+
+                        var expectedOrder = new[] { "Journey Track 09", "Journey Track 07", "Journey Track 01", "Journey Track 02" };
+                        Assert.Equal(expectedOrder, store.LiveQueue.Select(q => q.Title).ToArray());
+                        var airLogTitles = playlistWidget.PlaylistGrid.ItemsSource!.Cast<KrystalPlayout.Desktop.Controls.PlaylistGridRow>()
+                            .Where(r => !r.IsHistorical)
+                            .Select(r => r.Title)
+                            .ToArray();
+                        Assert.Equal(expectedOrder, airLogTitles);
+
+                        browser.Visibility = System.Windows.Visibility.Collapsed;
+                        stackWidget.Visibility = System.Windows.Visibility.Visible;
+                        playlistWidget.Visibility = System.Windows.Visibility.Visible;
+                        var splitGrid = new System.Windows.Controls.Grid();
+                        splitGrid.ColumnDefinitions.Add(new System.Windows.Controls.ColumnDefinition { Width = new System.Windows.GridLength(48, System.Windows.GridUnitType.Star) });
+                        splitGrid.ColumnDefinitions.Add(new System.Windows.Controls.ColumnDefinition { Width = new System.Windows.GridLength(52, System.Windows.GridUnitType.Star) });
+                        if (hostWindow.Content is System.Windows.Controls.Grid g)
+                        {
+                            g.Children.Remove(stackWidget);
+                            g.Children.Remove(playlistWidget);
+                            System.Windows.Controls.Grid.SetColumn(stackWidget, 0);
+                            System.Windows.Controls.Grid.SetColumn(playlistWidget, 1);
+                            splitGrid.Children.Add(stackWidget);
+                            splitGrid.Children.Add(playlistWidget);
+                            g.Children.Add(splitGrid);
+                            await Task.Delay(80);
+                            await StudioScreenshotHarness.CaptureSingleViewPngAsync(hostWindow, Path.Combine(smokeM4Dir, "03_stack_airlog_sync.png"), 1280, 760);
+                        }
+
+                        // 7. Save into a Station Playlist preserving exact order + capture Clean & Split Views
+                        await client.SavePlaylistWithResultAsync(new PlaylistDto { Id = "PL-JOURNEY", Name = "Journey Show", Items = new() });
+                        await store.RefreshPlaylistsAsync();
+                        await stationPlaylists.AddMediaBatchToSelectedPlaylistAsync(orderedSel);
+                        await Task.Delay(150);
+                        var savedPl = (await client.GetPlaylistsAsync()).Single(p => p.Id == "PL-JOURNEY" || p.Name == "Journey Show");
+                        Assert.Equal(3, savedPl.Items.Count);
+                        Assert.Equal(new[] { "Journey Track 07", "Journey Track 02", "Journey Track 09" }, savedPl.Items.Select(x => x.Title).ToArray());
+
+                        if (hostWindow.Content is System.Windows.Controls.Grid gMain)
+                        {
+                            var plSplitGrid = gMain.Children.OfType<System.Windows.Controls.Grid>().FirstOrDefault();
+                            if (plSplitGrid != null) plSplitGrid.Visibility = System.Windows.Visibility.Collapsed;
+
+                            var savedSplitGrid = new System.Windows.Controls.Grid();
+                            savedSplitGrid.ColumnDefinitions.Add(new System.Windows.Controls.ColumnDefinition { Width = new System.Windows.GridLength(44, System.Windows.GridUnitType.Star) });
+                            savedSplitGrid.ColumnDefinitions.Add(new System.Windows.Controls.ColumnDefinition { Width = new System.Windows.GridLength(56, System.Windows.GridUnitType.Star) });
+                            if (stackWidget.Parent is System.Windows.Controls.Panel oldParent) oldParent.Children.Remove(stackWidget);
+                            if (stationPlaylists.Parent is System.Windows.Controls.Panel spOldParent) spOldParent.Children.Remove(stationPlaylists);
+                            stationPlaylists.Visibility = System.Windows.Visibility.Visible;
+                            stackWidget.Visibility = System.Windows.Visibility.Visible;
+                            System.Windows.Controls.Grid.SetColumn(stackWidget, 0);
+                            System.Windows.Controls.Grid.SetColumn(stationPlaylists, 1);
+                            savedSplitGrid.Children.Add(stackWidget);
+                            savedSplitGrid.Children.Add(stationPlaylists);
+                            gMain.Children.Add(savedSplitGrid);
+                            await Task.Delay(100);
+                            await StudioScreenshotHarness.CaptureSingleViewPngAsync(hostWindow, Path.Combine(smokeM4Dir, "04_saved_playlists_clean.png"), 1280, 760);
+
+                            stationPlaylists.SetLibraryPickerSearch("", expandResults: true);
+                            await stationPlaylists.PlaylistMediaBrowser.RefreshAsync();
+                            await Task.Delay(150);
+                            await StudioScreenshotHarness.CaptureSingleViewPngAsync(hostWindow, Path.Combine(smokeM4Dir, "05_saved_playlists_split.png"), 1280, 760);
+                        }
+
+                        // 7b. Voice Tracker standard "+ New VT Slot" creates & loads unrecorded VT placeholder safely
+                        var vtWidget = new KrystalPlayout.Desktop.Controls.BroadcastVoiceTrackerWidget();
+                        vtWidget.AttachStateStore(store);
+                        vtWidget.EmptyNewVtSlotBtn.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                        for (int w = 0; w < 25 && !store.LiveQueue.Any(q => q.IsVoiceTrack && !q.HasSavedVoiceTrack); w++)
+                            await Task.Delay(100);
+                        Assert.Contains(store.LiveQueue, q => q.IsVoiceTrack && !q.HasSavedVoiceTrack);
+                        // Remove synthetic VT slot again so step 11 queue assertion remains exact 4 music tracks
+                        var syntheticVt = store.LiveQueue.First(q => q.IsVoiceTrack && !q.HasSavedVoiceTrack);
+                        await store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+                        {
+                            Command = RundownCommandType.Remove,
+                            TargetItemId = syntheticVt.Id,
+                            OperatedBy = "TEST_CLEANUP"
+                        });
+                        await Task.Delay(120);
+
+                        // 8. Assign to Cartwall (new seeded bank gives 8 blank pads cleanly)
+                        var (cwOk, _, cwPage) = await client.CreateCartwallPageAsync("Journey Carts", "M4 Cart Bank");
+                        Assert.True(cwOk);
+                        await cartwall.RefreshAsync();
+                        var bankSlots = (await client.GetCartsAsync(cwPage!.BankNumber)).OrderBy(b => b.SlotIndex).ToList();
+                        Assert.True(bankSlots.Count >= 8);
+                        var jingle1 = filteredJingles[0].Media;
+                        await cartwall.AssignLibraryAssetToSlotAsync(bankSlots[0], jingle1);
+                        var updatedSlot = (await client.GetCartsAsync(cwPage.BankNumber)).OrderBy(b => b.SlotIndex).First();
+                        Assert.Equal(jingle1.Id, updatedSlot.MediaId);
+
+                        // 9. Duplicate bytes reuse metadata without inflating Library count + corrupt/missing report explicit errors
+                        var origT03 = vms.Single(v => v.Title == "Journey Track 03").Media;
+                        await client.ImportMediaFileWithResultAsync(origT03 with { Title = "Curated Track Three Title", CueInMs = 300 });
+                        var dupRes = await client.ImportMediaBatchAsync(new[]
+                        {
+                            StudioUiHelpers.BuildMediaDtoFromFilePath(duplicateCopy, 1, "Music"),
+                            StudioUiHelpers.BuildMediaDtoFromFilePath(corruptFile, 1, "Music"),
+                            StudioUiHelpers.BuildMediaDtoFromFilePath(missingFile, 1, "Music")
+                        });
+                        Assert.True(dupRes.Ok);
+                        Assert.NotNull(dupRes.Data);
+                        Assert.Equal(1, dupRes.Data!.ReusedCount);
+                        Assert.Equal(2, dupRes.Data.FailedCount);
+                        Assert.Equal(0, dupRes.Data.ImportedCount);
+                        var t03After = (await client.GetMediaAsync()).Single(m => m.Id == origT03.Id);
+                        Assert.Equal("Curated Track Three Title", t03After.Title);
+                        Assert.Equal(300, t03After.CueInMs);
+                        Assert.Equal(10, (await client.GetMediaAsync()).Count);
+
+                        // 10. Stale ExpectedRundownVersion returns HTTP 409 Conflict without mutating queue
+                        var staleRes = await client.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+                        {
+                            Command = RundownCommandType.Move,
+                            TargetItemId = q09.Id,
+                            PositionMode = RundownInsertPositionMode.End,
+                            ExpectedRundownVersion = Math.Max(0, store.RundownVersion - 1)
+                        });
+                        Assert.False(staleRes.Ok);
+                        Assert.Equal(409, staleRes.StatusCode);
+                        Assert.Equal(expectedOrder, staleRes.Snapshot!.UpcomingQueue.Select(q => q.Title).ToArray());
+
+                        hostWindow.Close();
+                        tcs.TrySetResult(null);
+                    }
+                    catch (Exception ex)
+                    {
+                        tcs.TrySetResult(ex);
+                    }
+                    finally
+                    {
+                        dispatcher.BeginInvokeShutdown(System.Windows.Threading.DispatcherPriority.Background);
+                    }
+                });
+                System.Windows.Threading.Dispatcher.Run();
+            });
+
+            staThread.SetApartmentState(ApartmentState.STA);
+            staThread.Start();
+            var staErr = await tcs.Task;
+            staThread.Join(5000);
+            Assert.Null(staErr);
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+
+        // 11. Simulate Service / Orchestrator restart on same SQLite database and verify durable recovery
+        using var repoReloaded = new PlayoutRepository(dbPath);
+        await repoReloaded.InitializeDatabaseAsync();
+        await using var engine2 = new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0 };
+        await engine2.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+        using var orch2 = new PlayoutOrchestrator(engine2, repoReloaded, new BroadcastScheduleEvaluator(repoReloaded));
+        await orch2.InitializeAsync();
+
+        var snap2 = await orch2.GetRundownSnapshotAsync();
+        Assert.Equal(new[] { "Journey Track 09", "Journey Track 07", "Journey Track 01", "Journey Track 02" },
+            snap2.UpcomingQueue.Select(q => q.Title).ToArray());
+        Assert.Equal(10, (await repoReloaded.GetMediaLibraryAsync()).Count);
+    }
+
+    [Fact]
+    public async Task FinalVisual_WorkspacePreferencesHeroArtworkVisualizerAndDensity_Verified()
+    {
+        // 1. Isolated WorkspacePreferencesStore persistence + clamping check
+        string prefsPath = Path.Combine(_tempDir, "nested", "workspace_prefs.json");
+        var prefsStore = new KrystalPlayout.Desktop.WorkspacePreferencesStore(prefsPath);
+        Assert.Equal(KrystalPlayout.Desktop.WorkspaceDensity.Standard, prefsStore.Current.Density);
+        prefsStore.SetDensity(KrystalPlayout.Desktop.WorkspaceDensity.Compact);
+        prefsStore.SetLeftPaneRatio(0.92); // Clamped to [0.30..0.65]
+        Assert.Equal(0.65, prefsStore.Current.LeftPaneRatio, 2);
+        prefsStore.SetLeftPaneRatio(0.38);
+
+        var reloadedPrefs = new KrystalPlayout.Desktop.WorkspacePreferencesStore(prefsPath);
+        Assert.Equal(KrystalPlayout.Desktop.WorkspaceDensity.Compact, reloadedPrefs.Current.Density);
+        Assert.Equal(0.38, reloadedPrefs.Current.LeftPaneRatio, 2);
+
+        // 2. Seed sidecar cover art next to an audio asset so TryLoadEmbeddedArtwork loads real bitmap
+        string artFolder = Path.Combine(_tempDir, "album_art_track");
+        Directory.CreateDirectory(artFolder);
+        string trackPath = Path.Combine(artFolder, "hero_song.wav");
+        await File.WriteAllBytesAsync(trackPath, new byte[256]);
+        byte[] png1x1 = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=");
+        await File.WriteAllBytesAsync(Path.Combine(artFolder, "cover.png"), png1x1);
+
+        var tcs = new TaskCompletionSource<Exception?>();
+        var staThread = new Thread(() =>
+        {
+            var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
+            if (System.Windows.Application.Current == null)
+            {
+                if (System.Windows.Application.ResourceAssembly == null)
+                    System.Windows.Application.ResourceAssembly = typeof(KrystalPlayout.Desktop.App).Assembly;
+                var wpfApp = new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+                wpfApp.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+                {
+                    Source = new Uri("/KrystalPlayout.Desktop;component/Themes/StudioTheme.xaml", UriKind.Relative)
+                });
+            }
+
+            _ = dispatcher.InvokeAsync(() =>
+            {
+                try
+                {
+                    // 3. Density DynamicResources toggle cleanly between Standard & Compact
+                    KrystalPlayout.Desktop.StudioUiHelpers.ApplyWorkspaceDensityResources(KrystalPlayout.Desktop.WorkspaceDensity.Standard);
+                    Assert.Equal(31.0, (double)System.Windows.Application.Current!.Resources["StudioAirLogRowHeight"]);
+                    Assert.Equal(34.0, (double)System.Windows.Application.Current.Resources["StudioStackPlaySize"]);
+
+                    KrystalPlayout.Desktop.StudioUiHelpers.ApplyWorkspaceDensityResources(KrystalPlayout.Desktop.WorkspaceDensity.Compact);
+                    Assert.Equal(25.0, (double)System.Windows.Application.Current.Resources["StudioAirLogRowHeight"]);
+                    Assert.Equal(28.0, (double)System.Windows.Application.Current.Resources["StudioStackPlaySize"]);
+                    KrystalPlayout.Desktop.StudioUiHelpers.ApplyWorkspaceDensityResources(KrystalPlayout.Desktop.WorkspaceDensity.Standard);
+
+                    // 4. Hero On-Air Deck artwork + EOM warning + 12-bar visualizer response inside a loaded WPF Window
+                    var stackWidget = new KrystalPlayout.Desktop.Controls.BroadcastStackWidget();
+                    var playlistWidget = new KrystalPlayout.Desktop.Controls.BroadcastPlaylistWidget();
+                    var hostWindow = new System.Windows.Window
+                    {
+                        Width = 1100,
+                        Height = 760,
+                        ShowInTaskbar = false,
+                        WindowStyle = System.Windows.WindowStyle.None,
+                        Left = -32000,
+                        Top = -32000,
+                        Content = new System.Windows.Controls.StackPanel
+                        {
+                            Children = { stackWidget, playlistWidget }
+                        }
+                    };
+                    hostWindow.Show();
+                    hostWindow.UpdateLayout();
+
+                    Assert.Equal(31.0, playlistWidget.PlaylistGrid.RowHeight);
+                    // Verify RowHeight tracks dynamic resource cleanly!
+                    KrystalPlayout.Desktop.StudioUiHelpers.ApplyWorkspaceDensityResources(KrystalPlayout.Desktop.WorkspaceDensity.Compact);
+                    hostWindow.UpdateLayout();
+                    Assert.Equal(25.0, playlistWidget.PlaylistGrid.RowHeight);
+                    KrystalPlayout.Desktop.StudioUiHelpers.ApplyWorkspaceDensityResources(KrystalPlayout.Desktop.WorkspaceDensity.Standard);
+                    hostWindow.UpdateLayout();
+                    Assert.Equal(31.0, playlistWidget.PlaylistGrid.RowHeight);
+
+                    stackWidget.ApplyTelemetry(new PlaybackTelemetryDto
+                    {
+                        Status = PlaybackStatus.Playing,
+                        LeftLevelDb = -6.0,
+                        RightLevelDb = -8.0,
+                        ElapsedMs = 176000,
+                        TotalDurationMs = 180000,
+                        RemainingMs = 4000, // Final 5s triggers red EOM alert
+                        ProgressPercent = 97.7,
+                        NowPlaying = new QueueItemDto
+                        {
+                            Id = "Q-HERO-1",
+                            MediaId = "MED-HERO-1",
+                            MediaNumber = "MUS-909",
+                            Title = "Grace Morning Anthem",
+                            Artist = "Krystal Choir",
+                            CategoryName = "Music",
+                            FilePath = trackPath,
+                            DurationMs = 180000
+                        }
+                    });
+
+                    Assert.Equal("MUS-909", stackWidget.NowPlayingMediaBadgeText.Text);
+                    Assert.Equal(System.Windows.Visibility.Visible, stackWidget.NowPlayingArtworkImage.Visibility);
+                    Assert.Equal(System.Windows.Visibility.Collapsed, stackWidget.NowPlayingArtworkGlyph.Visibility);
+                    Assert.Equal(16, stackWidget.AudioVisualizerPanel.Children.Count);
+                    Assert.Contains(stackWidget.AudioVisualizerPanel.Children.Cast<System.Windows.Controls.Border>(),
+                        b => b.RenderTransform is System.Windows.Media.ScaleTransform st && st.ScaleY > 0.25);
+                    var remBrush = Assert.IsType<System.Windows.Media.SolidColorBrush>(stackWidget.RemainingTimeText.Foreground);
+                    Assert.Equal(System.Windows.Media.Color.FromRgb(248, 113, 113), remBrush.Color);
+
+                    // Clicking nested <Run> inside TextBlock must resolve parent visual safely without throwing InvalidOperationException
+                    var runElement = new System.Windows.Documents.Run("Sample Artist");
+                    var hostTextBlock = new System.Windows.Controls.TextBlock();
+                    hostTextBlock.Inlines.Add(runElement);
+                    var resolvedStack = KrystalPlayout.Desktop.StudioUiHelpers.FindVisualParent<KrystalPlayout.Desktop.Controls.BroadcastStackWidget>(runElement);
+                    Assert.Null(resolvedStack);
+                    stackWidget.StackInsertSelectedBtn.Visibility = System.Windows.Visibility.Visible;
+                    stackWidget.StackInsertSelectedBtn.Content = hostTextBlock;
+                    hostWindow.UpdateLayout();
+                    Assert.Same(stackWidget, KrystalPlayout.Desktop.StudioUiHelpers.FindVisualParent<KrystalPlayout.Desktop.Controls.BroadcastStackWidget>(runElement));
+
+                    // Silence / Stopped drops visualizer bars to resting 0.2 scale & restores fallback icon without locked files
+                    stackWidget.ApplyTelemetry(new PlaybackTelemetryDto
+                    {
+                        Status = PlaybackStatus.Stopped,
+                        LeftLevelDb = -96.0,
+                        RightLevelDb = -96.0,
+                        NowPlaying = null
+                    });
+                    Assert.Equal(System.Windows.Visibility.Collapsed, stackWidget.NowPlayingArtworkImage.Visibility);
+                    Assert.Equal(System.Windows.Visibility.Visible, stackWidget.NowPlayingArtworkGlyph.Visibility);
+                    Assert.All(stackWidget.AudioVisualizerPanel.Children.Cast<System.Windows.Controls.Border>(),
+                        b => Assert.Equal(0.2, Assert.IsType<System.Windows.Media.ScaleTransform>(b.RenderTransform).ScaleY, 2));
+
+                    hostWindow.Close();
+                    tcs.TrySetResult(null);
+                }
+                catch (Exception ex)
+                {
+                    tcs.TrySetResult(ex);
+                }
+                finally
+                {
+                    dispatcher.BeginInvokeShutdown(System.Windows.Threading.DispatcherPriority.Background);
+                }
+            });
+            System.Windows.Threading.Dispatcher.Run();
+        });
+        staThread.SetApartmentState(ApartmentState.STA);
+        staThread.Start();
+        var err = await tcs.Task;
+        staThread.Join(5000);
+        Assert.Null(err);
+    }
+
+    [Fact]
+    public async Task FinalVisual_FullMainWindowHeroStackAirLogCompactAndSavedPlaylists_CapturesVisualProof()
+    {
+        await _repo.InitializeDatabaseAsync();
+        await _repo.SetSettingAsync("StationName", "KRYSTAL 99.5 FM");
+
+        string artFolder = Path.Combine(_tempDir, "hero_art");
+        Directory.CreateDirectory(artFolder);
+
+        var songs = new[]
+        {
+            ("MED-VIS-1", "MUS-801", "Song Of Angels (Live)", "Judikay", MediaCategoryType.Music, "Music", 300000L, PlaybackSourceType.AutomatedPlaylist),
+            ("MED-VIS-2", "MUS-802", "See What The Lord Has Done", "Nathaniel Bassey", MediaCategoryType.Music, "Music", 451000L, PlaybackSourceType.AutomatedPlaylist),
+            ("MED-VIS-3", "ADV-803", "MTN 5G Ultra Broadcast Spot", "MTN Communications", MediaCategoryType.Advertisements, "Advertisements", 30000L, PlaybackSourceType.CommercialBreak),
+            ("MED-VIS-4", "MUS-804", "Good God (Official Anthem)", "Moses Bliss", MediaCategoryType.Music, "Music", 346000L, PlaybackSourceType.AutomatedPlaylist)
+        };
+        foreach (var s in songs)
+        {
+            string fp = Path.Combine(artFolder, $"{s.Item2}.wav");
+            await File.WriteAllBytesAsync(fp, new byte[256]);
+            await _repo.UpsertMediaItemAsync(new MediaItemDto
+            {
+                Id = s.Item1,
+                MediaNumber = s.Item2,
+                Title = s.Item3,
+                Artist = s.Item4,
+                CategoryId = (int)s.Item5,
+                CategoryName = s.Item6,
+                FilePath = fp,
+                DurationMs = s.Item7
+            });
+        }
+
+        await _repo.SavePlaylistAsync(new PlaylistDto
+        {
+            Id = "PL-VIS-1",
+            Name = "Morning Praise Drive",
+            Description = "Curated morning template",
+            Items = new List<PlaylistItemDto>
+            {
+                new() { MediaId = "MED-VIS-1", Position = 0 },
+                new() { MediaId = "MED-VIS-2", Position = 1 },
+                new() { MediaId = "MED-VIS-4", Position = 2 }
+            }
+        });
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton(_repo);
+        builder.Services.AddSingleton<StationClock>();
+        builder.Services.AddSingleton<IAudioEngine>(new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0 });
+        builder.Services.AddSingleton<IAudioProductionService>(new AudioProductionService(_tempDir));
+        builder.Services.AddSingleton<BroadcastScheduleEvaluator>();
+        builder.Services.AddSingleton<FormatClockGenerator>();
+        builder.Services.AddSingleton<NowPlayingExporter>();
+        builder.Services.AddSingleton<PlayoutOrchestrator>();
+        builder.Services.AddSingleton<BroadcastMaintenanceService>();
+        builder.Services.AddSingleton<SessionTokenService>();
+        builder.Services.AddHttpClient<RtmsIntegrationAdapter>();
+        builder.Services.AddSignalR();
+
+        await using var app = builder.Build();
+        app.MapKrystalPlayoutApi();
+        await app.StartAsync();
+
+        string screenshotOut = @"C:\Users\CHRIS\.gemini\antigravity\brain\369d2046-2507-40a3-96c3-5be469e29ba4\smoke_final";
+        Directory.CreateDirectory(screenshotOut);
+
+        try
+        {
+            string baseAddress = app.Services.GetRequiredService<IServer>()
+                .Features.Get<IServerAddressesFeature>()!
+                .Addresses.First();
+
+            var engine = app.Services.GetRequiredService<IAudioEngine>();
+            await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+            var orchestrator = app.Services.GetRequiredService<PlayoutOrchestrator>();
+            await orchestrator.InitializeAsync();
+
+            foreach (var s in songs)
+            {
+                string fp = Path.Combine(artFolder, $"{s.Item2}.wav");
+                await orchestrator.EnqueueItemInternalAsync(new QueueItemDto
+                {
+                    Id = $"Q-{s.Item2}",
+                    MediaId = s.Item1,
+                    MediaNumber = s.Item2,
+                    Title = s.Item3,
+                    Artist = s.Item4,
+                    CategoryName = s.Item6,
+                    FilePath = fp,
+                    DurationMs = s.Item7,
+                    Source = s.Item8,
+                    RtmsScheduleId = s.Item8 == PlaybackSourceType.CommercialBreak ? 8801 : null,
+                    AddedBy = s.Item8 == PlaybackSourceType.CommercialBreak ? "RTMS_SCHEDULER" : "Morning Praise Drive"
+                });
+            }
+
+            string isolatedPrefs = Path.Combine(_tempDir, "win_prefs.json");
+            var tcs = new TaskCompletionSource<Exception?>();
+            var staThread = new Thread(() =>
+            {
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
+                if (System.Windows.Application.Current == null)
+                {
+                    if (System.Windows.Application.ResourceAssembly == null)
+                        System.Windows.Application.ResourceAssembly = typeof(KrystalPlayout.Desktop.App).Assembly;
+                    var wpfApp = new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+                    wpfApp.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+                    {
+                        Source = new Uri("/KrystalPlayout.Desktop;component/Themes/StudioTheme.xaml", UriKind.Relative)
+                    });
+                }
+
+                _ = dispatcher.InvokeAsync(async () =>
+                {
+                    try
+                    {
+                        // Render a clean 128x128 gradient broadcast cover art image locally for the test track
+                        var dv = new System.Windows.Media.DrawingVisual();
+                        using (var dc = dv.RenderOpen())
+                        {
+                            var brush = new System.Windows.Media.LinearGradientBrush(
+                                System.Windows.Media.Color.FromRgb(16, 185, 129),
+                                System.Windows.Media.Color.FromRgb(30, 58, 138),
+                                45);
+                            dc.DrawRectangle(brush, null, new System.Windows.Rect(0, 0, 128, 128));
+                            dc.DrawEllipse(new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(70, 255, 255, 255)), null, new System.Windows.Point(64, 64), 38, 38);
+                            dc.DrawEllipse(new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(10, 17, 28)), null, new System.Windows.Point(64, 64), 12, 12);
+                        }
+                        var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(128, 128, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+                        rtb.Render(dv);
+                        var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                        enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
+                        using (var fs = File.Create(Path.Combine(artFolder, "cover.png")))
+                            enc.Save(fs);
+
+                        var mainWin = new KrystalPlayout.Desktop.MainWindow(baseAddress, isolatedPrefs)
+                        {
+                            Width = 1366,
+                            Height = 768,
+                            Left = -32000,
+                            Top = -32000,
+                            ShowInTaskbar = false
+                        };
+                        mainWin.Show();
+                        await Task.Delay(750);
+
+                        // Apply simulated active playback telemetry so Hero Deck renders live artwork + visualizer + EOM bar
+                        mainWin.StudioStackWidget.ApplyTelemetry(new PlaybackTelemetryDto
+                        {
+                            Status = PlaybackStatus.Playing,
+                            LeftLevelDb = -5.5,
+                            RightLevelDb = -7.0,
+                            ElapsedMs = 82500,
+                            TotalDurationMs = 300000,
+                            RemainingMs = 217500,
+                            ProgressPercent = 27.5,
+                            NowPlaying = new QueueItemDto
+                            {
+                                Id = "Q-MUS-801",
+                                MediaId = "MED-VIS-1",
+                                MediaNumber = "MUS-801",
+                                Title = "Song Of Angels (Live)",
+                                Artist = "Judikay",
+                                CategoryName = "Music",
+                                FilePath = Path.Combine(artFolder, "MUS-801.wav"),
+                                DurationMs = 300000
+                            },
+                            NextItem = new QueueItemDto
+                            {
+                                Id = "Q-MUS-802",
+                                MediaId = "MED-VIS-2",
+                                MediaNumber = "MUS-802",
+                                Title = "See What The Lord Has Done",
+                                Artist = "Nathaniel Bassey",
+                                CategoryName = "Music",
+                                FilePath = Path.Combine(artFolder, "MUS-802.wav"),
+                                DurationMs = 451000,
+                                EstimatedAirTime = "12:04:15"
+                            }
+                        });
+
+                        async Task CaptureScreenAsync(string name, int w = 1600, int h = 900)
+                        {
+                            mainWin.Width = w;
+                            mainWin.Height = h;
+                            mainWin.UpdateLayout();
+                            string p = Path.Combine(screenshotOut, name);
+                            await KrystalPlayout.Desktop.StudioScreenshotHarness.CaptureSingleViewPngAsync(mainWin, p, w, h);
+                            Assert.True(File.Exists(p), $"Screenshot {name} was not created");
+                            Assert.True(new FileInfo(p).Length > 10_000, $"Screenshot {name} looked empty");
+                        }
+
+                        await CaptureScreenAsync("01_hero_standard.png", 1600, 900);
+
+                        mainWin.SetWorkspaceDensity(KrystalPlayout.Desktop.WorkspaceDensity.Compact, persist: true);
+                        await CaptureScreenAsync("02_hero_compact.png", 1366, 768);
+                        mainWin.SetWorkspaceDensity(KrystalPlayout.Desktop.WorkspaceDensity.Standard, persist: false);
+
+                        mainWin.NavPlaylistsRadio.IsChecked = true;
+                        await Task.Delay(120);
+                        await CaptureScreenAsync("03_saved_playlists.png", 1600, 900);
+
+                        mainWin.NavLibraryRadio.IsChecked = true;
+                        await Task.Delay(120);
+                        await CaptureScreenAsync("04_media_library.png", 1600, 900);
+
+                        mainWin.NavCartwallRadio.IsChecked = true;
+                        await Task.Delay(120);
+                        await CaptureScreenAsync("05_cartwall.png", 1600, 900);
+
+                        mainWin.NavAudioEditorRadio.IsChecked = true;
+                        await Task.Delay(120);
+                        await CaptureScreenAsync("06_audio_editor.png", 1600, 900);
+
+                        mainWin.NavVoiceTrackerRadio.IsChecked = true;
+                        await Task.Delay(120);
+                        await CaptureScreenAsync("07_voice_tracker.png", 1600, 900);
+
+                        mainWin.NavSchedulerRadio.IsChecked = true;
+                        await Task.Delay(120);
+                        await CaptureScreenAsync("08_scheduler.png", 1600, 900);
+
+                        mainWin.NavRtmsRadio.IsChecked = true;
+                        await Task.Delay(120);
+                        await CaptureScreenAsync("09_rtms_ads.png", 1600, 900);
+
+                        mainWin.NavLogsRadio.IsChecked = true;
+                        await Task.Delay(120);
+                        await CaptureScreenAsync("10_logs.png", 1600, 900);
+
+                        mainWin.NavDiagnosticsRadio.IsChecked = true;
+                        await Task.Delay(120);
+                        await CaptureScreenAsync("11_devices.png", 1600, 900);
+
+                        mainWin.NavSettingsRadio.IsChecked = true;
+                        await Task.Delay(120);
+                        await CaptureScreenAsync("12_settings.png", 1600, 900);
+
+                        mainWin.CloseWithoutPrompt();
+                        tcs.TrySetResult(null);
+                    }
+                    catch (Exception ex)
+                    {
+                        tcs.TrySetResult(ex);
+                    }
+                    finally
+                    {
+                        dispatcher.BeginInvokeShutdown(System.Windows.Threading.DispatcherPriority.Background);
+                    }
+                });
+                System.Windows.Threading.Dispatcher.Run();
+            });
+            staThread.SetApartmentState(ApartmentState.STA);
+            staThread.Start();
+            var err = await tcs.Task;
+            staThread.Join(10000);
+            Assert.Null(err);
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task RefinementPass_ArtworkSidecarAirLogStatusesStackHierarchyAndMultiResolution_Verified()
+    {
+        await _repo.InitializeDatabaseAsync();
+        await _repo.SetSettingAsync("StationName", "KRYSTAL 99.5 FM");
+
+        string artFolder = Path.Combine(_tempDir, "refined_art");
+        Directory.CreateDirectory(artFolder);
+
+        // 1. Track-specific PNG sidecar (MUS-REF-1.png) + FLAC METADATA_BLOCK_PICTURE (FLAC-REF-1.flac)
+        string sidecarTrack = Path.Combine(artFolder, "MUS-REF-1.wav");
+        await File.WriteAllBytesAsync(sidecarTrack, new byte[256]);
+        string sidecarPng = Path.Combine(artFolder, "MUS-REF-1.png");
+        byte[] encodedPng;
+        {
+            var dv = new System.Windows.Media.DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                var brush = new System.Windows.Media.LinearGradientBrush(
+                    System.Windows.Media.Color.FromRgb(37, 99, 235),
+                    System.Windows.Media.Color.FromRgb(16, 185, 129),
+                    45);
+                dc.DrawRectangle(brush, null, new System.Windows.Rect(0, 0, 128, 128));
+                dc.DrawEllipse(new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(90, 255, 255, 255)), null, new System.Windows.Point(64, 64), 40, 40);
+                dc.DrawEllipse(new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(15, 23, 42)), null, new System.Windows.Point(64, 64), 14, 14);
+            }
+            var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(128, 128, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+            rtb.Render(dv);
+            var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
+            using var ms = new MemoryStream();
+            enc.Save(ms);
+            encodedPng = ms.ToArray();
+            await File.WriteAllBytesAsync(sidecarPng, encodedPng);
+        }
+
+        // Minimal valid FLAC stream with METADATA_BLOCK_PICTURE (type 6, last block)
+        string flacPath = Path.Combine(artFolder, "FLAC-REF-1.flac");
+        {
+            byte[] mime = System.Text.Encoding.ASCII.GetBytes("image/png");
+            int picBlockLen = 4 + 4 + mime.Length + 4 + 16 + 4 + encodedPng.Length;
+            await using var fs = File.Create(flacPath);
+            fs.Write(System.Text.Encoding.ASCII.GetBytes("fLaC"));
+            fs.WriteByte(0x86); // Last=1, Type=6 (PICTURE)
+            fs.WriteByte((byte)((picBlockLen >> 16) & 0xFF));
+            fs.WriteByte((byte)((picBlockLen >> 8) & 0xFF));
+            fs.WriteByte((byte)(picBlockLen & 0xFF));
+            void WriteBeInt32(int v)
+            {
+                fs.WriteByte((byte)((v >> 24) & 0xFF));
+                fs.WriteByte((byte)((v >> 16) & 0xFF));
+                fs.WriteByte((byte)((v >> 8) & 0xFF));
+                fs.WriteByte((byte)(v & 0xFF));
+            }
+            WriteBeInt32(3); // Cover (front)
+            WriteBeInt32(mime.Length);
+            fs.Write(mime);
+            WriteBeInt32(0); // description len
+            WriteBeInt32(128); // width
+            WriteBeInt32(128); // height
+            WriteBeInt32(32);  // depth
+            WriteBeInt32(0);   // colors
+            WriteBeInt32(encodedPng.Length);
+            fs.Write(encodedPng);
+        }
+
+        // Track with NO artwork to exercise polished fallback vinyl layer
+        string noArtTrack = Path.Combine(artFolder, "MUS-NOART-2.wav");
+        await File.WriteAllBytesAsync(noArtTrack, new byte[256]);
+        string vtPath = Path.Combine(artFolder, "VT-101.wav");
+        await File.WriteAllBytesAsync(vtPath, new byte[256]);
+        string adPath = Path.Combine(artFolder, "ADV-501.wav");
+        await File.WriteAllBytesAsync(adPath, new byte[256]);
+
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MED-R-1", MediaNumber = "MUS-801", Title = "Song Of Angels (Live)", Artist = "Judikay", CategoryId = 1, CategoryName = "Music", FilePath = sidecarTrack, DurationMs = 267000, PlayCount = 7 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MED-R-2", MediaNumber = "MUS-802", Title = "See What The Lord Has Done", Artist = "Nathaniel Bassey", CategoryId = 1, CategoryName = "Music", FilePath = noArtTrack, DurationMs = 451000, PlayCount = 3 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MED-R-3", MediaNumber = "ADV-501", Title = "MTN 5G Ultra Promo Spot", Artist = "MTN Communications", CategoryId = 2, CategoryName = "Advertisements", FilePath = adPath, DurationMs = 30000, PlayCount = 12 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MED-R-4", MediaNumber = "VT-101", Title = "Drive Show Mic Link #1", Artist = "Presenter Chris", CategoryId = 4, CategoryName = "VoiceTracks", FilePath = vtPath, DurationMs = 28000, PlayCount = 1 });
+
+        // Historical Air Log rows covering Completed, Partial, Missed (staying within station today even right after midnight)
+        var nowUtc = DateTime.UtcNow;
+        foreach (var (idx, status, title) in new[]
+        {
+            (1, PlaybackRecordStatus.Completed, "Good God (Official Anthem)"),
+            (2, PlaybackRecordStatus.PartiallyPlayed, "Idinma (Studio Cut)"),
+            (3, PlaybackRecordStatus.Missed, "Top-of-Hour Network Sponsor")
+        })
+        {
+            await _repo.RecordPlaybackLogAsync(new PlaybackLogDto
+            {
+                Id = $"LOG-REF-{idx}",
+                MediaId = "MED-R-1",
+                MediaNumber = $"LOG-0{idx}",
+                MediaTitle = title,
+                MediaArtist = idx == 3 ? "MTN Communications" : "Judikay",
+                MediaCategory = idx == 3 ? "Advertisements" : "Music",
+                StartedAtUtc = nowUtc.AddSeconds(-45 + idx * 10),
+                ExpectedDurationMs = 180000,
+                PlayedDurationMs = status == PlaybackRecordStatus.Completed ? 180000 : (status == PlaybackRecordStatus.Missed ? 0 : 72000),
+                CompletionStatus = status,
+                PlaybackSource = PlaybackSourceType.AutomatedPlaylist
+            });
+        }
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton(_repo);
+        builder.Services.AddSingleton<StationClock>();
+        builder.Services.AddSingleton<IAudioEngine>(new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0 });
+        builder.Services.AddSingleton<IAudioProductionService>(new AudioProductionService(_tempDir));
+        builder.Services.AddSingleton<BroadcastScheduleEvaluator>();
+        builder.Services.AddSingleton<FormatClockGenerator>();
+        builder.Services.AddSingleton<NowPlayingExporter>();
+        builder.Services.AddSingleton<PlayoutOrchestrator>();
+        builder.Services.AddSingleton<BroadcastMaintenanceService>();
+        builder.Services.AddSingleton<SessionTokenService>();
+        builder.Services.AddHttpClient<RtmsIntegrationAdapter>();
+        builder.Services.AddSignalR();
+
+        await using var app = builder.Build();
+        app.MapKrystalPlayoutApi();
+        await app.StartAsync();
+
+        string screenshotOut = @"C:\Users\CHRIS\.gemini\antigravity\brain\369d2046-2507-40a3-96c3-5be469e29ba4\smoke_refined";
+        Directory.CreateDirectory(screenshotOut);
+
+        try
+        {
+            string baseAddress = app.Services.GetRequiredService<IServer>()
+                .Features.Get<IServerAddressesFeature>()!
+                .Addresses.First();
+
+            var engine = app.Services.GetRequiredService<IAudioEngine>();
+            await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+            var orchestrator = app.Services.GetRequiredService<PlayoutOrchestrator>();
+            await orchestrator.InitializeAsync();
+
+            await orchestrator.EnqueueItemInternalAsync(new QueueItemDto { Id = "Q-REF-1", MediaId = "MED-R-1", MediaNumber = "MUS-801", Title = "Song Of Angels (Live)", Artist = "Judikay", CategoryName = "Music", FilePath = sidecarTrack, DurationMs = 267000, AddedBy = "Afternoon Drive" });
+            await orchestrator.EnqueueItemInternalAsync(new QueueItemDto { Id = "Q-REF-2", MediaId = "MED-R-2", MediaNumber = "MUS-802", Title = "See What The Lord Has Done", Artist = "Nathaniel Bassey", CategoryName = "Music", FilePath = noArtTrack, DurationMs = 451000, AddedBy = "Afternoon Drive" });
+            await orchestrator.EnqueueItemInternalAsync(new QueueItemDto { Id = "Q-REF-3", MediaId = "MED-R-3", MediaNumber = "ADV-501", Title = "MTN 5G Ultra Promo Spot", Artist = "MTN Communications", CategoryName = "Advertisements", FilePath = adPath, DurationMs = 30000, Source = PlaybackSourceType.CommercialBreak, RtmsScheduleId = 9001, LockKind = QueueLockKind.RtmsCommercialLocked, AddedBy = "RTMS_SCHEDULER" });
+            await orchestrator.EnqueueItemInternalAsync(new QueueItemDto { Id = "Q-REF-4", MediaId = "MED-R-4", MediaNumber = "VT-101", Title = "Drive Show Mic Link #1", Artist = "Presenter Chris", CategoryName = "VoiceTracks", FilePath = vtPath, DurationMs = 28000, IsVoiceTrack = true, HasSavedVoiceTrack = true, ItemOrigin = "VT", AddedBy = "VOICE_TRACKER" });
+
+            string isolatedPrefs = Path.Combine(_tempDir, "win_prefs_refined.json");
+            var tcs = new TaskCompletionSource<Exception?>();
+            var staThread = new Thread(() =>
+            {
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
+                if (System.Windows.Application.Current == null)
+                {
+                    if (System.Windows.Application.ResourceAssembly == null)
+                        System.Windows.Application.ResourceAssembly = typeof(KrystalPlayout.Desktop.App).Assembly;
+                    var wpfApp = new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+                    wpfApp.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+                    {
+                        Source = new Uri("/KrystalPlayout.Desktop;component/Themes/StudioTheme.xaml", UriKind.Relative)
+                    });
+                }
+
+                _ = dispatcher.InvokeAsync(async () =>
+                {
+                    try
+                    {
+                        // Assert upgraded artwork extraction directly on STA
+                        Assert.NotNull(KrystalPlayout.Desktop.StudioUiHelpers.TryLoadEmbeddedArtwork(sidecarTrack));
+                        Assert.NotNull(KrystalPlayout.Desktop.StudioUiHelpers.TryLoadEmbeddedArtwork(flacPath));
+                        Assert.Null(KrystalPlayout.Desktop.StudioUiHelpers.TryLoadEmbeddedArtwork(noArtTrack));
+
+                        var mainWin = new KrystalPlayout.Desktop.MainWindow(baseAddress, isolatedPrefs)
+                        {
+                            Width = 1600,
+                            Height = 900,
+                            Left = -32000,
+                            Top = -32000,
+                            ShowInTaskbar = false
+                        };
+                        mainWin.Show();
+                        await Task.Delay(800);
+
+                        // Apply live telemetry WITH track-specific artwork (MUS-REF-1.png)
+                        mainWin.StudioStackWidget.ApplyTelemetry(new PlaybackTelemetryDto
+                        {
+                            Status = PlaybackStatus.Playing,
+                            LeftLevelDb = -4.5,
+                            RightLevelDb = -6.0,
+                            ElapsedMs = 82500,
+                            TotalDurationMs = 267000,
+                            RemainingMs = 184500,
+                            ProgressPercent = 30.9,
+                            NowPlaying = new QueueItemDto
+                            {
+                                Id = "Q-REF-NP",
+                                MediaId = "MED-R-1",
+                                MediaNumber = "MUS-801",
+                                Title = "Song Of Angels (Live)",
+                                Artist = "Judikay",
+                                CategoryName = "Music",
+                                FilePath = sidecarTrack,
+                                DurationMs = 267000,
+                                AddedBy = "Afternoon Drive"
+                            },
+                            NextItem = new QueueItemDto
+                            {
+                                Id = "Q-REF-2",
+                                MediaId = "MED-R-2",
+                                MediaNumber = "MUS-802",
+                                Title = "See What The Lord Has Done",
+                                Artist = "Nathaniel Bassey",
+                                CategoryName = "Music",
+                                FilePath = noArtTrack,
+                                DurationMs = 451000,
+                                EstimatedAirTime = "23:44:10"
+                            }
+                        });
+
+                        // Verify Air Log columns & filter modes (All / Upcoming / Ads / History)
+                        var grid = mainWin.AdvancedPlaylistWidget.PlaylistGrid;
+                        Assert.Equal(11, grid.Columns.Count);
+                        mainWin.AdvancedPlaylistWidget.SetRundownFilterMode("ADS");
+                        await Task.Delay(60);
+                        mainWin.AdvancedPlaylistWidget.SetRundownFilterMode("HISTORY");
+                        await Task.Delay(60);
+                        mainWin.AdvancedPlaylistWidget.SetRundownFilterMode("ALL");
+                        await Task.Delay(120);
+
+                        await KrystalPlayout.Desktop.StudioScreenshotHarness.CaptureSingleViewPngAsync(
+                            mainWin, Path.Combine(screenshotOut, "01_onair_refined_1600.png"), 1600, 900);
+
+                        // Switch NowPlaying to track with NO artwork to verify polished fallback rings
+                        mainWin.StudioStackWidget.ApplyTelemetry(new PlaybackTelemetryDto
+                        {
+                            Status = PlaybackStatus.Playing,
+                            LeftLevelDb = -8.0,
+                            RightLevelDb = -9.0,
+                            ElapsedMs = 31200,
+                            TotalDurationMs = 451000,
+                            RemainingMs = 419800,
+                            ProgressPercent = 6.9,
+                            NowPlaying = new QueueItemDto
+                            {
+                                Id = "Q-REF-2",
+                                MediaId = "MED-R-2",
+                                MediaNumber = "MUS-802",
+                                Title = "See What The Lord Has Done",
+                                Artist = "Nathaniel Bassey",
+                                CategoryName = "Music",
+                                FilePath = noArtTrack,
+                                DurationMs = 451000,
+                                AddedBy = "Afternoon Drive"
+                            }
+                        });
+                        await KrystalPlayout.Desktop.StudioScreenshotHarness.CaptureSingleViewPngAsync(
+                            mainWin, Path.Combine(screenshotOut, "02_onair_fallback_1600.png"), 1600, 900);
+
+                        // Assert enlarged Hero artwork border (106x106) and responsive Air Log column auto-fitting
+                        Assert.Equal(106.0, mainWin.StudioStackWidget.NowPlayingArtworkBorder.Width);
+                        mainWin.AdvancedPlaylistWidget.ApplyResponsiveAirLogColumns(900);
+                        Assert.Equal(System.Windows.Visibility.Visible, mainWin.AdvancedPlaylistWidget.ColMediaId.Visibility);
+                        mainWin.SetWorkspaceDensity(KrystalPlayout.Desktop.WorkspaceDensity.Compact, persist: true);
+                        await KrystalPlayout.Desktop.StudioScreenshotHarness.CaptureSingleViewPngAsync(
+                            mainWin, Path.Combine(screenshotOut, "03_onair_refined_1366.png"), 1366, 768);
+
+                        mainWin.SetWorkspaceDensity(KrystalPlayout.Desktop.WorkspaceDensity.Standard, persist: false);
+                        await KrystalPlayout.Desktop.StudioScreenshotHarness.CaptureSingleViewPngAsync(
+                            mainWin, Path.Combine(screenshotOut, "04_onair_refined_1280.png"), 1280, 720);
+                        Assert.Equal(System.Windows.Visibility.Collapsed, mainWin.AdvancedPlaylistWidget.ColMediaId.Visibility);
+
+                        foreach (var png in new[] { "01_onair_refined_1600.png", "02_onair_fallback_1600.png", "03_onair_refined_1366.png", "04_onair_refined_1280.png" })
+                        {
+                            var full = Path.Combine(screenshotOut, png);
+                            Assert.True(File.Exists(full), $"Expected refined screenshot {png}");
+                            Assert.True(new FileInfo(full).Length > 15_000, $"Screenshot {png} looks empty");
+                        }
+
+                        mainWin.CloseWithoutPrompt();
+                        tcs.TrySetResult(null);
+                    }
+                    catch (Exception ex)
+                    {
+                        tcs.TrySetResult(ex);
+                    }
+                    finally
+                    {
+                        dispatcher.BeginInvokeShutdown(System.Windows.Threading.DispatcherPriority.Background);
+                    }
+                });
+                System.Windows.Threading.Dispatcher.Run();
+            });
+            staThread.SetApartmentState(ApartmentState.STA);
+            staThread.Start();
+            var err = await tcs.Task;
+            staThread.Join(12000);
+            Assert.Null(err);
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task MvpValidation_ContinuousBackgroundPlayout_RealPcmMetering_FadeAndRestartIntegrity_Verified()
+    {
+        static void WriteAsymmetricStereoWav(string path, int durationMs, double leftAmp, double rightAmp)
+        {
+            const int sampleRate = 44100;
+            const short channels = 2;
+            const short bitsPerSample = 16;
+            int totalFrames = (sampleRate * durationMs) / 1000;
+            int dataBytes = totalFrames * channels * (bitsPerSample / 8);
+
+            using var bw = new BinaryWriter(File.Create(path));
+            bw.Write(System.Text.Encoding.ASCII.GetBytes("RIFF"));
+            bw.Write(36 + dataBytes);
+            bw.Write(System.Text.Encoding.ASCII.GetBytes("WAVE"));
+            bw.Write(System.Text.Encoding.ASCII.GetBytes("fmt "));
+            bw.Write(16);
+            bw.Write((short)1); // PCM
+            bw.Write(channels);
+            bw.Write(sampleRate);
+            bw.Write(sampleRate * channels * (bitsPerSample / 8));
+            bw.Write((short)(channels * (bitsPerSample / 8)));
+            bw.Write(bitsPerSample);
+            bw.Write(System.Text.Encoding.ASCII.GetBytes("data"));
+            bw.Write(dataBytes);
+
+            for (int f = 0; f < totalFrames; f++)
+            {
+                double sine = Math.Sin(2.0 * Math.PI * 1000.0 * f / sampleRate);
+                short l = (short)Math.Clamp(sine * leftAmp * 32767.0, short.MinValue, short.MaxValue);
+                short r = (short)Math.Clamp(sine * rightAmp * 32767.0, short.MinValue, short.MaxValue);
+                bw.Write(l);
+                bw.Write(r);
+            }
+        }
+
+        string track1Path = Path.Combine(_tempDir, "tone_track1.wav");
+        string track2Path = Path.Combine(_tempDir, "tone_track2.wav");
+        // Track 1: Left = -6 dBFS (~0.501), Right = -18 dBFS (~0.126) for 3600 ms
+        WriteAsymmetricStereoWav(track1Path, 3600, 0.501187, 0.125892);
+        // Track 2: Left = -3 dBFS (~0.708), Right = -3 dBFS (~0.708) for 3600 ms
+        WriteAsymmetricStereoWav(track2Path, 3600, 0.707945, 0.707945);
+
+        await _repo.InitializeDatabaseAsync();
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MED-VAL-1", MediaNumber = "VAL-01", Title = "Validation Track One", Artist = "Test Sine L-6/R-18", CategoryId = 1, CategoryName = "Music", FilePath = track1Path, DurationMs = 3600, PlayCount = 0 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MED-VAL-2", MediaNumber = "VAL-02", Title = "Validation Track Two", Artist = "Test Sine L-3/R-3", CategoryId = 1, CategoryName = "Music", FilePath = track2Path, DurationMs = 3600, PlayCount = 0 });
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton(_repo);
+        builder.Services.AddSingleton<StationClock>();
+        builder.Services.AddSingleton<IAudioEngine>(new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0 });
+        builder.Services.AddSingleton<IAudioProductionService>(new AudioProductionService(_tempDir));
+        builder.Services.AddSingleton<BroadcastScheduleEvaluator>();
+        builder.Services.AddSingleton<FormatClockGenerator>();
+        builder.Services.AddSingleton<NowPlayingExporter>();
+        builder.Services.AddSingleton<PlayoutOrchestrator>();
+        builder.Services.AddSingleton<BroadcastMaintenanceService>();
+        builder.Services.AddSingleton<SessionTokenService>();
+        builder.Services.AddHttpClient<RtmsIntegrationAdapter>();
+        builder.Services.AddSignalR();
+
+        await using var app = builder.Build();
+        app.MapKrystalPlayoutApi();
+        await app.StartAsync();
+
+        try
+        {
+            string baseAddress = app.Services.GetRequiredService<IServer>()
+                .Features.Get<IServerAddressesFeature>()!
+                .Addresses.First();
+
+            var engine = app.Services.GetRequiredService<IAudioEngine>();
+            await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+            var orchestrator = app.Services.GetRequiredService<PlayoutOrchestrator>();
+            await orchestrator.InitializeAsync();
+
+            await orchestrator.EnqueueItemInternalAsync(new QueueItemDto { Id = "Q-VAL-1", MediaId = "MED-VAL-1", MediaNumber = "VAL-01", Title = "Validation Track One", Artist = "Test Sine L-6/R-18", CategoryName = "Music", FilePath = track1Path, DurationMs = 3600, CrossfadeMs = 400 });
+            await orchestrator.EnqueueItemInternalAsync(new QueueItemDto { Id = "Q-VAL-2", MediaId = "MED-VAL-2", MediaNumber = "VAL-02", Title = "Validation Track Two", Artist = "Test Sine L-3/R-3", CategoryName = "Music", FilePath = track2Path, DurationMs = 3600, CrossfadeMs = 400 });
+
+            await orchestrator.PlayNextFromQueueAsync();
+            await Task.Delay(350);
+
+            // 1. Verify REAL PCM sample-level peak metering (-6 dBFS Left vs -18 dBFS Right)
+            double measuredL = engine.LeftPeakDb;
+            double measuredR = engine.RightPeakDb;
+            Assert.InRange(measuredL, -8.5, -4.0);
+            Assert.InRange(measuredR, -20.5, -15.5);
+            Assert.True(measuredL - measuredR >= 9.0, $"Expected >=9 dB L/R stereo meter spread, got L={measuredL:F1}, R={measuredR:F1}");
+
+            // 2. Verify Desktop MainWindow receives live telemetry & reflects true Left > Right VU bars, THEN CLOSE MainWindow!
+            var tcs = new TaskCompletionSource<Exception?>();
+            var staThread = new Thread(() =>
+            {
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
+                if (System.Windows.Application.Current == null)
+                {
+                    if (System.Windows.Application.ResourceAssembly == null)
+                        System.Windows.Application.ResourceAssembly = typeof(KrystalPlayout.Desktop.App).Assembly;
+                    var wpfApp = new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+                    wpfApp.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+                    {
+                        Source = new Uri("/KrystalPlayout.Desktop;component/Themes/StudioTheme.xaml", UriKind.Relative)
+                    });
+                }
+
+                _ = dispatcher.InvokeAsync(async () =>
+                {
+                    try
+                    {
+                        var mainWin = new KrystalPlayout.Desktop.MainWindow(baseAddress, Path.Combine(_tempDir, "win_val_prefs.json"))
+                        {
+                            Width = 1280,
+                            Height = 720,
+                            Left = -32000,
+                            Top = -32000,
+                            ShowInTaskbar = false
+                        };
+                        mainWin.Show();
+                        await Task.Delay(600);
+
+                        var leftVu = Assert.IsType<System.Windows.Controls.ProgressBar>(mainWin.FindName("LeftVuBar"));
+                        var rightVu = Assert.IsType<System.Windows.Controls.ProgressBar>(mainWin.FindName("RightVuBar"));
+                        // Wait for live SignalR telemetry tick from background engine (real -6 dBFS L / -18 dBFS R samples)
+                        var meterDeadline = DateTime.UtcNow.AddSeconds(3);
+                        while (DateTime.UtcNow < meterDeadline && leftVu.Value <= rightVu.Value + 10.0)
+                            await Task.Delay(100);
+                        Assert.True(leftVu.Value > rightVu.Value + 10.0, $"Expected LeftVuBar ({leftVu.Value:F1}) > RightVuBar ({rightVu.Value:F1})");
+
+                        // Close Desktop window cleanly while audio service keeps playing
+                        mainWin.CloseWithoutPrompt();
+                        tcs.TrySetResult(null);
+                    }
+                    catch (Exception ex)
+                    {
+                        tcs.TrySetResult(ex);
+                    }
+                    finally
+                    {
+                        dispatcher.BeginInvokeShutdown(System.Windows.Threading.DispatcherPriority.Background);
+                    }
+                });
+                System.Windows.Threading.Dispatcher.Run();
+            });
+            staThread.SetApartmentState(ApartmentState.STA);
+            staThread.Start();
+            Assert.Null(await tcs.Task);
+            staThread.Join(10000);
+
+            // 3. Verify Continuous Background Playout & Auto-Advance/Crossfade AFTER Desktop closed!
+            Assert.Equal(PlaybackStatus.Playing, engine.Status);
+            var advanceDeadline = DateTime.UtcNow.AddSeconds(6);
+            string? currentNowPlayingMedia = null;
+            while (DateTime.UtcNow < advanceDeadline)
+            {
+                currentNowPlayingMedia = (await orchestrator.GetRundownSnapshotAsync()).NowPlaying?.MediaId;
+                if (currentNowPlayingMedia == "MED-VAL-2")
+                    break;
+                await Task.Delay(120);
+            }
+
+            Assert.Equal("MED-VAL-2", currentNowPlayingMedia);
+            Assert.Equal(PlaybackStatus.Playing, engine.Status);
+
+            await engine.StopAsync();
+            await Task.Delay(120);
+            Assert.True(engine.LeftPeakDb <= -90.0 && engine.RightPeakDb <= -90.0);
+
+            // 4. Verify SQLite WAL restart integrity & exact play_count == 1 for Track 1 (no double increment)
+            var dbPath = _repo.DatabaseFilePath;
+            using var reopenedRepo = new PlayoutRepository(dbPath);
+            await reopenedRepo.InitializeDatabaseAsync();
+            await using (var checkConn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={dbPath}"))
+            {
+                await checkConn.OpenAsync();
+                await using var checkCmd = checkConn.CreateCommand();
+                checkCmd.CommandText = "PRAGMA integrity_check;";
+                var integrityResult = Convert.ToString(await checkCmd.ExecuteScalarAsync());
+                Assert.Equal("ok", integrityResult);
+            }
+            var logs = await reopenedRepo.GetPlaybackLogsAsync(50);
+            Assert.Contains(logs, l => l.MediaId == "MED-VAL-1" && l.CompletionStatus == PlaybackRecordStatus.Completed);
+            var media1 = await reopenedRepo.GetMediaByIdAsync("MED-VAL-1");
+            Assert.NotNull(media1);
+            Assert.Equal(1, media1!.PlayCount);
         }
         finally
         {
@@ -4387,9 +5792,4 @@ public sealed class PlayoutAndRtmsIntegrationTests : IDisposable
     private sealed class MockRtmsHttpMessageHandler : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, HttpResponseMessage> _responder;
-        public MockRtmsHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) => _responder = responder;
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(_responder(request));
-    }
-}
-
+        public MockRtmsHttpMessageHandler(Func<HttpRequestMessage

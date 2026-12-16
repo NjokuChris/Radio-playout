@@ -363,8 +363,13 @@ public sealed class StudioStateStore : IDisposable
     private void HandleQueueReceived(List<QueueItemDto> queue)
     {
         if (_disposed) return;
-        LiveQueue = queue;
-        QueueChanged?.Invoke(queue);
+        // When the unified Rundown projection is active, avoid overriding LiveQueue from legacy unversioned pushes;
+        // instead refresh the authoritative versioned Rundown snapshot cleanly.
+        if (CurrentRundown == null)
+        {
+            LiveQueue = queue;
+            QueueChanged?.Invoke(queue);
+        }
         _ = Task.Run(async () =>
         {
             try { await RefreshRundownAsync().ConfigureAwait(false); } catch { }

@@ -350,13 +350,27 @@ public sealed class RtmsIntegrationAdapter
                     {
                         localMediaId = $"RTMS-MED-{rtmsMediaId.Value}";
                         string fileName = $"{mediaNumber}_{rtmsMediaId.Value}.mp3";
+                        long? expectedRemoteSize = null;
+                        string? expectedRemoteChecksum = null;
                         if (item.TryGetProperty("media", out var mediaObj) && mediaObj.ValueKind == JsonValueKind.Object)
                         {
                             fileName = GetStringOrDefault(mediaObj, "filename", GetStringOrDefault(mediaObj, "original_filename", fileName));
+                            if (mediaObj.TryGetProperty("file_size", out var fsP) && fsP.ValueKind == JsonValueKind.Number && fsP.TryGetInt64(out long rSize) && rSize > 0)
+                                expectedRemoteSize = rSize;
+                            expectedRemoteChecksum = GetOptionalString(mediaObj, "checksum") ?? GetOptionalString(mediaObj, "sha256");
                         }
 
-                        string localFilePath = Path.Combine(_commercialMediaStorageDir, Path.GetFileName(fileName));
-                        bool needsDownload = !File.Exists(localFilePath) || new FileInfo(localFilePath).Length == 0;
+                        string baseFile = Path.GetFileName(fileName);
+                        string safeFileName = baseFile.StartsWith($"rtms_{rtmsMediaId.Value}_", StringComparison.OrdinalIgnoreCase)
+                            ? baseFile
+                            : $"rtms_{rtmsMediaId.Value}_{baseFile}";
+                        string localFilePath = Path.Combine(_commercialMediaStorageDir, safeFileName);
+                        var existingLocalInfo = File.Exists(localFilePath) ? new FileInfo(localFilePath) : null;
+                        bool sizeMismatch = existingLocalInfo != null && expectedRemoteSize.HasValue && existingLocalInfo.Length != expectedRemoteSize.Value;
+                        bool checksumMismatch = existingLocalInfo != null && !string.IsNullOrWhiteSpace(expectedRemoteChecksum) &&
+                            !string.Equals(PlayoutRepository.ComputeFileSha256(localFilePath), expectedRemoteChecksum.Trim(), StringComparison.OrdinalIgnoreCase);
+
+                        bool needsDownload = existingLocalInfo == null || existingLocalInfo.Length == 0 || sizeMismatch || checksumMismatch;
                         if (needsDownload)
                         {
                             bool downloaded = await TryDownloadCommercialAudioAsync(baseUrl, rtmsMediaId.Value, localFilePath, ct);
@@ -373,15 +387,16 @@ public sealed class RtmsIntegrationAdapter
                             CategoryId = (int)MediaCategoryType.Advertisements,
                             CategoryName = "Advertisements",
                             FilePath = localFilePath,
-                            OriginalFilename = Path.GetFileName(localFilePath),
+                            OriginalFilename = Path.GetFileName(fileName),
                             FileSizeBytes = validLocalFile ? new FileInfo(localFilePath).Length : 0,
                             Format = Path.GetExtension(localFilePath).TrimStart('.').ToUpperInvariant(),
                             DurationMs = durationSec * 1000L,
+                            ChecksumSha256 = validLocalFile ? PlayoutRepository.ComputeFileSha256(localFilePath) : string.Empty,
                             IsMissing = !validLocalFile,
                             RtmsMediaId = rtmsMediaId.Value,
                             ClientName = clientName
                         };
-                        await _repository.UpsertMediaItemAsync(mediaDto, ct);
+                        await _repository.UpsertOrReuseMediaAssetAsync(mediaDto, preserveExistingMetadataOnReuse: !needsDownload, ct);
                     }
 
                     var scheduleDto = new ScheduleDto

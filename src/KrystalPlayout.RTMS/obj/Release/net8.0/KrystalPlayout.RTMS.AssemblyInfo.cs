@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("KrystalPlayout.RTMS")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Release")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+b0da672398a007dde09eb06e43260e89a0455e22")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+2110ea5a2dcb78c31088818f1787bb4f4fda666a")]
 [assembly: System.Reflection.AssemblyProductAttribute("KrystalPlayout.RTMS")]
 [assembly: System.Reflection.AssemblyTitleAttribute("KrystalPlayout.RTMS")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

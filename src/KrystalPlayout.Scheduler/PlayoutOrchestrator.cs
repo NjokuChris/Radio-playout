@@ -519,6 +519,8 @@ public sealed class PlayoutOrchestrator : IDisposable
 
         // Preload external lookup dependencies outside _queueLock
         MediaItemDto? insertMedia = null;
+        string? vtPlaceholderMediaId = null;
+        List<MediaItemDto>? insertBatchMedia = null;
         PlaylistDto? loadedPlaylist = null;
         Dictionary<string, MediaItemDto>? mediaLookup = null;
         IReadOnlyList<QueueItemDto>? clockItems = request.ClockGeneratedItems;
@@ -527,11 +529,40 @@ public sealed class PlayoutOrchestrator : IDisposable
         if (request.Command == RundownCommandType.Insert)
         {
             if (string.IsNullOrWhiteSpace(request.MediaId))
-                return await BuildCommandFailureAsync(400, "MediaId is required for Insert command.", ct);
+            {
+                if (!request.IsVoiceTrack)
+                    return await BuildCommandFailureAsync(400, "MediaId is required for Insert command.", ct);
 
-            insertMedia = await _repository.GetMediaByIdAsync(request.MediaId, ct);
-            if (insertMedia == null)
-                return await BuildCommandFailureAsync(404, $"Media asset '{request.MediaId}' was not found in library.", ct);
+                vtPlaceholderMediaId = await _repository.EnsureVoiceTrackPlaceholderMediaAsync(ct);
+            }
+            else
+            {
+                insertMedia = await _repository.GetMediaByIdAsync(request.MediaId, ct);
+                if (insertMedia == null)
+                    return await BuildCommandFailureAsync(404, $"Media asset '{request.MediaId}' was not found in library.", ct);
+            }
+        }
+        else if (request.Command == RundownCommandType.InsertBatch)
+        {
+            var requestedMediaIds = (request.MediaIds ?? new List<string>())
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .ToList();
+            if (requestedMediaIds.Count == 0)
+                return await BuildCommandFailureAsync(400, "MediaIds is required for InsertBatch command.", ct);
+
+            var allMedia = await _repository.GetMediaLibraryAsync(ct: ct);
+            var lookup = allMedia.ToDictionary(m => m.Id, StringComparer.OrdinalIgnoreCase);
+            insertBatchMedia = new List<MediaItemDto>(requestedMediaIds.Count);
+            foreach (var mid in requestedMediaIds)
+            {
+                if (!lookup.TryGetValue(mid, out var found))
+                {
+                    found = await _repository.GetMediaByIdAsync(mid, ct);
+                }
+                if (found == null)
+                    return await BuildCommandFailureAsync(404, $"Media asset '{mid}' was not found in library.", ct);
+                insertBatchMedia.Add(found);
+            }
         }
         else if (request.Command == RundownCommandType.LoadPlaylist)
         {
@@ -605,56 +636,191 @@ public sealed class PlayoutOrchestrator : IDisposable
             {
                 case RundownCommandType.Insert:
                     {
-                        var media = insertMedia!;
-                        if (!request.IsVoiceTrack && request.Source != PlaybackSourceType.CommercialBreak)
-                        {
-                            bool alreadyQueued = candidate.Any(q =>
-                                !q.IsVoiceTrack &&
-                                (string.Equals(q.MediaId, media.Id, StringComparison.OrdinalIgnoreCase) ||
-                                 (!string.IsNullOrWhiteSpace(media.FilePath) && string.Equals(q.FilePath, media.FilePath, StringComparison.OrdinalIgnoreCase))));
-                            if (alreadyQueued)
-                                return await BuildLockedFailureAsync(409, $"'{media.Title}' is already in the active playlist queue (duplicate prevented).", currentVersion, candidate, ct);
-                        }
-
                         if (!TryResolveInsertIndex(candidate, request.PositionMode, request.AnchorItemId, request.TargetZeroBasedIndex, out int insertAt, out int errCode, out string errMsg))
                             return await BuildLockedFailureAsync(errCode, errMsg, currentVersion, candidate, ct);
 
-                        bool fileMissing = string.IsNullOrWhiteSpace(media.FilePath) || !File.Exists(media.FilePath);
-                        var item = new QueueItemDto
+                        QueueItemDto item;
+                        if (insertMedia == null && request.IsVoiceTrack)
                         {
-                            Id = Guid.NewGuid().ToString("N"),
-                            MediaId = media.Id,
-                            MediaNumber = media.MediaNumber,
-                            Title = media.Title,
-                            Artist = media.Artist,
-                            CategoryName = request.IsVoiceTrack ? "Voice Track" : media.CategoryName,
-                            FilePath = media.FilePath,
-                            DurationMs = media.DurationMs,
-                            CustomStartMs = media.CueInMs,
-                            CustomEndMs = media.CueOutMs,
-                            EomMs = media.EomMs,
-                            FadeInMs = media.FadeInMs,
-                            FadeOutMs = media.FadeOutMs,
-                            CrossfadeMs = media.CategoryId == (int)MediaCategoryType.Advertisements ? 0 : _audioEngine.DefaultCrossfadeMs,
-                            TrackGainDb = media.TrackGainDb,
-                            Source = request.Source,
-                            Status = PlaybackRecordStatus.Queued,
-                            AddedBy = effectiveActor,
-                            PlayCount = media.PlayCount,
-                            LastPlayedUtc = media.LastPlayedUtc,
-                            IsMissing = fileMissing,
-                            UnplayableReason = fileMissing ? "Media file missing on disk" : null,
-                            IsVoiceTrack = request.IsVoiceTrack,
-                            LinkedPrevMediaId = request.LinkedPrevMediaId,
-                            LinkedNextMediaId = request.LinkedNextMediaId,
-                            LockKind = request.Source == PlaybackSourceType.CommercialBreak ? QueueLockKind.RtmsCommercialLocked : QueueLockKind.None,
-                            ItemOrigin = request.IsVoiceTrack ? "VT" : (request.Source == PlaybackSourceType.CommercialBreak ? "RTMS" : "MANUAL")
-                        };
+                            string prevId = request.LinkedPrevMediaId ?? (insertAt > 0 ? candidate[insertAt - 1].MediaId : _audioEngine.CurrentItem?.MediaId) ?? string.Empty;
+                            string nextId = request.LinkedNextMediaId ?? (insertAt < candidate.Count ? candidate[insertAt].MediaId : string.Empty);
+                            item = new QueueItemDto
+                            {
+                                Id = Guid.NewGuid().ToString("N"),
+                                MediaId = vtPlaceholderMediaId ?? PlayoutRepository.VoiceTrackPlaceholderMediaId,
+                                MediaNumber = "VT-SLOT",
+                                Title = "Voice Track (Unrecorded)",
+                                Artist = "Presenter Mic / VT",
+                                CategoryName = "Voice Track",
+                                FilePath = string.Empty,
+                                DurationMs = 15000,
+                                CrossfadeMs = 1200,
+                                Source = PlaybackSourceType.LiveAssistManual,
+                                Status = PlaybackRecordStatus.Queued,
+                                AddedBy = effectiveActor,
+                                IsMissing = false,
+                                IsVoiceTrack = true,
+                                HasSavedVoiceTrack = false,
+                                LinkedPrevMediaId = string.IsNullOrWhiteSpace(prevId) ? null : prevId,
+                                LinkedNextMediaId = string.IsNullOrWhiteSpace(nextId) ? null : nextId,
+                                LockKind = QueueLockKind.None,
+                                ItemOrigin = "VT"
+                            };
+                        }
+                        else
+                        {
+                            var media = insertMedia!;
+                            bool isVtAsset = request.IsVoiceTrack || media.CategoryId == (int)MediaCategoryType.VoiceTracks;
+                            if (!isVtAsset && request.Source != PlaybackSourceType.CommercialBreak)
+                            {
+                                bool alreadyQueued = candidate.Any(q =>
+                                    !q.IsVoiceTrack &&
+                                    (string.Equals(q.MediaId, media.Id, StringComparison.OrdinalIgnoreCase) ||
+                                     (!string.IsNullOrWhiteSpace(media.FilePath) && string.Equals(q.FilePath, media.FilePath, StringComparison.OrdinalIgnoreCase))));
+                                if (alreadyQueued)
+                                    return await BuildLockedFailureAsync(409, $"'{media.Title}' is already in the active playlist queue (duplicate prevented).", currentVersion, candidate, ct);
+                            }
+
+                            bool fileMissing = string.IsNullOrWhiteSpace(media.FilePath) || !File.Exists(media.FilePath);
+                            item = new QueueItemDto
+                            {
+                                Id = Guid.NewGuid().ToString("N"),
+                                MediaId = media.Id,
+                                MediaNumber = media.MediaNumber,
+                                Title = media.Title,
+                                Artist = media.Artist,
+                                CategoryName = isVtAsset ? "Voice Track" : media.CategoryName,
+                                FilePath = media.FilePath,
+                                DurationMs = media.DurationMs,
+                                CustomStartMs = media.CueInMs,
+                                CustomEndMs = media.CueOutMs,
+                                EomMs = media.EomMs,
+                                FadeInMs = media.FadeInMs,
+                                FadeOutMs = media.FadeOutMs,
+                                CrossfadeMs = media.CategoryId == (int)MediaCategoryType.Advertisements ? 0 : _audioEngine.DefaultCrossfadeMs,
+                                TrackGainDb = media.TrackGainDb,
+                                Source = request.Source,
+                                Status = PlaybackRecordStatus.Queued,
+                                AddedBy = effectiveActor,
+                                PlayCount = media.PlayCount,
+                                LastPlayedUtc = media.LastPlayedUtc,
+                                IsMissing = fileMissing,
+                                UnplayableReason = fileMissing ? "Media file missing on disk" : null,
+                                IsVoiceTrack = isVtAsset,
+                                HasSavedVoiceTrack = media.CategoryId == (int)MediaCategoryType.VoiceTracks
+                                    && !string.Equals(media.Id, PlayoutRepository.VoiceTrackPlaceholderMediaId, StringComparison.OrdinalIgnoreCase)
+                                    && !string.IsNullOrWhiteSpace(media.FilePath),
+                                LinkedPrevMediaId = request.LinkedPrevMediaId,
+                                LinkedNextMediaId = request.LinkedNextMediaId,
+                                LockKind = request.Source == PlaybackSourceType.CommercialBreak ? QueueLockKind.RtmsCommercialLocked : QueueLockKind.None,
+                                ItemOrigin = isVtAsset ? "VT" : (request.Source == PlaybackSourceType.CommercialBreak ? "RTMS" : "MANUAL")
+                            };
+                        }
 
                         candidate.Insert(insertAt, item);
                         affectedIds.Add(item.Id);
-                        successMessage = $"Inserted '{media.Title}' at position #{insertAt + 1}.";
-                        auditLog = (request.IsVoiceTrack ? "VOICE_TRACK_INSERT" : "QUEUE_INSERT", successMessage, request.IsVoiceTrack ? "VoiceTrack" : "Playlist", item.Id, effectiveActor);
+                        successMessage = $"Inserted '{item.Title}' at position #{insertAt + 1}.";
+                        auditLog = (item.IsVoiceTrack ? "VOICE_TRACK_INSERT" : "QUEUE_INSERT", successMessage, item.IsVoiceTrack ? "VoiceTrack" : "Playlist", item.Id, effectiveActor);
+                        break;
+                    }
+
+                case RundownCommandType.InsertBatch:
+                    {
+                        var batch = insertBatchMedia!;
+                        if (!TryResolveInsertIndex(candidate, request.PositionMode, request.AnchorItemId, request.TargetZeroBasedIndex, out int insertAt, out int errCode, out string errMsg))
+                            return await BuildLockedFailureAsync(errCode, errMsg, currentVersion, candidate, ct);
+
+                        var existingMediaIds = candidate.Where(q => !q.IsVoiceTrack && !string.IsNullOrWhiteSpace(q.MediaId))
+                            .Select(q => q.MediaId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                        var existingFilePaths = candidate.Where(q => !q.IsVoiceTrack && !string.IsNullOrWhiteSpace(q.FilePath))
+                            .Select(q => q.FilePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                        var insertedItems = new List<QueueItemDto>(batch.Count);
+                        int skippedDuplicates = 0;
+
+                        foreach (var media in batch)
+                        {
+                            bool isVtAsset = request.IsVoiceTrack || media.CategoryId == (int)MediaCategoryType.VoiceTracks;
+                            if (!isVtAsset && request.Source != PlaybackSourceType.CommercialBreak)
+                            {
+                                bool isDup = existingMediaIds.Contains(media.Id) ||
+                                    (!string.IsNullOrWhiteSpace(media.FilePath) && existingFilePaths.Contains(media.FilePath));
+                                if (isDup)
+                                {
+                                    skippedDuplicates++;
+                                    continue;
+                                }
+                                existingMediaIds.Add(media.Id);
+                                if (!string.IsNullOrWhiteSpace(media.FilePath))
+                                    existingFilePaths.Add(media.FilePath);
+                            }
+
+                            bool fileMissing = string.IsNullOrWhiteSpace(media.FilePath) || !File.Exists(media.FilePath);
+                            var qItem = new QueueItemDto
+                            {
+                                Id = Guid.NewGuid().ToString("N"),
+                                MediaId = media.Id,
+                                MediaNumber = media.MediaNumber,
+                                Title = media.Title,
+                                Artist = media.Artist,
+                                CategoryName = isVtAsset ? "Voice Track" : media.CategoryName,
+                                FilePath = media.FilePath,
+                                DurationMs = media.DurationMs,
+                                CustomStartMs = media.CueInMs,
+                                CustomEndMs = media.CueOutMs,
+                                EomMs = media.EomMs,
+                                FadeInMs = media.FadeInMs,
+                                FadeOutMs = media.FadeOutMs,
+                                CrossfadeMs = media.CategoryId == (int)MediaCategoryType.Advertisements ? 0 : _audioEngine.DefaultCrossfadeMs,
+                                TrackGainDb = media.TrackGainDb,
+                                Source = request.Source,
+                                Status = PlaybackRecordStatus.Queued,
+                                AddedBy = effectiveActor,
+                                PlayCount = media.PlayCount,
+                                LastPlayedUtc = media.LastPlayedUtc,
+                                IsMissing = fileMissing,
+                                UnplayableReason = fileMissing ? "Media file missing on disk" : null,
+                                IsVoiceTrack = isVtAsset,
+                                HasSavedVoiceTrack = media.CategoryId == (int)MediaCategoryType.VoiceTracks
+                                    && !string.Equals(media.Id, PlayoutRepository.VoiceTrackPlaceholderMediaId, StringComparison.OrdinalIgnoreCase)
+                                    && !string.IsNullOrWhiteSpace(media.FilePath),
+                                LockKind = request.Source == PlaybackSourceType.CommercialBreak ? QueueLockKind.RtmsCommercialLocked : QueueLockKind.None,
+                                ItemOrigin = isVtAsset ? "VT" : (request.Source == PlaybackSourceType.CommercialBreak ? "RTMS" : "MANUAL")
+                            };
+                            insertedItems.Add(qItem);
+                        }
+
+                        if (insertedItems.Count == 0)
+                        {
+                            return await BuildLockedFailureAsync(409,
+                                $"All {batch.Count} selected track(s) are already in the active queue (duplicate prevented).",
+                                currentVersion, candidate, ct);
+                        }
+
+                        candidate.InsertRange(insertAt, insertedItems);
+                        affectedIds.AddRange(insertedItems.Select(x => x.Id));
+                        successMessage = skippedDuplicates > 0
+                            ? $"Inserted {insertedItems.Count} track(s) at position #{insertAt + 1}; skipped {skippedDuplicates} duplicate(s)."
+                            : $"Inserted {insertedItems.Count} track(s) at position #{insertAt + 1}.";
+                        auditLog = ("QUEUE_INSERT_BATCH", successMessage, "Playlist", insertedItems[0].Id, effectiveActor);
+                        break;
+                    }
+
+                case RundownCommandType.UpdateSegue:
+                    {
+                        if (string.IsNullOrWhiteSpace(request.TargetItemId))
+                            return await BuildLockedFailureAsync(400, "TargetItemId is required for UpdateSegue.", currentVersion, candidate, ct);
+
+                        int idx = candidate.FindIndex(q => string.Equals(q.Id, request.TargetItemId, StringComparison.Ordinal));
+                        if (idx < 0)
+                            return await BuildLockedFailureAsync(404, "Selected queue item was not found in the active queue.", currentVersion, candidate, ct);
+
+                        int clampedFade = Math.Clamp(request.CrossfadeMs ?? 0, 0, 15000);
+                        var target = candidate[idx];
+                        candidate[idx] = target with { CrossfadeMs = clampedFade };
+                        affectedIds.Add(target.Id);
+                        successMessage = $"Updated segue crossfade ({clampedFade} ms) for '{target.Title}'.";
+                        auditLog = ("QUEUE_UPDATE_SEGUE", successMessage, "Playlist", target.Id, effectiveActor);
                         break;
                     }
 
@@ -940,10 +1106,34 @@ public sealed class PlayoutOrchestrator : IDisposable
                             itemsToEnqueue = itemsToEnqueue.OrderBy(_ => Random.Shared.Next()).ToList();
                         }
 
+                        var existingAppendMediaIds = request.ReplacementPolicy == QueueReplacementPolicy.Append
+                            ? candidate.Where(q => !q.IsVoiceTrack && !string.IsNullOrWhiteSpace(q.MediaId)).Select(q => q.MediaId).ToHashSet(StringComparer.OrdinalIgnoreCase)
+                            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        var existingAppendPaths = request.ReplacementPolicy == QueueReplacementPolicy.Append
+                            ? candidate.Where(q => !q.IsVoiceTrack && !string.IsNullOrWhiteSpace(q.FilePath)).Select(q => q.FilePath).ToHashSet(StringComparer.OrdinalIgnoreCase)
+                            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                        int skippedAppendDupes = 0;
                         var incoming = new List<QueueItemDto>();
                         foreach (var pi in itemsToEnqueue)
                         {
                             if (!mediaLookup!.TryGetValue(pi.MediaId, out var media)) continue;
+                            bool isVtAsset = media.CategoryId == (int)MediaCategoryType.VoiceTracks;
+
+                            if (request.ReplacementPolicy == QueueReplacementPolicy.Append && !isVtAsset)
+                            {
+                                bool isDup = existingAppendMediaIds.Contains(media.Id) ||
+                                    (!string.IsNullOrWhiteSpace(media.FilePath) && existingAppendPaths.Contains(media.FilePath));
+                                if (isDup)
+                                {
+                                    skippedAppendDupes++;
+                                    continue;
+                                }
+                                existingAppendMediaIds.Add(media.Id);
+                                if (!string.IsNullOrWhiteSpace(media.FilePath))
+                                    existingAppendPaths.Add(media.FilePath);
+                            }
+
                             incoming.Add(new QueueItemDto
                             {
                                 Id = Guid.NewGuid().ToString("N"),
@@ -956,8 +1146,17 @@ public sealed class PlayoutOrchestrator : IDisposable
                                 DurationMs = media.DurationMs,
                                 CustomStartMs = pi.CustomCueInMs > 0 ? pi.CustomCueInMs : media.CueInMs,
                                 CustomEndMs = pi.CustomCueOutMs > 0 ? pi.CustomCueOutMs : media.CueOutMs,
+                                EomMs = media.EomMs,
+                                FadeInMs = media.FadeInMs,
+                                FadeOutMs = media.FadeOutMs,
                                 CrossfadeMs = pi.CrossfadeMs,
                                 TrackGainDb = media.TrackGainDb,
+                                PlayCount = media.PlayCount,
+                                LastPlayedUtc = media.LastPlayedUtc,
+                                IsVoiceTrack = isVtAsset,
+                                HasSavedVoiceTrack = media.CategoryId == (int)MediaCategoryType.VoiceTracks
+                                    && !string.Equals(media.Id, PlayoutRepository.VoiceTrackPlaceholderMediaId, StringComparison.OrdinalIgnoreCase)
+                                    && !string.IsNullOrWhiteSpace(media.FilePath),
                                 Source = PlaybackSourceType.AutomatedPlaylist,
                                 Status = PlaybackRecordStatus.Queued,
                                 AddedBy = $"PLAYLIST:{playlist.Name}",
@@ -979,7 +1178,8 @@ public sealed class PlayoutOrchestrator : IDisposable
 
                         archiveDeleted.AddRange(plDisplaced);
                         affectedIds.AddRange(plInserted);
-                        successMessage = $"Applied playlist '{playlist.Name}' ({request.ReplacementPolicy}): inserted {plInserted.Count}, preserved {plPreserved.Count}, displaced {plDisplaced.Count} (archived {plDisplaced.Count}).";
+                        successMessage = $"Applied playlist '{playlist.Name}' ({request.ReplacementPolicy}): inserted {plInserted.Count}, preserved {plPreserved.Count}, displaced {plDisplaced.Count} (archived {plDisplaced.Count})" +
+                            (skippedAppendDupes > 0 ? $", skipped {skippedAppendDupes} already queued." : ".");
                         replacementResult = new QueueReplacementResultDto
                         {
                             Ok = true,
@@ -1107,6 +1307,10 @@ public sealed class PlayoutOrchestrator : IDisposable
                     return await BuildLockedFailureAsync(400, $"Unsupported rundown command '{request.Command}'.", currentVersion, candidate, ct);
             }
 
+            RefreshVoiceTrackAdjacencyLinks(
+                candidate,
+                _audioEngine.CurrentItem?.MediaId,
+                preserveExplicitEdgeLinks: request.Command is not (RundownCommandType.Move or RundownCommandType.Reorder or RundownCommandType.Jump or RundownCommandType.Remove));
             ReindexQueueList(candidate, _stationClock, _audioEngine.RemainingMs);
             committedVersion = await _repository.SaveQueueWithVersionAsync(
                 candidate,
@@ -1380,6 +1584,26 @@ public sealed class PlayoutOrchestrator : IDisposable
         return result;
     }
 
+    private static void RefreshVoiceTrackAdjacencyLinks(List<QueueItemDto> items, string? activeOnAirMediaId, bool preserveExplicitEdgeLinks)
+    {
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (!items[i].IsVoiceTrack) continue;
+            string? prevMediaId = i > 0
+                ? (!string.IsNullOrWhiteSpace(items[i - 1].MediaId) ? items[i - 1].MediaId : null)
+                : (!string.IsNullOrWhiteSpace(activeOnAirMediaId) ? activeOnAirMediaId : items[i].LinkedPrevMediaId);
+            string? nextMediaId = i < items.Count - 1
+                ? (!string.IsNullOrWhiteSpace(items[i + 1].MediaId) ? items[i + 1].MediaId : null)
+                : (preserveExplicitEdgeLinks ? items[i].LinkedNextMediaId : null);
+
+            items[i] = items[i] with
+            {
+                LinkedPrevMediaId = prevMediaId,
+                LinkedNextMediaId = nextMediaId
+            };
+        }
+    }
+
     private static void ReindexQueueList(List<QueueItemDto> items, StationClock stationClock, long engineRemainingMs)
     {
         DateTime cursor = stationClock.Now.AddMilliseconds(Math.Max(0, engineRemainingMs));
@@ -1445,6 +1669,7 @@ public sealed class PlayoutOrchestrator : IDisposable
             else
                 candidate.Add(item);
 
+            RefreshVoiceTrackAdjacencyLinks(candidate, _audioEngine.CurrentItem?.MediaId, preserveExplicitEdgeLinks: true);
             ReindexQueueList(candidate, _stationClock, _audioEngine.RemainingMs);
             committedVersion = await _repository.SaveQueueWithVersionAsync(candidate, updatedBy: item.AddedBy, ct: ct);
             _queue = candidate;
@@ -1590,6 +1815,7 @@ public sealed class PlayoutOrchestrator : IDisposable
 
             int insertAt = Math.Clamp(targetZeroBasedIndex, 0, candidate.Count);
             candidate.Insert(insertAt, item);
+            RefreshVoiceTrackAdjacencyLinks(candidate, _audioEngine.CurrentItem?.MediaId, preserveExplicitEdgeLinks: true);
             ReindexQueueList(candidate, _stationClock, _audioEngine.RemainingMs);
             committedVersion = await _repository.SaveQueueWithVersionAsync(
                 candidate,
@@ -1842,6 +2068,7 @@ public sealed class PlayoutOrchestrator : IDisposable
                         var candidate = _queue.ToList();
                         nextItem = candidate[0];
                         candidate.RemoveAt(0);
+                        RefreshVoiceTrackAdjacencyLinks(candidate, _audioEngine.CurrentItem?.MediaId, preserveExplicitEdgeLinks: true);
                         ReindexQueueList(candidate, _stationClock, _audioEngine.RemainingMs);
                         dequeuedVersion = await _repository.SaveQueueWithVersionAsync(candidate, updatedBy: "PLAYOUT", ct: ct);
                         _queue = candidate;
@@ -1877,6 +2104,19 @@ public sealed class PlayoutOrchestrator : IDisposable
     {
         try
         {
+            if (nextItem.IsVoiceTrack && (!nextItem.HasSavedVoiceTrack || string.IsNullOrWhiteSpace(nextItem.FilePath)))
+            {
+                _activeAlerts["VT_UNRECORDED"] = $"Skipped unrecorded Voice Track placeholder '{nextItem.Title}'.";
+                await _repository.RecordActivityLogAsync("PLAYOUT", "Scheduler", "VT_UNRECORDED_SKIP",
+                    $"Skipped unrecorded Voice Track placeholder '{nextItem.Title}' (ID {nextItem.Id}).",
+                    "VoiceTrack", nextItem.Id, ct);
+                if (!string.IsNullOrWhiteSpace(nextItem.ScheduleEventId))
+                {
+                    await _repository.UpdateScheduleEventStatusAsync(nextItem.ScheduleEventId, PlaybackRecordStatus.Skipped, null, "Voice track unrecorded.", ct);
+                }
+                return false;
+            }
+
             // 1. On-air Rotator resolution & Date/Window restriction enforcement
             var extended = await _repository.GetMediaExtendedByIdAsync(nextItem.MediaId, ct);
             if (extended != null)
@@ -2156,6 +2396,7 @@ public sealed class PlayoutOrchestrator : IDisposable
             {
                 var candidate = _queue.ToList();
                 candidate.InsertRange(0, podToQueueFront);
+                RefreshVoiceTrackAdjacencyLinks(candidate, _audioEngine.CurrentItem?.MediaId, preserveExplicitEdgeLinks: true);
                 ReindexQueueList(candidate, _stationClock, _audioEngine.RemainingMs);
                 committedVer = await _repository.SaveQueueWithVersionAsync(candidate, updatedBy: "SCHEDULER", ct: ct);
                 _queue = candidate;

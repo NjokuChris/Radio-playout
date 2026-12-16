@@ -1,38 +1,38 @@
 <UserControl x:Class="KrystalPlayout.Desktop.Controls.BroadcastSchedulerWidget"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <Grid Margin="6">
+    <Grid Margin="0">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="0.90*" />
-            <RowDefinition Height="6" />
+            <RowDefinition Height="8" />
             <RowDefinition Height="1.15*" />
         </Grid.RowDefinitions>
 
-        <Border Grid.Row="0" Background="{StaticResource PanelBgBrush}" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,0,0,8">
+        <Border Grid.Row="0" Style="{StaticResource StudioPanelContainer}" Padding="12,10" Margin="0,0,0,8">
             <StackPanel>
                 <!-- Header + TZ badge -->
-                <DockPanel Margin="0,0,0,6">
+                <DockPanel Margin="0,0,0,8">
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
-                        <Border Background="#0E1726" BorderBrush="#243145" BorderThickness="1" CornerRadius="4" Padding="7,2" Margin="0,0,8,0">
+                        <Border Background="#0B1320" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="4" Padding="8,2" Margin="0,0,8,0">
                             <TextBlock x:Name="StationTimeZoneText" Text="TZ: Local" Foreground="#93C5FD" FontFamily="Consolas" FontSize="10.5" FontWeight="Bold" />
                         </Border>
-                        <TextBlock x:Name="SchedulerStatusSummaryText" Text="Engine Active" Foreground="#00E676" FontWeight="Bold" FontSize="11" VerticalAlignment="Center" MaxWidth="200" TextTrimming="CharacterEllipsis" />
+                        <TextBlock x:Name="SchedulerStatusSummaryText" Text="Engine Active" Foreground="#4ADE80" FontWeight="Bold" FontSize="11" VerticalAlignment="Center" MaxWidth="200" TextTrimming="CharacterEllipsis" />
                     </StackPanel>
-                    <TextBlock Text="PROGRAMME &amp; EVENT SCHEDULER" FontWeight="Black" FontSize="13.5" Foreground="#64B5F6" VerticalAlignment="Center" />
+                    <TextBlock Text="🗓  PROGRAMME &amp; EVENT SCHEDULER" FontWeight="Bold" FontSize="13" Foreground="#F1F5F9" VerticalAlignment="Center" />
                 </DockPanel>
 
-                <!-- Action toolbar (wraps cleanly on 680px split view) -->
+                <!-- Action toolbar -->
                 <WrapPanel Orientation="Horizontal" Margin="0,0,0,8">
-                    <Button x:Name="CreateScheduleBtn" Content="+ CREATE SCHEDULE" Background="#1E88E5" Foreground="White" Style="{StaticResource CompactToolButton}" Padding="9,4" Margin="0,0,5,4" Click="CreateSchedule_Click" />
-                    <Button x:Name="EditScheduleBtn" Content="✎ EDIT" Background="#1E5FA8" Foreground="White" Style="{StaticResource CompactToolButton}" Padding="9,4" Margin="0,0,5,4" Click="EditSelectedSchedule_Click" />
-                    <Button x:Name="DeleteScheduleBtn" Content="🗑 DELETE" Background="#7F1D1D" Foreground="#FECACA" Style="{StaticResource CompactToolButton}" Padding="9,4" Margin="0,0,8,4" Click="DeleteSelectedSchedule_Click" />
-                    <Button x:Name="MaterializeTodayBtn" Content="↻ MATERIALIZE" Style="{StaticResource CompactToolButton}" Padding="9,4" Margin="0,0,5,4" Click="MaterializeToday_Click" />
-                    <Button x:Name="QueueNextBtn" Content="⚡ QUEUE NEXT" Background="#16A34A" Foreground="White" Style="{StaticResource CompactToolButton}" Padding="9,4" Margin="0,0,0,4" Click="QueueSelectedEventNext_Click" ToolTip="Queue the selected materialized event Next-to-Play" />
+                    <Button x:Name="CreateScheduleBtn" Content="+ Create Schedule" Style="{StaticResource StudioPrimaryButton}" Padding="10,4" FontSize="10.5" Margin="0,0,5,4" Click="CreateSchedule_Click" />
+                    <Button x:Name="EditScheduleBtn" Content="✎ Edit" Style="{StaticResource CompactToolButton}" Padding="10,4" Margin="0,0,5,4" Click="EditSelectedSchedule_Click" />
+                    <Button x:Name="DeleteScheduleBtn" Content="🗑 Delete" Style="{StaticResource StudioDangerButton}" Padding="10,4" FontSize="10.5" Margin="0,0,8,4" Click="DeleteSelectedSchedule_Click" />
+                    <Button x:Name="MaterializeTodayBtn" Content="↻ Materialize" Style="{StaticResource CompactToolButton}" Padding="10,4" Margin="0,0,5,4" Click="MaterializeToday_Click" />
+                    <Button x:Name="QueueNextBtn" Content="⚡ Queue Next" Style="{StaticResource StudioSuccessButton}" Padding="10,4" FontSize="10.5" Margin="0,0,0,4" Click="QueueSelectedEventNext_Click" ToolTip="Queue the selected materialized event Next-to-Play" />
                 </WrapPanel>
 
                 <!-- Broadcast Format Clock & Music Rotation Generator Bar -->
-                <Border Background="#0B131E" BorderBrush="#1E2C42" BorderThickness="1" CornerRadius="5" Padding="8,6">
+                <Border Background="#0A101B" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="6" Padding="10,8">
                     <StackPanel>
                         <DockPanel Margin="0,0,0,5">
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
@@ -61,7 +61,7 @@
         </Border>
 
         <!-- Active Schedule Rules & Conflict Policy Overview -->
-        <Border Grid.Row="1" Background="{StaticResource PanelBgBrush}" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="6" Padding="10">
+        <Border Grid.Row="1" Style="{StaticResource StudioPanelContainer}" Padding="10">
             <DockPanel>
                 <TextBlock DockPanel.Dock="Top" Text="ACTIVE SCHEDULES &amp; PRIORITY 1 CONFLICT RULES (Station-Local Time)" FontWeight="Bold" FontSize="11" Foreground="#64B5F6" Margin="0,0,0,6" />
                 <DataGrid x:Name="SchedulesOverviewDataGrid" SelectionMode="Single" AutoGenerateColumns="False" IsReadOnly="True"
@@ -83,7 +83,7 @@
         </Border>
 
         <!-- Materialized Today Events -->
-        <Border Grid.Row="3" Background="{StaticResource PanelBgBrush}" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="6" Padding="10">
+        <Border Grid.Row="3" Style="{StaticResource StudioPanelContainer}" Padding="10">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Top" Margin="0,0,0,6">
                     <DockPanel>

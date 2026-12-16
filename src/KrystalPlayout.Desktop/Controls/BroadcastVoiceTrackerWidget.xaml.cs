@@ -768,6 +768,111 @@ public partial class BroadcastVoiceTrackerWidget : UserControl
         await LoadVoiceTrackEntryAsync(firstVt.Id, _liveQueue);
     }
 
+    private async void InsertNewVtSlotBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_store == null) return;
+        var res = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+        {
+            Command = RundownCommandType.Insert,
+            IsVoiceTrack = true,
+            Source = PlaybackSourceType.LiveAssistManual,
+            PositionMode = RundownInsertPositionMode.End,
+            OperatedBy = "VOICE_TRACKER"
+        });
+        if (!res.Ok || res.AffectedItemIds.Count == 0)
+        {
+            WorkflowFeedbackText.Text = $"⚠ {res.Message}";
+            StatusMessageChanged?.Invoke($"⚠ {res.Message}");
+            return;
+        }
+
+        _liveQueue = res.Snapshot?.UpcomingQueue?.ToList() ?? _store.LiveQueue.ToList();
+        CloseSlideUpOverlay();
+        await LoadVoiceTrackEntryAsync(res.AffectedItemIds[0], _liveQueue);
+        StatusMessageChanged?.Invoke("✔ Created and loaded a new Voice Track slot.");
+    }
+
+    private void BrowseVtAudioLibraryBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_store == null) return;
+        var win = new Window
+        {
+            Title = "Universal Media Browser — Voice Track Library Picker",
+            Width = 860,
+            Height = 580,
+            MinWidth = 660,
+            MinHeight = 440,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Owner = Window.GetWindow(this),
+            Background = new SolidColorBrush(Color.FromRgb(11, 17, 28)),
+            Foreground = Brushes.White
+        };
+
+        var root = new Grid { Margin = new Thickness(12) };
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var browser = new BroadcastMediaBrowserControl();
+        browser.AttachStateStore(_store);
+        browser.ConfigurePickerMode(
+            isPickerMode: true,
+            defaultCategoryFilterId: (int)MediaCategoryType.VoiceTracks,
+            defaultImportCategoryId: (int)MediaCategoryType.VoiceTracks,
+            headerLabel: "VOICE TRACK AUDIO BROWSER");
+        browser.CueAssetRequested += async asset =>
+        {
+            if (CueFileRequested != null && !string.IsNullOrWhiteSpace(asset.FilePath))
+                await CueFileRequested.Invoke(asset.FilePath, asset.Title, asset.DurationMs);
+        };
+        Grid.SetRow(browser, 0);
+
+        async Task InsertVtMediaAndLoadAsync(IReadOnlyList<MediaItemDto> chosen)
+        {
+            if (chosen.Count == 0) return;
+            var res = await _store.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+            {
+                Command = RundownCommandType.Insert,
+                MediaId = chosen[0].Id,
+                IsVoiceTrack = true,
+                Source = PlaybackSourceType.LiveAssistManual,
+                PositionMode = RundownInsertPositionMode.End,
+                OperatedBy = "VOICE_TRACKER"
+            });
+            if (!res.Ok || res.AffectedItemIds.Count == 0)
+            {
+                WorkflowFeedbackText.Text = $"⚠ {res.Message}";
+                return;
+            }
+            _liveQueue = res.Snapshot?.UpcomingQueue?.ToList() ?? _store.LiveQueue.ToList();
+            win.Close();
+            CloseSlideUpOverlay();
+            await LoadVoiceTrackEntryAsync(res.AffectedItemIds[0], _liveQueue);
+            StatusMessageChanged?.Invoke($"✔ Inserted '{chosen[0].Title}' into rundown as a Voice Track.");
+        }
+
+        browser.AssetsActivatedRequested += InsertVtMediaAndLoadAsync;
+
+        var footer = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
+        var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        DockPanel.SetDock(btns, Dock.Right);
+        var insertBtn = new Button { Content = "🎙 Insert & Open in Voice Tracker", Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(0, 0, 8, 0), Background = new SolidColorBrush(Color.FromRgb(22, 163, 74)), Foreground = Brushes.White, IsDefault = true };
+        var cancelBtn = new Button { Content = "Cancel", Padding = new Thickness(12, 6, 12, 6), IsCancel = true, Background = new SolidColorBrush(Color.FromRgb(30, 41, 59)), Foreground = Brushes.White };
+        insertBtn.Click += async (_, _) => await InsertVtMediaAndLoadAsync(browser.SelectedAssetsOrdered);
+        cancelBtn.Click += (_, _) => win.Close();
+        btns.Children.Add(insertBtn);
+        btns.Children.Add(cancelBtn);
+
+        footer.Children.Add(btns);
+        footer.Children.Add(new TextBlock { Text = "Audition with PFL or double-click any track to insert into today's rundown.", Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)), FontSize = 11, VerticalAlignment = VerticalAlignment.Center });
+        Grid.SetRow(footer, 1);
+
+        root.Children.Add(browser);
+        root.Children.Add(footer);
+        win.Content = root;
+        win.Show();
+        browser.FocusSearchBox();
+    }
+
     // ================= NON-DESTRUCTIVE SLIDE-UP PANELS =================
 
     private void ToggleSlideUpPanel(string panelKey)

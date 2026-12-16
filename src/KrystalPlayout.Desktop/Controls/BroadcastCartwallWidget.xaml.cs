@@ -1074,7 +1074,30 @@ public partial class BroadcastCartwallWidget : UserControl
             return;
         }
 
-        // 2. Drop a Media Library track directly onto a Cartwall pad
+        // 2a. Multi-item drop from Universal Media Browser onto consecutive Cartwall pads
+        if (e.Data.GetDataPresent(typeof(List<MediaItemDto>)) && e.Data.GetData(typeof(List<MediaItemDto>)) is List<MediaItemDto> mediaBatch && mediaBatch.Count > 0)
+        {
+            var orderedSlots = _buttons.OrderBy(b => b.SlotIndex).ToList();
+            int startIdx = orderedSlots.FindIndex(b => b.Id == targetSlot.Id);
+            if (startIdx >= 0)
+            {
+                int assigned = 0;
+                for (int i = 0; i < mediaBatch.Count && (startIdx + i) < orderedSlots.Count; i++)
+                {
+                    await AssignLibraryAssetToSlotAsync(orderedSlots[startIdx + i], mediaBatch[i], reloadAfter: false);
+                    assigned++;
+                }
+                if (assigned > 0)
+                {
+                    CartwallStatusText.Text = $"✔ Assigned {assigned} track(s) to consecutive Cartwall slots starting at [{targetSlot.ShortcutKey}].";
+                    await LoadActivePageButtonsAsync();
+                }
+            }
+            e.Handled = true;
+            return;
+        }
+
+        // 2b. Drop a single Media Library track directly onto a Cartwall pad
         if (e.Data.GetDataPresent(typeof(MediaItemDto)) && e.Data.GetData(typeof(MediaItemDto)) is MediaItemDto media)
         {
             await AssignLibraryAssetToSlotAsync(targetSlot, media);
@@ -1142,18 +1165,20 @@ public partial class BroadcastCartwallWidget : UserControl
         }
         catch { }
 
-        var imported = await _client.ImportMediaFileAsync(new MediaItemDto
+        var res = await _client.ImportMediaWithOutcomeAsync(StudioUiHelpers.BuildMediaDtoFromFilePath(filePath, jinglesCategoryId, jinglesCategoryName) with
         {
             Title = title,
             Artist = artist,
-            FilePath = filePath,
-            CategoryId = jinglesCategoryId,
-            CategoryName = jinglesCategoryName,
             CategoryColorHex = "#1E40AF"
         });
-        if (imported != null && _store != null)
+        if (!res.Ok || res.Data == null || !res.Data.Ok || res.Data.Asset == null)
+        {
+            CartwallStatusText.Text = $"⚠ Import failed: {res.Data?.Message ?? res.Message}";
+            return null;
+        }
+        if (_store != null)
             await _store.RefreshMediaAsync();
-        return imported;
+        return res.Data.Asset;
     }
 
     private async Task BrowseAndAssignAudioFileAsync(CartWallItemDto slot)
@@ -1161,7 +1186,7 @@ public partial class BroadcastCartwallWidget : UserControl
         var dlg = new Microsoft.Win32.OpenFileDialog
         {
             Title = $"Select Audio File for Cartwall Slot {slot.SlotIndex + 1} ({slot.ShortcutKey})",
-            Filter = "Supported Audio (*.wav;*.mp3;*.flac;*.ogg;*.aac;*.m4a;*.wma)|*.wav;*.mp3;*.flac;*.ogg;*.aac;*.m4a;*.wma|All Files (*.*)|*.*"
+            Filter = StudioUiHelpers.AudioFileDialogFilter
         };
         if (dlg.ShowDialog() != true) return;
 
@@ -1173,126 +1198,100 @@ public partial class BroadcastCartwallWidget : UserControl
     private async Task OpenQuickAssignDialogAsync(CartWallItemDto slot)
     {
         if (_client == null) return;
-        var sourceMedia = _store is { MediaLibrary.Count: > 0 }
-            ? _store.MediaLibrary
-            : await _client.GetMediaAsync();
-        var allMedia = sourceMedia.Where(m => !m.IsMissing).OrderBy(m => m.Title).ToList();
 
         var win = new Window
         {
-            Title = $"Assign Audio to Cartwall Slot {slot.SlotIndex + 1} ({slot.ShortcutKey})",
-            Width = 520,
-            Height = 440,
+            Title = $"Universal Media Browser — Assign to Cartwall Slot {slot.SlotIndex + 1} ({slot.ShortcutKey})",
+            Width = 840,
+            Height = 560,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Owner = Window.GetWindow(this),
-            Background = new SolidColorBrush(Color.FromRgb(14, 21, 34)),
+            Background = new SolidColorBrush(Color.FromRgb(11, 17, 28)),
             Foreground = Brushes.White
         };
 
         var root = new Grid { Margin = new Thickness(12) };
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        var topBar = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
-        var browseBtn = new Button
+        var browser = new BroadcastMediaBrowserControl();
+        if (_store != null)
+            browser.AttachStateStore(_store);
+        browser.ConfigurePickerMode(
+            isPickerMode: true,
+            defaultCategoryFilterId: null,
+            defaultImportCategoryId: 3,
+            headerLabel: $"CARTWALL ASSIGN — SLOT {slot.SlotIndex + 1} ({slot.ShortcutKey})");
+        browser.CueAssetRequested += async asset =>
         {
-            Content = "🎵 Browse Audio File from PC...",
-            Padding = new Thickness(12, 6, 12, 6),
-            Background = new SolidColorBrush(Color.FromRgb(22, 163, 74)),
-            Foreground = Brushes.White,
-            FontWeight = FontWeights.SemiBold,
-            Cursor = Cursors.Hand
+            if (CueFileRequested != null && !string.IsNullOrWhiteSpace(asset.FilePath))
+                await CueFileRequested.Invoke(asset.FilePath, asset.Title, asset.DurationMs);
         };
-        DockPanel.SetDock(browseBtn, Dock.Right);
-        topBar.Children.Add(browseBtn);
-        topBar.Children.Add(new TextBlock
-        {
-            Text = "Double-click any Media Library track or browse a file:",
-            Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
-            FontSize = 11.5,
-            VerticalAlignment = VerticalAlignment.Center
-        });
-        Grid.SetRow(topBar, 0);
+        Grid.SetRow(browser, 0);
 
-        var searchBox = new TextBox
+        IReadOnlyList<MediaItemDto>? chosenBatch = null;
+        browser.AssetsActivatedRequested += assets =>
         {
-            Background = new SolidColorBrush(Color.FromRgb(8, 12, 18)),
-            Foreground = Brushes.White,
-            BorderBrush = new SolidColorBrush(Color.FromRgb(42, 58, 82)),
-            Padding = new Thickness(8, 6, 8, 6),
-            Margin = new Thickness(0, 0, 0, 8)
-        };
-        Grid.SetRow(searchBox, 1);
-
-        var listBox = new ListBox
-        {
-            Background = new SolidColorBrush(Color.FromRgb(8, 12, 18)),
-            Foreground = Brushes.White,
-            BorderBrush = new SolidColorBrush(Color.FromRgb(36, 49, 69)),
-            ItemsSource = allMedia,
-            DisplayMemberPath = "Title",
-            Margin = new Thickness(0, 0, 0, 10)
-        };
-        Grid.SetRow(listBox, 2);
-
-        searchBox.TextChanged += (_, _) =>
-        {
-            string q = searchBox.Text.Trim();
-            listBox.ItemsSource = string.IsNullOrWhiteSpace(q)
-                ? allMedia
-                : allMedia.Where(m => m.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                                      m.Artist.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                                      m.CategoryName.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
-        };
-
-        MediaItemDto? chosen = null;
-        bool browsedFile = false;
-
-        browseBtn.Click += async (_, _) =>
-        {
-            browsedFile = true;
-            win.Close();
-            await BrowseAndAssignAudioFileAsync(slot);
-        };
-
-        listBox.MouseDoubleClick += (_, _) =>
-        {
-            if (listBox.SelectedItem is MediaItemDto m)
+            if (assets.Count > 0)
             {
-                chosen = m;
+                chosenBatch = assets;
                 win.DialogResult = true;
                 win.Close();
             }
+            return Task.CompletedTask;
         };
 
+        var footer = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
         var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        var assignBtn = new Button { Content = "Assign to Pad", Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(0, 0, 8, 0), Background = new SolidColorBrush(Color.FromRgb(30, 136, 229)), Foreground = Brushes.White, IsDefault = true };
+        DockPanel.SetDock(btns, Dock.Right);
+
+        var assignBtn = new Button { Content = "✔ Assign Selected to Pad(s)", Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(0, 0, 8, 0), Background = new SolidColorBrush(Color.FromRgb(30, 136, 229)), Foreground = Brushes.White, IsDefault = true };
         var cancelBtn = new Button { Content = "Cancel", Padding = new Thickness(12, 6, 12, 6), IsCancel = true, Background = new SolidColorBrush(Color.FromRgb(30, 41, 59)), Foreground = Brushes.White };
         assignBtn.Click += (_, _) =>
         {
-            if (listBox.SelectedItem is MediaItemDto m)
+            var sel = browser.SelectedAssetsOrdered;
+            if (sel.Count > 0)
             {
-                chosen = m;
+                chosenBatch = sel;
                 win.DialogResult = true;
                 win.Close();
             }
         };
         btns.Children.Add(assignBtn);
         btns.Children.Add(cancelBtn);
-        Grid.SetRow(btns, 3);
 
-        root.Children.Add(topBar);
-        root.Children.Add(searchBox);
-        root.Children.Add(listBox);
-        root.Children.Add(btns);
-        win.Content = root;
-        win.Loaded += (_, _) => searchBox.Focus();
-
-        if (win.ShowDialog() == true && !browsedFile && chosen != null)
+        footer.Children.Add(btns);
+        footer.Children.Add(new TextBlock
         {
-            await AssignLibraryAssetToSlotAsync(slot, chosen);
+            Text = "Tip: Select 1 track for this slot, or multiple tracks to fill consecutive Cartwall slots cleanly.",
+            Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
+            FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        Grid.SetRow(footer, 1);
+
+        root.Children.Add(browser);
+        root.Children.Add(footer);
+        win.Content = root;
+        win.Loaded += (_, _) => browser.FocusSearchBox();
+
+        if (win.ShowDialog() == true && chosenBatch != null && chosenBatch.Count > 0)
+        {
+            var orderedSlots = _buttons.OrderBy(b => b.SlotIndex).ToList();
+            int startIdx = orderedSlots.FindIndex(b => b.Id == slot.Id);
+            if (startIdx >= 0)
+            {
+                int assigned = 0;
+                for (int i = 0; i < chosenBatch.Count && (startIdx + i) < orderedSlots.Count; i++)
+                {
+                    await AssignLibraryAssetToSlotAsync(orderedSlots[startIdx + i], chosenBatch[i], reloadAfter: false);
+                    assigned++;
+                }
+                CartwallStatusText.Text = assigned == 1
+                    ? $"✔ Assigned '{chosenBatch[0].Title}' to [{slot.ShortcutKey}]."
+                    : $"✔ Assigned {assigned} track(s) starting at [{slot.ShortcutKey}].";
+                await LoadActivePageButtonsAsync();
+            }
         }
     }
 
@@ -1339,7 +1338,9 @@ public partial class BroadcastCartwallWidget : UserControl
         await LoadActivePageButtonsAsync();
     }
 
-    private async Task AssignLibraryAssetToSlotAsync(CartWallItemDto slot, MediaItemDto asset, bool reloadAfter = true)
+    internal IReadOnlyList<CartWallItemDto> GetButtonsForTesting() => _buttons.ToList();
+
+    internal async Task AssignLibraryAssetToSlotAsync(CartWallItemDto slot, MediaItemDto asset, bool reloadAfter = true)
     {
         if (_client == null) return;
         if (asset.IsMissing || !File.Exists(asset.FilePath))

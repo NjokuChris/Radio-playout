@@ -414,6 +414,12 @@ public sealed class StudioServiceClient : IAsyncDisposable
     public async Task<MediaItemDto?> ImportMediaFileAsync(MediaItemDto item) =>
         (await ImportMediaFileWithResultAsync(item)).Data;
 
+    public async Task<ApiResult<MediaImportResultDto>> ImportMediaWithOutcomeAsync(MediaItemDto item, CancellationToken ct = default) =>
+        await ExecuteJsonAsync<MediaImportResultDto>(t => _http.PostAsJsonAsync("/api/v1/media/import-with-result", item, t), DefaultTimeout, ct);
+
+    public async Task<ApiResult<BatchMediaImportResultDto>> ImportMediaBatchAsync(IReadOnlyList<MediaItemDto> items, CancellationToken ct = default) =>
+        await ExecuteJsonAsync<BatchMediaImportResultDto>(t => _http.PostAsJsonAsync("/api/v1/media/import-batch", items, t), HeavyOperationTimeout, ct);
+
     public async Task<ApiResult> DeleteMediaWithResultAsync(string mediaId, bool deletePhysicalFile = false, CancellationToken ct = default) =>
         await ExecuteCommandAsync(t => _http.DeleteAsync($"/api/v1/media/{Uri.EscapeDataString(mediaId)}?deletePhysicalFile={deletePhysicalFile}", t), "Deleted media asset.", DefaultTimeout, ct);
 

@@ -15,7 +15,7 @@
         </Style>
     </UserControl.Resources>
 
-    <Border BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="4">
+    <Border BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="8">
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
@@ -23,7 +23,7 @@
             </Grid.RowDefinitions>
 
             <!-- Live Air Log Tab Strip: Today's Air Log + Opened Date Logs + Quick Load Playlist -->
-            <Border Grid.Row="0" Background="#0D1522" BorderBrush="#1E293B" BorderThickness="0,0,0,1" Padding="8,5">
+            <Border Grid.Row="0" Background="#0C1321" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,0,0,1" CornerRadius="8,8,0,0" Padding="10,7">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
@@ -35,15 +35,9 @@
                     <Button x:Name="QuickLoadPlaylistBtn"
                             Grid.Column="1"
                             Content="📂 Quick Load Playlist ▾"
+                            Style="{StaticResource CompactToolButton}"
                             Padding="11,4"
                             Margin="0"
-                            FontSize="11"
-                            FontWeight="SemiBold"
-                            Background="#162030"
-                            Foreground="#E2E8F0"
-                            BorderBrush="#334155"
-                            BorderThickness="1"
-                            Cursor="Hand"
                             Click="QuickLoadPlaylistBtn_Click"
                             ToolTip="Quick-load a saved Station Playlist into Today's Air Log or open Saved Playlists" />
                 </Grid>
@@ -60,32 +54,32 @@
                 </Grid.RowDefinitions>
 
                 <!-- Action Toolbar: NOW | JUMP | MOVE | COPY | CLEAR | INSERT | INSERT VT | MORE -->
-                <Border Grid.Row="0" Background="#101826" BorderBrush="#1E293B" BorderThickness="0,0,0,1" Padding="8,5">
+                <Border Grid.Row="0" Background="#0F1726" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,0,0,1" Padding="10,6">
                     <DockPanel>
                         <Button x:Name="MoreBtn" DockPanel.Dock="Right" Content="⋯ MORE ▾" Style="{StaticResource WidgetToolbarButton}" Margin="4,0,0,0" Click="MoreBtn_Click" ToolTip="Open Playlist, Voice Track View, Undelete Recovery, Hour Navigation" />
                         <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button x:Name="NowBtn" Content="◎ NOW" Background="#1E3A5F" BorderBrush="#3B82F6" Foreground="White" Style="{StaticResource WidgetToolbarButton}" Click="NowBtn_Click" ToolTip="Scroll to and highlight the currently playing item" />
+                            <Button x:Name="NowBtn" Content="◎ NOW" Background="#17335C" BorderBrush="#3B82F6" Foreground="White" Style="{StaticResource WidgetToolbarButton}" Click="NowBtn_Click" ToolTip="Scroll to and highlight the currently playing item" />
                             <Button x:Name="JumpBtn" Content="↦ JUMP" Style="{StaticResource WidgetToolbarButton}" Click="JumpBtn_Click" ToolTip="Promote selected eligible future item to Next-to-Play" />
                             <Button x:Name="MoveBtn" Content="↕ MOVE" Style="{StaticResource WidgetToolbarButton}" Click="MoveBtn_Click" ToolTip="Move one or more selected future items to a chosen position" />
                             <Button x:Name="CopyBtn" Content="❐ COPY" Style="{StaticResource WidgetToolbarButton}" Click="CopyBtn_Click" ToolTip="Copy selected eligible item(s) to a chosen position" />
                             <Button x:Name="ClearBtn" Content="✕ CLEAR" Style="{StaticResource WidgetToolbarButton}" Click="ClearBtn_Click" ToolTip="Clear current selection (does not delete items or stop audio)" />
-                            <Button x:Name="InsertBtn" Content="+ INSERT" Background="#1E5FA8" BorderBrush="#3B82F6" Foreground="White" Style="{StaticResource WidgetToolbarButton}" Click="InsertBtn_Click" ToolTip="Search Audio Library and insert a media asset at selected position" />
+                            <Button x:Name="InsertBtn" Content="+ INSERT" Style="{StaticResource StudioPrimaryButton}" Padding="9,4" FontSize="10.5" Margin="0,0,4,0" Click="InsertBtn_Click" ToolTip="Search Audio Library and insert a media asset at selected position" />
                             <Button x:Name="InsertVtBtn" Content="🎙 INSERT VT" Style="{StaticResource WidgetToolbarButton}" Click="InsertVtBtn_Click" ToolTip="Insert a Voice Track linked to adjacent audio assets" />
                         </WrapPanel>
                     </DockPanel>
                 </Border>
 
                 <!-- CONTEXTUAL FEEDBACK / EXTERNAL LIBRARY INSERTION STRIP -->
-                <Border x:Name="ActionStatusBar" Grid.Row="1" Background="#0B111C" BorderBrush="#1E293B" BorderThickness="0,0,0,1" Padding="10,3">
+                <Border x:Name="ActionStatusBar" Grid.Row="1" Background="#0A101B" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,0,0,1" Padding="10,4">
                     <DockPanel>
                         <Button DockPanel.Dock="Right" Content="↻" Width="22" Height="20" Padding="0" FontSize="11" Style="{StaticResource WidgetToolbarButton}" Margin="6,0,0,0" Click="RefreshWidgetBtn_Click" ToolTip="Refresh playlist and verified historical playback logs" />
-                        <Button x:Name="InsertExternalLibraryAssetBtn" DockPanel.Dock="Right" Content="⬇ Insert Selected Library Asset Here" Visibility="Collapsed" Background="#1E88E5" BorderBrush="#60A5FA" Foreground="White" Style="{StaticResource WidgetToolbarButton}" Padding="9,2" Margin="6,0,0,0" Click="InsertExternalLibraryAssetBtn_Click" ToolTip="Insert the currently selected Media Library asset at the selected playlist position" />
-                        <TextBlock x:Name="WidgetStatusText" Text="Ready — Select future items to Jump, Move, Copy, or click ▶ on a row to activate playback." FontSize="10.5" Foreground="#94A3B8" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        <Button x:Name="InsertExternalLibraryAssetBtn" DockPanel.Dock="Right" Content="⬇ Insert Selected Library Asset Here" Visibility="Collapsed" Style="{StaticResource StudioPrimaryButton}" Padding="9,2" FontSize="10.5" Margin="6,0,0,0" Click="InsertExternalLibraryAssetBtn_Click" ToolTip="Insert the currently selected Media Library asset at the selected playlist position" />
+                        <TextBlock x:Name="WidgetStatusText" Text="Ready — Select future items to Jump, Move, Copy, or click ▶ on a row to activate playback." FontSize="10.5" Foreground="#7E91AA" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                     </DockPanel>
                 </Border>
 
                 <!-- RUNDOWN NAVIGATION BAR: View Filter Chips | Hour Quick-Jump Strip | Live Search -->
-                <Border x:Name="RundownNavBar" Grid.Row="2" Background="#0D1522" BorderBrush="#1E293B" BorderThickness="0,0,0,1" Padding="8,4">
+                <Border x:Name="RundownNavBar" Grid.Row="2" Background="#0C1321" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,0,0,1" Padding="10,5">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
@@ -145,14 +139,15 @@
                           ScrollViewer.HorizontalScrollBarVisibility="Auto"
                           ScrollViewer.VerticalScrollBarVisibility="Auto"
                           ScrollViewer.CanContentScroll="True"
-                          RowHeight="30"
+                          RowHeight="{DynamicResource StudioAirLogRowHeight}"
                           FontSize="11.5"
                           AllowDrop="True"
                           PreviewMouseLeftButtonDown="PlaylistGrid_PreviewMouseLeftButtonDown"
                           MouseMove="PlaylistGrid_MouseMove"
                           Drop="PlaylistGrid_Drop"
                           SelectionChanged="PlaylistGrid_SelectionChanged"
-                          MouseDoubleClick="PlaylistGrid_MouseDoubleClick">
+                          MouseDoubleClick="PlaylistGrid_MouseDoubleClick"
+                          SizeChanged="PlaylistGrid_SizeChanged">
                     <DataGrid.ContextMenu>
                         <ContextMenu Background="#0F172A" Foreground="#F8FAFC" BorderBrush="#334155">
                             <MenuItem Header="▶ Play Now (Fire On-Air)" Click="PlCtxPlayNow_Click" />
@@ -165,6 +160,30 @@
                             <MenuItem Header="✕ Remove from Queue" Click="PlCtxRemove_Click" />
                         </ContextMenu>
                     </DataGrid.ContextMenu>
+                    <DataGrid.ColumnHeaderStyle>
+                        <Style TargetType="DataGridColumnHeader">
+                            <Setter Property="Background" Value="#0F172A" />
+                            <Setter Property="Foreground" Value="#94A3B8" />
+                            <Setter Property="FontWeight" Value="Bold" />
+                            <Setter Property="FontSize" Value="10" />
+                            <Setter Property="Padding" Value="5,6" />
+                            <Setter Property="BorderBrush" Value="#1E293B" />
+                            <Setter Property="BorderThickness" Value="0,0,1,1" />
+                        </Style>
+                    </DataGrid.ColumnHeaderStyle>
+                    <DataGrid.CellStyle>
+                        <Style TargetType="DataGridCell">
+                            <Setter Property="Background" Value="Transparent" />
+                            <Setter Property="BorderThickness" Value="0" />
+                            <Setter Property="Padding" Value="5,0" />
+                            <Setter Property="VerticalContentAlignment" Value="Center" />
+                            <Style.Triggers>
+                                <Trigger Property="IsSelected" Value="True">
+                                    <Setter Property="Foreground" Value="#FFFFFF" />
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </DataGrid.CellStyle>
                     <DataGrid.RowStyle>
                         <Style TargetType="DataGridRow">
                             <Setter Property="Background" Value="#111927" />
@@ -187,30 +206,37 @@
                                     <Setter Property="Background" Value="#1E1833" />
                                 </DataTrigger>
                                 <DataTrigger Binding="{Binding IsUnsavedVoiceTrack}" Value="True">
-                                    <Setter Property="Background" Value="#2D1536" />
+                                    <Setter Property="Background" Value="#281633" />
                                     <Setter Property="Foreground" Value="#F5D0FE" />
                                 </DataTrigger>
                                 <DataTrigger Binding="{Binding IsSavedVoiceTrack}" Value="True">
-                                    <Setter Property="Background" Value="#F8FAFC" />
-                                    <Setter Property="Foreground" Value="#0F172A" />
+                                    <Setter Property="Background" Value="#0D2B2B" />
+                                    <Setter Property="Foreground" Value="#99F6E4" />
                                     <Setter Property="FontWeight" Value="SemiBold" />
                                 </DataTrigger>
                                 <DataTrigger Binding="{Binding IsMissingOrUnplayable}" Value="True">
                                     <Setter Property="Background" Value="#3D1218" />
                                     <Setter Property="Foreground" Value="#FCA5A5" />
                                 </DataTrigger>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter Property="Background" Value="#162235" />
+                                </Trigger>
+                                <Trigger Property="IsSelected" Value="True">
+                                    <Setter Property="Background" Value="#1A3356" />
+                                    <Setter Property="Foreground" Value="#FFFFFF" />
+                                </Trigger>
                             </Style.Triggers>
                         </Style>
                     </DataGrid.RowStyle>
                     <DataGrid.Columns>
-                        <DataGridTemplateColumn Header="▶" Width="42" MinWidth="42">
+                        <DataGridTemplateColumn Header="▶" Width="32" MinWidth="32">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
                                     <Button Content="▶"
-                                            Width="26"
-                                            Height="21"
+                                            Width="22"
+                                            Height="20"
                                             Padding="0,-1,0,0"
-                                            FontSize="10.5"
+                                            FontSize="10"
                                             FontWeight="Bold"
                                             Background="#15803D"
                                             Foreground="#FFFFFF"
@@ -223,25 +249,27 @@
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
-                        <DataGridTextColumn Header="TIME" Binding="{Binding TimeDisplay}" Width="80" MinWidth="80" FontFamily="Consolas" />
-                        <DataGridTextColumn Header="PLACE" Binding="{Binding PlaceDisplay}" Width="60" MinWidth="60" FontFamily="Consolas" />
-                        <DataGridTemplateColumn Header="STATUS" Width="116" MinWidth="116">
+                        <DataGridTextColumn Header="TIME" Binding="{Binding TimeDisplay}" Width="68" MinWidth="68" FontFamily="Consolas" />
+                        <DataGridTextColumn Header="PLACE" Binding="{Binding PlaceDisplay}" Width="50" MinWidth="50" FontFamily="Consolas" />
+                        <DataGridTemplateColumn Header="STATUS" Width="96" MinWidth="96">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" ToolTip="{Binding StatusTooltip}">
-                                        <TextBlock Text="{Binding StatusSymbol}" Foreground="{Binding StatusColor}" FontWeight="Bold" Margin="0,0,5,0" />
-                                        <TextBlock Text="{Binding StatusText}" Foreground="{Binding StatusColor}" FontSize="10.5" FontWeight="SemiBold" />
-                                    </StackPanel>
+                                    <Border Background="{Binding StatusBadgeBg}" BorderBrush="{Binding StatusBadgeBorder}" BorderThickness="1" CornerRadius="3" Padding="5,1" HorizontalAlignment="Left" VerticalAlignment="Center" ToolTip="{Binding StatusTooltip}">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding StatusSymbol}" Foreground="{Binding StatusColor}" FontWeight="Bold" FontSize="9" Margin="0,0,4,0" VerticalAlignment="Center" />
+                                            <TextBlock Text="{Binding StatusText}" Foreground="{Binding StatusColor}" FontSize="9" FontWeight="Bold" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </Border>
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
-                        <DataGridTextColumn Header="TITLE" Binding="{Binding Title}" Width="*" MinWidth="185" />
-                        <DataGridTextColumn Header="ARTIST" Binding="{Binding Artist}" Width="0.6*" MinWidth="115" />
-                        <DataGridTextColumn Header="DUR" Binding="{Binding LengthDisplay}" Width="64" MinWidth="64" FontFamily="Consolas" />
-                        <DataGridTextColumn Header="PLAYS" Binding="{Binding PlayCountDisplay}" Width="58" MinWidth="58" FontFamily="Consolas" />
-                        <DataGridTextColumn Header="LAST PLAYED" Binding="{Binding LastPlayedDisplay}" Width="118" MinWidth="118" FontFamily="Consolas" />
-                        <DataGridTextColumn Header="MEDIA ASSET ID" Binding="{Binding MediaAssetDisplay}" Width="114" MinWidth="114" FontFamily="Consolas" />
-                        <DataGridTextColumn Header="VT / EDIT" Binding="{Binding IndicatorDisplay}" Width="84" MinWidth="84" FontSize="10.5" />
+                        <DataGridTextColumn Header="TITLE" Binding="{Binding Title}" Width="*" MinWidth="135" />
+                        <DataGridTextColumn Header="ARTIST" Binding="{Binding Artist}" Width="0.52*" MinWidth="85" />
+                        <DataGridTextColumn Header="DUR" Binding="{Binding LengthDisplay}" Width="50" MinWidth="50" FontFamily="Consolas" />
+                        <DataGridTextColumn x:Name="ColPlays" Header="PLAYS" Binding="{Binding PlayCountDisplay}" Width="46" MinWidth="46" FontFamily="Consolas" />
+                        <DataGridTextColumn x:Name="ColLastPlayed" Header="LAST PLAYED" Binding="{Binding LastPlayedDisplay}" Width="96" MinWidth="96" FontFamily="Consolas" />
+                        <DataGridTextColumn x:Name="ColMediaId" Header="MEDIA ID" Binding="{Binding MediaAssetDisplay}" Width="74" MinWidth="74" FontFamily="Consolas" />
+                        <DataGridTextColumn x:Name="ColVtEdit" Header="VT / EDIT" Binding="{Binding IndicatorDisplay}" Width="58" MinWidth="58" FontSize="10" />
                     </DataGrid.Columns>
                 </DataGrid>
 

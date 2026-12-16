@@ -17,23 +17,23 @@
         </Style>
 
         <Style x:Key="VtCardBorder" TargetType="Border">
-            <Setter Property="Background" Value="#111927" />
-            <Setter Property="BorderBrush" Value="#243247" />
+            <Setter Property="Background" Value="#101929" />
+            <Setter Property="BorderBrush" Value="{StaticResource BorderBrushDark}" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="CornerRadius" Value="6" />
-            <Setter Property="Padding" Value="10" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="12" />
         </Style>
 
         <Style x:Key="VtFieldBox" TargetType="TextBox">
-            <Setter Property="Background" Value="#080C12" />
+            <Setter Property="Background" Value="#080D16" />
             <Setter Property="Foreground" Value="#F8FAFC" />
-            <Setter Property="BorderBrush" Value="#2A3B54" />
-            <Setter Property="Padding" Value="7,4" />
+            <Setter Property="BorderBrush" Value="#23344F" />
+            <Setter Property="Padding" Value="8,5" />
             <Setter Property="FontSize" Value="11.5" />
         </Style>
     </UserControl.Resources>
 
-    <Border BorderBrush="#243247" BorderThickness="1" CornerRadius="4" ClipToBounds="True">
+    <Border Background="{StaticResource PanelBgBrush}" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="1" CornerRadius="8" ClipToBounds="True">
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
@@ -59,28 +59,15 @@
             </Border>
 
             <!-- 1. VOICE TRACKER HEADER -->
-            <Border Grid.Row="1" BorderBrush="#1E293B" BorderThickness="0,0,0,1" Padding="12,8">
-                <Border.Background>
-                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                        <GradientStop Color="#162235" Offset="0.0" />
-                        <GradientStop Color="#0D1420" Offset="1.0" />
-                    </LinearGradientBrush>
-                </Border.Background>
+            <Border Grid.Row="1" Background="#0C1321" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,0,0,1" Padding="12,9">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border Width="26" Height="26" CornerRadius="6" Margin="0,0,9,0">
-                            <Border.Background>
-                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                    <GradientStop Color="#4ADE80" Offset="0.0" />
-                                    <GradientStop Color="#16A34A" Offset="0.55" />
-                                    <GradientStop Color="#14532D" Offset="1.0" />
-                                </LinearGradientBrush>
-                            </Border.Background>
-                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE720;" FontSize="14" Foreground="White"
+                        <Border Width="28" Height="28" CornerRadius="6" Margin="0,0,10,0" Background="#123626" BorderBrush="#22C55E" BorderThickness="1">
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE720;" FontSize="14" Foreground="#4ADE80"
                                        HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <StackPanel VerticalAlignment="Center">
@@ -114,25 +101,22 @@
                 <!-- 2A. EMPTY STATE -->
                 <Border x:Name="EmptyStatePanel" Visibility="Visible" Style="{StaticResource VtCardBorder}" Padding="24">
                     <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="480">
-                        <Border Width="54" Height="54" CornerRadius="14" HorizontalAlignment="Center" Margin="0,0,0,12">
-                            <Border.Background>
-                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                    <GradientStop Color="#4ADE80" Offset="0.0" />
-                                    <GradientStop Color="#16A34A" Offset="0.55" />
-                                    <GradientStop Color="#14532D" Offset="1.0" />
-                                </LinearGradientBrush>
-                            </Border.Background>
-                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE720;" FontSize="26" Foreground="White"
+                        <Border Width="54" Height="54" CornerRadius="14" HorizontalAlignment="Center" Margin="0,0,0,12" Background="#123626" BorderBrush="#22C55E" BorderThickness="1.5">
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE720;" FontSize="26" Foreground="#4ADE80"
                                        HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <TextBlock Text="No Voice Track Entry Selected" FontSize="16" FontWeight="Bold" Foreground="#F8FAFC" HorizontalAlignment="Center" Margin="0,0,0,6" />
                         <TextBlock Text="To record or edit a voice track, select a Voice Track entry in the Playlist widget and click 'Edit VT', or open the slide-up Playlist panel below to pick an existing voice-track slot. Live On-Air playback is never interrupted while producing voice tracks."
                                    TextWrapping="Wrap" TextAlignment="Center" FontSize="11.5" Foreground="#94A3B8" Margin="0,0,0,14" />
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                        <WrapPanel Orientation="Horizontal" HorizontalAlignment="Center">
                             <Button x:Name="EmptyLoadFirstVtBtn" Content="🎙 Load Next VT From Playlist" Background="#16A34A" BorderBrush="#4ADE80"
-                                    Foreground="White" Style="{StaticResource VtToolButton}" Padding="14,7" Click="EmptyLoadFirstVtBtn_Click" />
-                            <Button Content="☰ Open Playlist Panel" Style="{StaticResource VtToolButton}" Padding="14,7" Margin="0" Click="TogglePlaylistPanelBtn_Click" />
-                        </StackPanel>
+                                    Foreground="White" Style="{StaticResource VtToolButton}" Padding="12,7" Click="EmptyLoadFirstVtBtn_Click" />
+                            <Button x:Name="EmptyNewVtSlotBtn" Content="+ New VT Slot" Background="#1E5FA8" BorderBrush="#60A5FA"
+                                    Foreground="White" Style="{StaticResource VtToolButton}" Padding="12,7" Click="InsertNewVtSlotBtn_Click" />
+                            <Button x:Name="EmptyBrowseVtLibraryBtn" Content="📂 Browse VT Audio"
+                                    Style="{StaticResource VtToolButton}" Padding="12,7" Click="BrowseVtAudioLibraryBtn_Click" />
+                            <Button Content="☰ Open Playlist Panel" Style="{StaticResource VtToolButton}" Padding="12,7" Margin="0" Click="TogglePlaylistPanelBtn_Click" />
+                        </WrapPanel>
                     </StackPanel>
                 </Border>
 
@@ -245,11 +229,10 @@
                                             ToolTip="4-Stage Workflow: 1) Play Pre-Cut 10s tail → 2) Start Recording (or Auto at EOM) → 3) Start Following Asset → 4) Stop &amp; Finalize">
                                         <Button.Template>
                                             <ControlTemplate TargetType="Button">
-                                                <Border x:Name="MicBd" CornerRadius="8" BorderThickness="1.5" BorderBrush="#4ADE80" Padding="10,6">
+                                                <Border x:Name="MicBd" CornerRadius="8" BorderThickness="1.5" BorderBrush="#22C55E" Padding="10,6">
                                                     <Border.Background>
                                                         <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                                            <GradientStop Color="#22C55E" Offset="0.0" />
-                                                            <GradientStop Color="#15803D" Offset="0.55" />
+                                                            <GradientStop Color="#16A34A" Offset="0.0" />
                                                             <GradientStop Color="#14532D" Offset="1.0" />
                                                         </LinearGradientBrush>
                                                     </Border.Background>
@@ -380,8 +363,14 @@
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="*" />
                             </Grid.RowDefinitions>
-                            <TextBlock Grid.Row="0" Text="Full Station Playlist — Amber: Pre-Cut • Green: Active VT • Cyan: Post-Cut (double-click any Voice Track row to load it)"
-                                       FontSize="10.5" Foreground="#94A3B8" Margin="0,0,0,6" />
+                            <DockPanel Grid.Row="0" Margin="0,0,0,6">
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                    <Button Content="+ New VT Slot" Background="#1E5FA8" BorderBrush="#60A5FA" Foreground="White" Style="{StaticResource VtToolButton}" Padding="9,3" Click="InsertNewVtSlotBtn_Click" />
+                                    <Button Content="📂 Browse VT Audio" Style="{StaticResource VtToolButton}" Padding="9,3" Margin="0" Click="BrowseVtAudioLibraryBtn_Click" />
+                                </StackPanel>
+                                <TextBlock Text="Live Rundown — Amber: Pre-Cut • Green: Active VT • Cyan: Post-Cut (double-click any VT row to load it)"
+                                           FontSize="10.5" Foreground="#94A3B8" VerticalAlignment="Center" />
+                            </DockPanel>
                             <DataGrid x:Name="SlideUpPlaylistGrid" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True"
                                       SelectionMode="Single" RowHeight="26" FontSize="11"
                                       ScrollViewer.HorizontalScrollBarVisibility="Visible"

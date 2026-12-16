@@ -903,6 +903,105 @@ public sealed class PlayoutRepositoryTests : IDisposable
             ordered.Select(e => e.Id).ToArray());
     }
 
+    [Fact]
+    public async Task M1_UpsertOrReuseMediaAsset_DeduplicatesBySha256AndPathAndPreservesExistingCueMetadata()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string audioA = Path.Combine(_tempDir, "original_mix.wav");
+        string audioB = Path.Combine(_tempDir, "copied_mix.wav");
+        byte[] content = new byte[] { 0x52, 0x49, 0x46, 0x46, 10, 20, 30, 40, 50, 60 };
+        await File.WriteAllBytesAsync(audioA, content);
+        await File.WriteAllBytesAsync(audioB, content);
+
+        string sha = PlayoutRepository.ComputeFileSha256(audioA);
+        Assert.False(string.IsNullOrWhiteSpace(sha));
+
+        var first = await _repo.UpsertOrReuseMediaAssetAsync(new MediaItemDto
+        {
+            Id = "MED-ORIG-1",
+            Title = "My Curated Song",
+            Artist = "Verified Artist",
+            CategoryId = 1,
+            CategoryName = "Music",
+            FilePath = audioA,
+            DurationMs = 185000,
+            CueInMs = 1200,
+            CueOutMs = 180000,
+            EomMs = 179000,
+            FadeInMs = 250,
+            FadeOutMs = 1800,
+            IntroMs = 9500,
+            OutroMs = 2400,
+            ChecksumSha256 = sha
+        });
+
+        Assert.False(first.ReusedExisting);
+        Assert.NotNull(first.Asset);
+        Assert.StartsWith("MED-", first.Asset!.MediaNumber);
+
+        // Re-import copied file with identical bytes (same SHA-256) and generic auto-parsed metadata
+        var secondBySha = await _repo.UpsertOrReuseMediaAssetAsync(new MediaItemDto
+        {
+            Id = "MED-DUP-2",
+            Title = "copied_mix",
+            Artist = "Station Library",
+            CategoryId = 1,
+            CategoryName = "Music",
+            FilePath = audioB,
+            DurationMs = 185000,
+            ChecksumSha256 = sha
+        }, preserveExistingMetadataOnReuse: true);
+
+        Assert.True(secondBySha.ReusedExisting);
+        Assert.NotNull(secondBySha.Asset);
+        Assert.Equal("MED-ORIG-1", secondBySha.Asset!.Id);
+        Assert.Equal(first.Asset.MediaNumber, secondBySha.Asset.MediaNumber);
+        Assert.Equal("My Curated Song", secondBySha.Asset.Title);
+        Assert.Equal("Verified Artist", secondBySha.Asset.Artist);
+        Assert.Equal(1200, secondBySha.Asset.CueInMs);
+        Assert.Equal(180000, secondBySha.Asset.CueOutMs);
+        Assert.Equal(179000, secondBySha.Asset.EomMs);
+        Assert.Equal(9500, secondBySha.Asset.IntroMs);
+        Assert.Equal(2400, secondBySha.Asset.OutroMs);
+        Assert.Equal(250, secondBySha.Asset.FadeInMs);
+        Assert.Equal(1800, secondBySha.Asset.FadeOutMs);
+
+        var allMedia = await _repo.GetMediaLibraryAsync();
+        Assert.Single(allMedia);
+    }
+
+    [Fact]
+    public async Task M1_UpsertOrReuseMediaAsset_GeneratesSequentialUniqueMediaNumbers()
+    {
+        await _repo.InitializeDatabaseAsync();
+        var issuedNumbers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        for (int i = 1; i <= 12; i++)
+        {
+            string f = Path.Combine(_tempDir, $"seq_{i}.wav");
+            await File.WriteAllBytesAsync(f, new byte[] { 0x52, 0x49, (byte)i, (byte)(i * 3) });
+            var res = await _repo.UpsertOrReuseMediaAssetAsync(new MediaItemDto
+            {
+                Id = $"MED-SEQ-{i}",
+                MediaNumber = string.Empty,
+                Title = $"Track {i}",
+                Artist = "Artist",
+                CategoryId = 1,
+                CategoryName = "Music",
+                FilePath = f,
+                DurationMs = 10000 + i
+            });
+
+            Assert.False(res.ReusedExisting);
+            Assert.NotNull(res.Asset);
+            Assert.Matches(@"^MED-\d{5,}$", res.Asset!.MediaNumber);
+            Assert.True(issuedNumbers.Add(res.Asset.MediaNumber), $"Duplicate MediaNumber generated: {res.Asset.MediaNumber}");
+        }
+
+        Assert.Contains("MED-00001", issuedNumbers);
+        Assert.Contains("MED-00012", issuedNumbers);
+    }
+
     public void Dispose()
     {
         _repo.Dispose();

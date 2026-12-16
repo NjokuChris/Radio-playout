@@ -18,6 +18,7 @@ public partial class MainWindow : Window
 {
     private readonly StudioServiceClient _client;
     private readonly StudioStateStore _stateStore;
+    private readonly WorkspacePreferencesStore _workspacePrefs;
     private readonly DispatcherTimer _clockTimer;
 
     private OperatingMode _currentMode = OperatingMode.Automated;
@@ -27,24 +28,63 @@ public partial class MainWindow : Window
     private bool _hasExplicitApiUrl;
     private string _cartHotkeyModifier = "None";
     private bool _cartPlayOnlyOneAtATime;
+    private PlaybackTelemetryDto? _pendingShellTelemetry;
+    private int _shellTelemetryDispatchPending;
 
-    public MainWindow()
+    private static SolidColorBrush CreateFrozenShellBrush(byte r, byte g, byte b)
+    {
+        var bsh = new SolidColorBrush(Color.FromRgb(r, g, b));
+        bsh.Freeze();
+        return bsh;
+    }
+
+    private static readonly SolidColorBrush BrushShellOnline = CreateFrozenShellBrush(0, 230, 118);
+    private static readonly SolidColorBrush BrushShellReconnect = CreateFrozenShellBrush(255, 179, 0);
+    private static readonly SolidColorBrush BrushShellOnAirBg = CreateFrozenShellBrush(211, 47, 47);
+    private static readonly SolidColorBrush BrushShellOnAirBorder = CreateFrozenShellBrush(255, 82, 82);
+    private static readonly SolidColorBrush BrushShellPausedBg = CreateFrozenShellBrush(245, 124, 0);
+    private static readonly SolidColorBrush BrushShellPausedBorder = CreateFrozenShellBrush(255, 183, 77);
+    private static readonly SolidColorBrush BrushShellStandbyBg = CreateFrozenShellBrush(30, 41, 59);
+    private static readonly SolidColorBrush BrushShellStandbyBorder = CreateFrozenShellBrush(71, 85, 105);
+    private static readonly SolidColorBrush BrushShellStandbyDot = CreateFrozenShellBrush(148, 163, 184);
+    private static readonly SolidColorBrush BrushShellStandbyText = CreateFrozenShellBrush(203, 213, 225);
+    private static readonly SolidColorBrush BrushShellAutoBg = CreateFrozenShellBrush(0, 200, 83);
+    private static readonly SolidColorBrush BrushShellOutWarnFg = CreateFrozenShellBrush(253, 224, 71);
+    private static readonly SolidColorBrush BrushShellOutWarnBg = CreateFrozenShellBrush(69, 26, 3);
+    private static readonly SolidColorBrush BrushShellOutWarnBorder = CreateFrozenShellBrush(245, 158, 11);
+    private static readonly SolidColorBrush BrushShellOutOkBg = CreateFrozenShellBrush(19, 29, 43);
+    private static readonly SolidColorBrush BrushShellOutOkBorder = CreateFrozenShellBrush(36, 49, 69);
+    private static readonly SolidColorBrush BrushShellErrFg = CreateFrozenShellBrush(248, 113, 113);
+
+    public MainWindow() : this(null, null) { }
+
+    internal MainWindow(string? customApiUrl, string? customPrefsPath)
     {
         InitializeComponent();
 
+        _workspacePrefs = new WorkspacePreferencesStore(customPrefsPath);
         string apiUrl = "http://127.0.0.1:5188";
-        var args = Environment.GetCommandLineArgs();
-        int apiUrlIdx = Array.FindIndex(args, a => string.Equals(a, "--api-url", StringComparison.OrdinalIgnoreCase));
-        if (apiUrlIdx >= 0 && apiUrlIdx + 1 < args.Length && !string.IsNullOrWhiteSpace(args[apiUrlIdx + 1]))
+        if (!string.IsNullOrWhiteSpace(customApiUrl))
         {
-            apiUrl = args[apiUrlIdx + 1].Trim();
+            apiUrl = customApiUrl.Trim();
             _hasExplicitApiUrl = true;
+        }
+        else
+        {
+            var args = Environment.GetCommandLineArgs();
+            int apiUrlIdx = Array.FindIndex(args, a => string.Equals(a, "--api-url", StringComparison.OrdinalIgnoreCase));
+            if (apiUrlIdx >= 0 && apiUrlIdx + 1 < args.Length && !string.IsNullOrWhiteSpace(args[apiUrlIdx + 1]))
+            {
+                apiUrl = args[apiUrlIdx + 1].Trim();
+                _hasExplicitApiUrl = true;
+            }
         }
 
         _client = new StudioServiceClient(apiUrl);
         _stateStore = new StudioStateStore(_client);
 
         PflCueDeckPanel.IsVisibleChanged += (_, _) => UpdatePflToggleLabel();
+        ApplyWorkspacePreferencesUi();
         WireStateStoreAndModuleEvents();
 
         _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
@@ -62,7 +102,20 @@ public partial class MainWindow : Window
 
     private void WireStateStoreAndModuleEvents()
     {
-        _stateStore.TelemetryChanged += telemetry => Dispatcher.InvokeAsync(() => UpdateShellTelemetryUi(telemetry));
+        _stateStore.TelemetryChanged += telemetry =>
+        {
+            Volatile.Write(ref _pendingShellTelemetry, telemetry);
+            if (Interlocked.Exchange(ref _shellTelemetryDispatchPending, 1) == 0)
+            {
+                Dispatcher.BeginInvoke(DispatcherPriority.Render, () =>
+                {
+                    Interlocked.Exchange(ref _shellTelemetryDispatchPending, 0);
+                    var latest = Interlocked.Exchange(ref _pendingShellTelemetry, null);
+                    if (latest != null)
+                        UpdateShellTelemetryUi(latest);
+                });
+            }
+        };
         _stateStore.MediaLibraryChanged += media => Dispatcher.InvokeAsync(() =>
         {
             if (_stateStore.SelectedLibraryAsset != null)
@@ -71,7 +124,6 @@ public partial class MainWindow : Window
                 if (!ReferenceEquals(updated, _stateStore.SelectedLibraryAsset))
                     _stateStore.SetSelectedLibraryAsset(updated);
             }
-            _ = AdvancedLibraryWidget?.RefreshAsync();
         });
         _stateStore.TimeAnnouncerConfigChanged += cfg => Dispatcher.InvokeAsync(() =>
         {
@@ -107,12 +159,12 @@ public partial class MainWindow : Window
         StudioLogsWidget.AttachStateStore(_stateStore);
         StudioAudioDiagnosticsWidget.AttachStateStore(_stateStore);
         StudioSettingsWidget.AttachStateStore(_stateStore);
-        StudioMediaVaultWidget.AttachStateStore(_stateStore);
         StudioStationPlaylistsWidget.AttachStateStore(_stateStore);
+        UniversalMediaLibrary.AttachStateStore(_stateStore);
 
         // Cross-module coordinator callbacks
         StudioStackWidget.CueMediaRequested += (mediaId, startMs) => PflCueDeckPanel.TogglePrelistenMediaAsync(mediaId, startMs);
-        StudioStackWidget.ExternalFilesDropRequested += async (paths, enqueue) => await StudioMediaVaultWidget.ImportPathsAsync(paths, enqueue);
+        StudioStackWidget.ExternalFilesDropRequested += async (paths, enqueue) => await UniversalMediaLibrary.ImportPathsAsync(paths, enqueueAfterImport: enqueue);
         StudioStackWidget.StatusMessageChanged += msg => SetFooterStatus(msg);
         StudioStackWidget.CancelModesRequested += () => _stateStore.SetGlobalModes(false, false);
 
@@ -122,14 +174,14 @@ public partial class MainWindow : Window
 
         StudioAudioEditorWidget.AssetSaved += saved =>
         {
-            _ = AdvancedLibraryWidget.RefreshAsync();
+            _ = UniversalMediaLibrary.RefreshAsync();
             SetFooterStatus($"✔ Saved '{saved.Title}' ({saved.MediaNumber}) to Media Library.");
         };
-        StudioAudioEditorWidget.WaveformEditorRequested += asset => AdvancedLibraryWidget.OpenWaveformEditorForAsset(asset);
+        StudioAudioEditorWidget.WaveformEditorRequested += asset => UniversalMediaLibrary.OpenWaveformEditorForAsset(asset);
 
         StudioVoiceTrackerWidget.VoiceTrackSaved += session =>
         {
-            _ = AdvancedLibraryWidget.RefreshAsync();
+            _ = UniversalMediaLibrary.RefreshAsync();
             SetFooterStatus($"✔ Successfully saved VT entry '{session.Title}' (v{session.ActiveVersionNumber}).");
         };
         StudioVoiceTrackerWidget.StatusMessageChanged += msg => SetFooterStatus(msg);
@@ -141,7 +193,7 @@ public partial class MainWindow : Window
             NavVoiceTrackerRadio.IsChecked = true;
             await StudioVoiceTrackerWidget.LoadVoiceTrackEntryAsync(vtItem.Id, _stateStore.LiveQueue.ToList());
         };
-        AdvancedPlaylistWidget.ExternalFilesDropped += paths => StudioMediaVaultWidget.ImportPathsAsync(paths, enqueueAfterImport: true);
+        AdvancedPlaylistWidget.ExternalFilesDropped += async paths => await UniversalMediaLibrary.ImportPathsAsync(paths, enqueueAfterImport: true);
         AdvancedPlaylistWidget.CueMediaRequested += mediaId => PflCueDeckPanel.TogglePrelistenMediaAsync(mediaId);
         AdvancedPlaylistWidget.ManagePlaylistsRequested += () => NavPlaylistsRadio.IsChecked = true;
 
@@ -164,12 +216,25 @@ public partial class MainWindow : Window
         };
         StudioSettingsWidget.RtmsSyncRequested += () => StudioRtmsAdsWidget.SyncRtmsAsync();
         StudioSettingsWidget.FullRefreshRequested += RefreshAllShellDataAsync;
+        StudioSettingsWidget.WorkspaceDensityChanged += d => SetWorkspaceDensity(d, persist: true);
 
-        StudioMediaVaultWidget.CueMediaRequested += mediaId => PflCueDeckPanel.TogglePrelistenMediaAsync(mediaId);
-        StudioMediaVaultWidget.AddToSelectedPlaylistRequested += StudioStationPlaylistsWidget.AddMediaToSelectedPlaylistAsync;
-        StudioMediaVaultWidget.StatusMessageChanged += msg => SetFooterStatus(msg);
+        UniversalMediaLibrary.PrimarySelectedAssetChanged += asset => _stateStore.SetSelectedLibraryAsset(asset);
+        UniversalMediaLibrary.CueAssetRequested += asset => PflCueDeckPanel.TogglePrelistenMediaAsync(asset.Id);
+        UniversalMediaLibrary.AddToSelectedPlaylistRequested += StudioStationPlaylistsWidget.AddMediaBatchToSelectedPlaylistAsync;
+        UniversalMediaLibrary.StatusMessageChanged += msg => SetFooterStatus(msg);
+        UniversalMediaLibrary.LibraryMutated += () => _ = _stateStore.RefreshMediaAsync();
+        UniversalMediaLibrary.OpenNewInAudioEditorRequested += async assetType =>
+        {
+            NavAudioEditorRadio.IsChecked = true;
+            await StudioAudioEditorWidget.StartNewAssetAsync(assetType);
+        };
+        UniversalMediaLibrary.OpenFullEditInAudioEditorRequested += async asset =>
+        {
+            NavAudioEditorRadio.IsChecked = true;
+            await StudioAudioEditorWidget.LoadExistingAssetAsync(asset.Id);
+        };
 
-        StudioStationPlaylistsWidget.ImportCategoryProvider = () => StudioMediaVaultWidget.GetSelectedImportCategory();
+        StudioStationPlaylistsWidget.ImportCategoryProvider = () => UniversalMediaLibrary.GetSelectedImportCategory();
         StudioStationPlaylistsWidget.CueMediaRequested += (mediaId, startMs) => PflCueDeckPanel.TogglePrelistenMediaAsync(mediaId, startMs);
         StudioStationPlaylistsWidget.PlaylistLoadedToOnAir += () =>
         {
@@ -184,7 +249,7 @@ public partial class MainWindow : Window
         if (e.Key == Key.F && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
         {
             NavLibraryRadio.IsChecked = true;
-            AdvancedLibraryWidget?.FocusSearchBox();
+            UniversalMediaLibrary?.FocusSearchBox();
             e.Handled = true;
         }
     }
@@ -200,21 +265,7 @@ public partial class MainWindow : Window
 
         await RefreshAllShellDataAsync();
 
-        AdvancedLibraryWidget.AttachServiceClient(_client, _stateStore.StationName, stateStore: _stateStore);
-        AdvancedLibraryWidget.SelectedAssetChanged += asset => _stateStore.SetSelectedLibraryAsset(asset);
-        AdvancedLibraryWidget.CueAssetRequested += asset => PflCueDeckPanel.TogglePrelistenMediaAsync(asset.Id);
-        AdvancedLibraryWidget.LibraryMutated += () => _ = _stateStore.RefreshMediaAsync();
-        AdvancedLibraryWidget.OpenNewInAudioEditorRequested += async assetType =>
-        {
-            NavAudioEditorRadio.IsChecked = true;
-            await StudioAudioEditorWidget.StartNewAssetAsync(assetType);
-        };
-        AdvancedLibraryWidget.OpenFullEditInAudioEditorRequested += async asset =>
-        {
-            NavAudioEditorRadio.IsChecked = true;
-            await StudioAudioEditorWidget.LoadExistingAssetAsync(asset.Id);
-        };
-        await AdvancedLibraryWidget.RefreshAsync();
+        await UniversalMediaLibrary.RefreshAsync();
         await StudioCartwallWidget.RefreshAsync();
         await StudioAudioEditorWidget.RefreshEnvironmentAsync();
 
@@ -238,9 +289,8 @@ public partial class MainWindow : Window
             case "--capture-library-widget":
                 ViewRightStudioDock.Visibility = Visibility.Collapsed;
                 ViewAudioLibrary.Visibility = Visibility.Visible;
-                AdvancedLibraryWidget.Visibility = Visibility.Visible;
-                StudioMediaVaultWidget.Visibility = Visibility.Collapsed;
-                await AdvancedLibraryWidget.RefreshAsync();
+                UniversalMediaLibrary.SetViewMode(true);
+                await UniversalMediaLibrary.RefreshAsync();
                 break;
             case "--capture-cartwall-widget":
                 NavCartwallRadio.IsChecked = true;
@@ -311,16 +361,23 @@ public partial class MainWindow : Window
         if (!stackOk) allPassed = false;
         checks.Add($"{(stackOk ? "PASS" : "FAIL")} | {"BroadcastStackWidget",-32} | Visible={StudioStackWidget.Visibility} | Size={StudioStackWidget.ActualWidth:F0}x{StudioStackWidget.ActualHeight:F0}");
 
-        // Toggle PFL back OFF & check Expand/Split toggle
+        // Toggle PFL back OFF & check Expand/Split toggle & Compact Density
         TogglePflDeckButton_Click(this, new RoutedEventArgs());
         bool pflClosedOk = PflCueDeckPanel.Visibility == Visibility.Collapsed;
         if (!pflClosedOk) allPassed = false;
         checks.Add($"{(pflClosedOk ? "PASS" : "FAIL")} | {"PflDeckToggleClose",-32} | Visible={PflCueDeckPanel.Visibility}");
 
-        // 2. Library & Media Vault sub-tabs
-        await VerifyStepAsync("Library (BroadcastLibrary)", () => { NavLibraryRadio.IsChecked = true; LibraryViewWidgetBtn_Click(this, new RoutedEventArgs()); }, AdvancedLibraryWidget, "02_library_widget.png");
-        await VerifyStepAsync("Library (MediaVault Table)", () => LibraryViewTableBtn_Click(this, new RoutedEventArgs()), StudioMediaVaultWidget, "03_media_vault.png");
-        LibraryViewWidgetBtn_Click(this, new RoutedEventArgs());
+        await VerifyStepAsync("Hero + Compact Density", () =>
+        {
+            SetWorkspaceDensity(WorkspaceDensity.Compact, persist: false);
+            NavStudioRadio.IsChecked = true;
+        }, StudioStackWidget, "01b_compact_density.png");
+        SetWorkspaceDensity(WorkspaceDensity.Standard, persist: false);
+
+        // 2. Universal Media Browser (Tiles & Table views)
+        await VerifyStepAsync("Library (Tiles)", () => { NavLibraryRadio.IsChecked = true; UniversalMediaLibrary.SetViewMode(true); }, UniversalMediaLibrary, "02_library_widget.png");
+        await VerifyStepAsync("Library (Table)", () => UniversalMediaLibrary.SetViewMode(false), UniversalMediaLibrary, "03_media_vault.png");
+        UniversalMediaLibrary.SetViewMode(true);
 
         // 3. On-Air Live Air Log & Separated Saved Station Playlists workspace
         await VerifyStepAsync("On-Air (Live Air Log)", () => { NavStudioRadio.IsChecked = true; AdvancedPlaylistWidget.ShowLivePlaylistTab(); }, AdvancedPlaylistWidget, "04_playlists_live.png");
@@ -378,7 +435,7 @@ public partial class MainWindow : Window
                     break;
                 case "reconnect":
                     await RefreshAllShellDataAsync();
-                    await AdvancedLibraryWidget.RefreshAsync();
+                    await UniversalMediaLibrary.RefreshAsync();
                     SetFooterStatus("✔ Reconnected to KrystalPlayoutService — full studio state synchronized.");
                     break;
             }
@@ -389,7 +446,7 @@ public partial class MainWindow : Window
     private void OnConnectionStateChanged(bool connected)
     {
         ServiceConnStatusText.Text = connected ? "SVC: ONLINE" : "SVC: RECONNECTING";
-        var brush = new SolidColorBrush(connected ? Color.FromRgb(0, 230, 118) : Color.FromRgb(255, 179, 0));
+        var brush = connected ? BrushShellOnline : BrushShellReconnect;
         ServiceConnStatusText.Foreground = brush;
         ServiceHealthDot.Fill = brush;
         SetFooterStatus(connected
@@ -408,8 +465,8 @@ public partial class MainWindow : Window
 
         if (isActivelyOnAir)
         {
-            OnAirBadgeBorder.Background = new SolidColorBrush(Color.FromRgb(211, 47, 47));
-            OnAirBadgeBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(255, 82, 82));
+            OnAirBadgeBorder.Background = BrushShellOnAirBg;
+            OnAirBadgeBorder.BorderBrush = BrushShellOnAirBorder;
             OnAirStatusDot.Fill = Brushes.White;
             OnAirBadgeText.Text = t.IsLiveInputActive
                 ? "ON AIR • LIVE MIC"
@@ -418,36 +475,36 @@ public partial class MainWindow : Window
         }
         else if (t.Status == PlaybackStatus.Paused)
         {
-            OnAirBadgeBorder.Background = new SolidColorBrush(Color.FromRgb(245, 124, 0));
-            OnAirBadgeBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(255, 183, 77));
+            OnAirBadgeBorder.Background = BrushShellPausedBg;
+            OnAirBadgeBorder.BorderBrush = BrushShellPausedBorder;
             OnAirStatusDot.Fill = Brushes.White;
             OnAirBadgeText.Text = "PAUSED";
             OnAirBadgeText.Foreground = Brushes.White;
         }
         else
         {
-            OnAirBadgeBorder.Background = new SolidColorBrush(Color.FromRgb(30, 41, 59));
-            OnAirBadgeBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(71, 85, 105));
-            OnAirStatusDot.Fill = new SolidColorBrush(Color.FromRgb(148, 163, 184));
+            OnAirBadgeBorder.Background = BrushShellStandbyBg;
+            OnAirBadgeBorder.BorderBrush = BrushShellStandbyBorder;
+            OnAirStatusDot.Fill = BrushShellStandbyDot;
             OnAirBadgeText.Text = "STANDBY (OFF AIR)";
-            OnAirBadgeText.Foreground = new SolidColorBrush(Color.FromRgb(203, 213, 225));
+            OnAirBadgeText.Foreground = BrushShellStandbyText;
         }
 
         if (t.OperatingMode == OperatingMode.Automated)
         {
-            ModeBadgeBorder.Background = new SolidColorBrush(Color.FromRgb(0, 200, 83));
+            ModeBadgeBorder.Background = BrushShellAutoBg;
             ModeBadgeText.Text = "AUTOMATIC";
             ToggleModeButton.Content = "⇄ MANUAL";
         }
         else
         {
-            ModeBadgeBorder.Background = new SolidColorBrush(Color.FromRgb(255, 179, 0));
+            ModeBadgeBorder.Background = BrushShellReconnect;
             ModeBadgeText.Text = "MANUAL";
             ToggleModeButton.Content = "⇄ AUTOMATIC";
         }
 
         LiveInputButton.Content = t.IsLiveInputActive ? "🎙 MIC INPUT: ON AIR" : "🎙 MIC INPUT: OFF";
-        LiveInputButton.Background = new SolidColorBrush(t.IsLiveInputActive ? Color.FromRgb(211, 47, 47) : Color.FromRgb(30, 41, 59));
+        LiveInputButton.Background = t.IsLiveInputActive ? BrushShellOnAirBg : BrushShellStandbyBg;
 
         LeftVuBar.Value = Math.Clamp((t.LeftLevelDb + 60.0) / 60.0 * 100.0, 0, 100);
         RightVuBar.Value = Math.Clamp((t.RightLevelDb + 60.0) / 60.0 * 100.0, 0, 100);
@@ -458,11 +515,11 @@ public partial class MainWindow : Window
         OutputDeviceStatusText.Text = isVirtualFallback
             ? "⚠ VIRTUAL AUDIO (No HW)"
             : $"OUT: {t.ActiveOutputDevice}";
-        OutputDeviceStatusText.Foreground = new SolidColorBrush(isVirtualFallback ? Color.FromRgb(253, 224, 71) : Color.FromRgb(203, 213, 225));
+        OutputDeviceStatusText.Foreground = isVirtualFallback ? BrushShellOutWarnFg : BrushShellStandbyText;
         if (OutputDeviceBadgeBorder != null)
         {
-            OutputDeviceBadgeBorder.Background = new SolidColorBrush(isVirtualFallback ? Color.FromRgb(69, 26, 3) : Color.FromRgb(19, 29, 43));
-            OutputDeviceBadgeBorder.BorderBrush = new SolidColorBrush(isVirtualFallback ? Color.FromRgb(245, 158, 11) : Color.FromRgb(36, 49, 69));
+            OutputDeviceBadgeBorder.Background = isVirtualFallback ? BrushShellOutWarnBg : BrushShellOutOkBg;
+            OutputDeviceBadgeBorder.BorderBrush = isVirtualFallback ? BrushShellOutWarnBorder : BrushShellOutOkBorder;
         }
         RtmsStatusText.Text = $"RTMS: {t.RtmsSyncStatus} ({t.PendingRtmsSyncCount})";
 
@@ -481,9 +538,7 @@ public partial class MainWindow : Window
     {
         if (FooterStatusText == null) return;
         FooterStatusText.Text = message;
-        FooterStatusText.Foreground = new SolidColorBrush(isError
-            ? Color.FromRgb(248, 113, 113)
-            : Color.FromRgb(0, 230, 118));
+        FooterStatusText.Foreground = isError ? BrushShellErrFg : BrushShellOnline;
     }
 
     private void OperatorSessionBtn_Click(object sender, RoutedEventArgs e)
@@ -573,8 +628,7 @@ public partial class MainWindow : Window
             if (_rightDockExpanded)
             {
                 _rightDockExpanded = false;
-                LeftOnAirColumn.Width = new GridLength(46, GridUnitType.Star);
-                LeftOnAirColumn.MinWidth = 440;
+                ApplyLeftPaneRatioToGrid(_workspacePrefs.Current.LeftPaneRatio);
                 SplitterColumn.Width = new GridLength(6);
                 ToggleExpandRightDockLabel.Text = "Expand";
             }
@@ -584,27 +638,12 @@ public partial class MainWindow : Window
                 AdvancedPlaylistWidget.ShowLivePlaylistTab();
             }
         }
-        else if (viewIdx == 1) _ = AdvancedLibraryWidget?.RefreshAsync();
+        else if (viewIdx == 1) _ = UniversalMediaLibrary?.RefreshAsync();
         else if (viewIdx == 2) _ = _stateStore.RefreshPlaylistsAsync();
         else if (viewIdx == 3 || viewIdx == 4) _ = _stateStore.RefreshSchedulesAsync();
         else if (viewIdx == 5) _ = _stateStore.RefreshLogsAsync();
         else if (viewIdx == 8) _ = StudioCartwallWidget?.RefreshAsync();
         else if (viewIdx == 9) _ = StudioAudioEditorWidget?.RefreshEnvironmentAsync();
-    }
-
-    private void LibraryViewWidgetBtn_Click(object sender, RoutedEventArgs e)
-    {
-        AdvancedLibraryWidget.Visibility = Visibility.Visible;
-        StudioMediaVaultWidget.Visibility = Visibility.Collapsed;
-        StudioUiHelpers.SetTabButtonSelected(LibraryViewWidgetBtn, LibraryViewTableBtn);
-        _ = AdvancedLibraryWidget.RefreshAsync();
-    }
-
-    private void LibraryViewTableBtn_Click(object sender, RoutedEventArgs e)
-    {
-        AdvancedLibraryWidget.Visibility = Visibility.Collapsed;
-        StudioMediaVaultWidget.Visibility = Visibility.Visible;
-        StudioUiHelpers.SetTabButtonSelected(LibraryViewTableBtn, LibraryViewWidgetBtn);
     }
 
     private void ToggleExpandRightDock_Click(object sender, RoutedEventArgs e)
@@ -619,11 +658,62 @@ public partial class MainWindow : Window
         }
         else
         {
-            LeftOnAirColumn.MinWidth = 440;
-            LeftOnAirColumn.Width = new GridLength(46, GridUnitType.Star);
+            ApplyLeftPaneRatioToGrid(_workspacePrefs.Current.LeftPaneRatio);
             SplitterColumn.Width = new GridLength(6);
             ToggleExpandRightDockLabel.Text = "Expand";
         }
+    }
+
+    private void ApplyWorkspacePreferencesUi()
+    {
+        SetWorkspaceDensity(_workspacePrefs.Current.Density, persist: false);
+        ApplyLeftPaneRatioToGrid(_workspacePrefs.Current.LeftPaneRatio);
+    }
+
+    private void ApplyLeftPaneRatioToGrid(double ratio)
+    {
+        double clamped = Math.Clamp(ratio, 0.30, 0.65);
+        LeftOnAirColumn.MinWidth = 440;
+        LeftOnAirColumn.Width = new GridLength(clamped * 100.0, GridUnitType.Star);
+        RightWorkAreaColumn.MinWidth = 420;
+        RightWorkAreaColumn.Width = new GridLength((1.0 - clamped) * 100.0, GridUnitType.Star);
+    }
+
+    internal void SetWorkspaceDensity(WorkspaceDensity density, bool persist = true)
+    {
+        if (persist)
+            _workspacePrefs.SetDensity(density);
+
+        StudioUiHelpers.ApplyWorkspaceDensityResources(density);
+        if (DensityToggleBtn != null)
+        {
+            bool compact = density == WorkspaceDensity.Compact;
+            DensityToggleBtn.Content = compact ? "▤ COMPACT" : "☷ STD";
+            DensityToggleBtn.ToolTip = compact
+                ? "Compact workspace density active — click for Standard view"
+                : "Standard workspace density active — click for Compact view";
+        }
+        StudioSettingsWidget?.SetWorkspaceDensitySelection(density);
+    }
+
+    private void DensityToggleBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var next = _workspacePrefs.Current.Density == WorkspaceDensity.Compact
+            ? WorkspaceDensity.Standard
+            : WorkspaceDensity.Compact;
+        SetWorkspaceDensity(next, persist: true);
+        SetFooterStatus($"Workspace density switched to {next}.");
+    }
+
+    private void WorkspaceSplitter_DragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
+    {
+        if (_rightDockExpanded || ViewOnAirStudio == null || ViewOnAirStudio.ActualWidth <= 100)
+            return;
+        double available = ViewOnAirStudio.ActualWidth - SplitterColumn.ActualWidth;
+        if (available <= 100) return;
+        double ratio = Math.Clamp(LeftOnAirColumn.ActualWidth / available, 0.30, 0.65);
+        _workspacePrefs.SetLeftPaneRatio(ratio);
+        ApplyLeftPaneRatioToGrid(ratio);
     }
 
     private void TogglePflDeckButton_Click(object sender, RoutedEventArgs e)
@@ -778,6 +868,15 @@ public partial class MainWindow : Window
             }
         }
         catch { }
+    }
+
+    internal void CloseWithoutPrompt()
+    {
+        _isClosingConfirmed = true;
+        _clockTimer.Stop();
+        try { _stateStore.Dispose(); } catch { }
+        try { _ = _client.DisposeAsync(); } catch { }
+        Close();
     }
 
     private async void Window_Closing(object sender, System.ComponentModel.CancelEventArgs e)

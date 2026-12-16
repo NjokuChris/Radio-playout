@@ -210,7 +210,9 @@ public enum RundownCommandType
     ClearEligibleUpcoming = 9,
     LoadPlaylist = 10,
     ApplyFormatClock = 11,
-    ReloadLastStopped = 12
+    ReloadLastStopped = 12,
+    InsertBatch = 13,
+    UpdateSegue = 14
 }
 
 public enum RundownInsertPositionMode

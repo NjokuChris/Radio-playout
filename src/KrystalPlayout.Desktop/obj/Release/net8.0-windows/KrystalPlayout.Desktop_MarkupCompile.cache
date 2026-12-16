@@ -10,11 +10,11 @@ none
 false
 TRACE;RELEASE;NET;NET8_0;NETCOREAPP
 C:\projects\radio_playout\src\KrystalPlayout.Desktop\App.xaml
-161640921494
+17-1762898092
 
-25-1777625448
+27735865712
 2241387749692
-Controls\BroadcastAudioDiagnosticsWidget.xaml;Controls\BroadcastAudioEditorWidget.xaml;Controls\BroadcastCartwallWidget.xaml;Controls\BroadcastLibraryWidget.xaml;Controls\BroadcastLogsWidget.xaml;Controls\BroadcastMediaVaultWidget.xaml;Controls\BroadcastPflDeckWidget.xaml;Controls\BroadcastPlaylistWidget.xaml;Controls\BroadcastRtmsAdsWidget.xaml;Controls\BroadcastSchedulerWidget.xaml;Controls\BroadcastSettingsWidget.xaml;Controls\BroadcastStackWidget.xaml;Controls\BroadcastStationPlaylistsWidget.xaml;Controls\BroadcastVoiceTrackerWidget.xaml;MainWindow.xaml;Themes\StudioTheme.xaml;
+Controls\BroadcastAudioDiagnosticsWidget.xaml;Controls\BroadcastAudioEditorWidget.xaml;Controls\BroadcastCartwallWidget.xaml;Controls\BroadcastLibraryWidget.xaml;Controls\BroadcastLogsWidget.xaml;Controls\BroadcastMediaBrowserControl.xaml;Controls\BroadcastMediaVaultWidget.xaml;Controls\BroadcastPflDeckWidget.xaml;Controls\BroadcastPlaylistWidget.xaml;Controls\BroadcastRtmsAdsWidget.xaml;Controls\BroadcastSchedulerWidget.xaml;Controls\BroadcastSettingsWidget.xaml;Controls\BroadcastStackWidget.xaml;Controls\BroadcastStationPlaylistsWidget.xaml;Controls\BroadcastVoiceTrackerWidget.xaml;MainWindow.xaml;Themes\StudioTheme.xaml;
 
 False
 

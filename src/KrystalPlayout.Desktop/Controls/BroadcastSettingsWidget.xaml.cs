@@ -17,8 +17,11 @@ public partial class BroadcastSettingsWidget : UserControl
 
     public event Action<string>? StatusMessageChanged;
     public event Action<string, bool>? CartHotkeySettingsLoaded;
+    public event Action<WorkspaceDensity>? WorkspaceDensityChanged;
     public event Func<Task>? RtmsSyncRequested;
     public event Func<Task>? FullRefreshRequested;
+
+    private bool _suppressDensityComboEvent;
 
     public BroadcastSettingsWidget()
     {
@@ -26,6 +29,21 @@ public partial class BroadcastSettingsWidget : UserControl
     }
 
     public void AttachStateStore(StudioStateStore store) => _store = store;
+
+    public void SetWorkspaceDensitySelection(WorkspaceDensity density)
+    {
+        if (SettingWorkspaceDensityCombo == null) return;
+        _suppressDensityComboEvent = true;
+        SelectComboByContentOrTag(SettingWorkspaceDensityCombo, density.ToString());
+        _suppressDensityComboEvent = false;
+    }
+
+    private void SettingWorkspaceDensityCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressDensityComboEvent || SettingWorkspaceDensityCombo?.SelectedItem is not ComboBoxItem item) return;
+        if (Enum.TryParse<WorkspaceDensity>(item.Tag?.ToString(), ignoreCase: true, out var density))
+            WorkspaceDensityChanged?.Invoke(density);
+    }
 
     private void SettingsCategory_Checked(object sender, RoutedEventArgs e)
     {

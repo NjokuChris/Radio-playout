@@ -411,6 +411,163 @@ public sealed class RundownProjectionAndCommandTests : IDisposable
         Assert.True(clearRes.Replacement!.ArchivedCount >= 1);
     }
 
+    [Fact]
+    public async Task M2_InsertBatch_PreservesSelectionOrderSkipsDuplicatesAndPopulatesMetadata()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string f1 = CreateDummyAudioFile("batch1.wav");
+        string f2 = CreateDummyAudioFile("batch2.wav");
+        string f3 = CreateDummyAudioFile("batch3.wav");
+
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MB-1", Title = "Batch Song 1", FilePath = f1, DurationMs = 60000, EomMs = 58500, FadeInMs = 150, FadeOutMs = 1400 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MB-2", Title = "Batch Song 2", FilePath = f2, DurationMs = 60000, EomMs = 57000, FadeInMs = 200, FadeOutMs = 1100 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MB-3", Title = "Batch Song 3", FilePath = f3, DurationMs = 60000, EomMs = 59000 });
+
+        var engine = new FakeAudioEngine();
+        using var orch = new PlayoutOrchestrator(engine, _repo, new BroadcastScheduleEvaluator(_repo));
+        await orch.InitializeAsync();
+
+        // Pre-insert MB-2 first
+        await orch.ExecuteRundownCommandAsync(new RundownCommandRequestDto { Command = RundownCommandType.Insert, MediaId = "MB-2", PositionMode = RundownInsertPositionMode.End });
+
+        // InsertBatch with MB-3, MB-2 (dup), MB-1 in explicit order before MB-2
+        var snapshot = await orch.GetRundownSnapshotAsync();
+        string anchorId = snapshot.UpcomingQueue[0].Id;
+
+        var res = await orch.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+        {
+            Command = RundownCommandType.InsertBatch,
+            MediaIds = new List<string> { "MB-3", "MB-2", "MB-1" },
+            PositionMode = RundownInsertPositionMode.BeforeItem,
+            AnchorItemId = anchorId,
+            ExpectedRundownVersion = snapshot.Version
+        });
+
+        Assert.True(res.Ok);
+        Assert.Equal(2, res.AffectedItemIds.Count);
+        Assert.Contains("skipped 1 duplicate", res.Message, StringComparison.OrdinalIgnoreCase);
+
+        var queue = res.Snapshot!.UpcomingQueue;
+        Assert.Equal(new[] { "MB-3", "MB-1", "MB-2" }, queue.Select(q => q.MediaId).ToArray());
+        Assert.Equal(59000, queue[0].EomMs);
+        Assert.Equal(58500, queue[1].EomMs);
+        Assert.Equal(150, queue[1].FadeInMs);
+        Assert.Equal(1400, queue[1].FadeOutMs);
+    }
+
+    [Fact]
+    public async Task M2_UpdateSegue_UpdatesOccurrenceCrossfadeWithoutMutatingLibraryMetadata()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string f1 = CreateDummyAudioFile("seg1.wav");
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MS-1", Title = "Segue Song", FilePath = f1, DurationMs = 60000, OutroMs = 1200 });
+
+        var engine = new FakeAudioEngine();
+        using var orch = new PlayoutOrchestrator(engine, _repo, new BroadcastScheduleEvaluator(_repo));
+        await orch.InitializeAsync();
+
+        var ins = await orch.ExecuteRundownCommandAsync(new RundownCommandRequestDto { Command = RundownCommandType.Insert, MediaId = "MS-1", PositionMode = RundownInsertPositionMode.End });
+        string targetId = ins.AffectedItemIds.Single();
+
+        var upd = await orch.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+        {
+            Command = RundownCommandType.UpdateSegue,
+            TargetItemId = targetId,
+            CrossfadeMs = 4200,
+            ExpectedRundownVersion = ins.Version
+        });
+
+        Assert.True(upd.Ok);
+        Assert.Equal(4200, upd.Snapshot!.UpcomingQueue.Single(q => q.Id == targetId).CrossfadeMs);
+
+        var libraryItem = await _repo.GetMediaByIdAsync("MS-1");
+        Assert.Equal(1200, libraryItem!.OutroMs);
+    }
+
+    [Fact]
+    public async Task M2_LoadPlaylistAppend_DeduplicatesExistingAndHydratesMetadata()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string f1 = CreateDummyAudioFile("pl_a.wav");
+        string f2 = CreateDummyAudioFile("pl_b.wav");
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MPL-1", Title = "Playlist A", FilePath = f1, DurationMs = 60000, EomMs = 58000, FadeInMs = 100, FadeOutMs = 900 });
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MPL-2", Title = "Playlist B", FilePath = f2, DurationMs = 60000, EomMs = 56500, FadeInMs = 250, FadeOutMs = 1500 });
+
+        await _repo.SavePlaylistAsync(new PlaylistDto
+        {
+            Id = "PL-M2",
+            Name = "M2 Append Show",
+            Items = new List<PlaylistItemDto>
+            {
+                new() { Id = "PI-1", PlaylistId = "PL-M2", MediaId = "MPL-1", Position = 1, CrossfadeMs = 1500 },
+                new() { Id = "PI-2", PlaylistId = "PL-M2", MediaId = "MPL-2", Position = 2, CrossfadeMs = 1500 }
+            }
+        });
+
+        var engine = new FakeAudioEngine();
+        using var orch = new PlayoutOrchestrator(engine, _repo, new BroadcastScheduleEvaluator(_repo));
+        await orch.InitializeAsync();
+        await orch.ExecuteRundownCommandAsync(new RundownCommandRequestDto { Command = RundownCommandType.Insert, MediaId = "MPL-1", PositionMode = RundownInsertPositionMode.End });
+
+        var res = await orch.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+        {
+            Command = RundownCommandType.LoadPlaylist,
+            PlaylistId = "PL-M2",
+            ReplacementPolicy = QueueReplacementPolicy.Append
+        });
+
+        Assert.True(res.Ok);
+        var queue = res.Snapshot!.UpcomingQueue;
+        Assert.Equal(new[] { "MPL-1", "MPL-2" }, queue.Select(q => q.MediaId).ToArray());
+        Assert.Equal(56500, queue[1].EomMs);
+        Assert.Equal(250, queue[1].FadeInMs);
+        Assert.Equal(1500, queue[1].FadeOutMs);
+        Assert.Contains("skipped 1 already queued", res.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task M2_UnrecordedVoiceTrackPlaceholder_InsertsSafelyAndSkipsUnrecordedOnPlayout()
+    {
+        await _repo.InitializeDatabaseAsync();
+        string fMusic = CreateDummyAudioFile("after_vt.wav");
+        await _repo.UpsertMediaItemAsync(new MediaItemDto { Id = "MVT-NEXT", Title = "Real Song After VT", FilePath = fMusic, DurationMs = 60000 });
+
+        var engine = new FakeAudioEngine();
+        using var orch = new PlayoutOrchestrator(engine, _repo, new BroadcastScheduleEvaluator(_repo));
+        await orch.InitializeAsync();
+
+        // Insert unrecorded VT placeholder WITHOUT supplying any MediaId
+        var vtRes = await orch.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+        {
+            Command = RundownCommandType.Insert,
+            IsVoiceTrack = true,
+            Source = PlaybackSourceType.LiveAssistManual,
+            PositionMode = RundownInsertPositionMode.End
+        });
+        Assert.True(vtRes.Ok);
+        var vtItem = vtRes.Snapshot!.UpcomingQueue.Single();
+        Assert.True(vtItem.IsVoiceTrack);
+        Assert.False(vtItem.HasSavedVoiceTrack);
+        Assert.Equal(PlayoutRepository.VoiceTrackPlaceholderMediaId, vtItem.MediaId);
+        Assert.DoesNotContain(await _repo.GetMediaLibraryAsync(), m => m.Id == PlayoutRepository.VoiceTrackPlaceholderMediaId);
+
+        // Append a real song after it
+        await orch.ExecuteRundownCommandAsync(new RundownCommandRequestDto
+        {
+            Command = RundownCommandType.Insert,
+            MediaId = "MVT-NEXT",
+            PositionMode = RundownInsertPositionMode.End
+        });
+
+        // Advance automation: unrecorded VT must be skipped cleanly and real song plays
+        await orch.PlayNextFromQueueAsync(crossfade: false);
+        Assert.NotNull(engine.CurrentItem);
+        Assert.Equal("MVT-NEXT", engine.CurrentItem!.MediaId);
+
+        var logs = await _repo.GetActivityLogsAsync(20);
+        Assert.Contains(logs, l => l.Action == "VT_UNRECORDED_SKIP");
+    }
+
     private string CreateDummyAudioFile(string name)
     {
         string path = Path.Combine(_tempDir, name);
