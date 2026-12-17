@@ -42,6 +42,7 @@ public sealed class StudioStateStore : IDisposable
     public bool GlobalPreviewMode { get; private set; }
     public bool GlobalDeleteMode { get; private set; }
     public string StationName { get; private set; } = "KRYSTAL 99.5 FM";
+    public string StationLogoBase64 { get; private set; } = string.Empty;
     public string? LastErrorMessage { get; private set; }
     public string CurrentUsername { get; private set; } = "admin";
     public string CurrentDisplayName { get; private set; } = "Studio Administrator";
@@ -64,6 +65,7 @@ public sealed class StudioStateStore : IDisposable
     public event Action<bool>? ConnectionStateChanged;
     public event Action<bool, bool>? GlobalModesChanged;
     public event Action<string>? StationNameChanged;
+    public event Action<string>? StationLogoChanged;
     public event Action<string>? StatusErrorOccurred;
     public event Action<string, string, UserRole>? OperatorSessionChanged;
 
@@ -85,6 +87,15 @@ public sealed class StudioStateStore : IDisposable
         if (string.IsNullOrWhiteSpace(stationName)) return;
         StationName = stationName.Trim();
         StationNameChanged?.Invoke(StationName);
+    }
+
+    public void SetStationLogoBase64(string? logoBase64)
+    {
+        string normalized = (logoBase64 ?? string.Empty).Trim();
+        if (string.Equals(StationLogoBase64, normalized, StringComparison.Ordinal))
+            return;
+        StationLogoBase64 = normalized;
+        StationLogoChanged?.Invoke(StationLogoBase64);
     }
 
     public bool SetStationTimeZone(string? timeZoneId)
@@ -192,6 +203,7 @@ public sealed class StudioStateStore : IDisposable
             }
             if (settings.TryGetValue("StationName", out var stName) && !string.IsNullOrWhiteSpace(stName))
                 SetStationName(stName);
+            SetStationLogoBase64(settings.TryGetValue("StationLogoBase64", out var stLogo) ? stLogo : string.Empty);
 
             await RefreshLogsInternalAsync(ct).ConfigureAwait(false);
 
@@ -291,6 +303,12 @@ public sealed class StudioStateStore : IDisposable
         var settings = await _client.GetSystemSettingsAsync(ct).ConfigureAwait(false);
         if (settings.TryGetValue("TimeZoneId", out var tzId) && !string.IsNullOrWhiteSpace(tzId))
             SetStationTimeZone(tzId);
+        if (settings.TryGetValue("StationName", out var stName) && !string.IsNullOrWhiteSpace(stName))
+            SetStationName(stName);
+        if (settings.TryGetValue("StationLogoBase64", out var stLogo))
+            SetStationLogoBase64(stLogo);
+        else
+            SetStationLogoBase64(string.Empty);
     }
 
     public Task RefreshLogsAsync(CancellationToken ct = default) => RefreshLogsInternalAsync(ct);

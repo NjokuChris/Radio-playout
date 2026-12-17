@@ -22,6 +22,7 @@ public partial class BroadcastSettingsWidget : UserControl
     public event Func<Task>? FullRefreshRequested;
 
     private bool _suppressDensityComboEvent;
+    private string _pendingStationLogoBase64 = string.Empty;
 
     public BroadcastSettingsWidget()
     {
@@ -96,6 +97,11 @@ public partial class BroadcastSettingsWidget : UserControl
             SettingStationNameBox.Text = stName;
             _store.SetStationName(stName);
         }
+        _pendingStationLogoBase64 = settings.TryGetValue("StationLogoBase64", out var stLogo) && stLogo != null
+            ? stLogo.Trim()
+            : string.Empty;
+        UpdateLogoPreview(_pendingStationLogoBase64);
+        _store.SetStationLogoBase64(_pendingStationLogoBase64);
         SettingStartWithWindowsCheck.IsChecked = ParseBoolSetting(settings, "StartWithWindows", false);
         SettingAskOnCloseCheck.IsChecked = ParseBoolSetting(settings, "AskOnClose", true);
         SettingKeepScheduledCheck.IsChecked = ParseBoolSetting(settings, "KeepScheduledTracksOnExit", true);
@@ -188,6 +194,56 @@ public partial class BroadcastSettingsWidget : UserControl
         }
     }
 
+    private void UploadStationLogo_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Upload Station Logo",
+            Filter = StudioUiHelpers.ImageFileDialogFilter,
+            Multiselect = false
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        if (!ApplyUploadedLogoFile(dlg.FileName, out string error))
+        {
+            SettingsSavedFeedbackText.Text = $"⚠ {error}";
+            SettingsSavedFeedbackText.Foreground = new SolidColorBrush(Color.FromRgb(248, 113, 113));
+            StatusMessageChanged?.Invoke(SettingsSavedFeedbackText.Text);
+            return;
+        }
+
+        SettingsSavedFeedbackText.Text = "Station logo loaded — click Apply & Save Settings to publish.";
+        SettingsSavedFeedbackText.Foreground = new SolidColorBrush(Color.FromRgb(96, 165, 250));
+        StatusMessageChanged?.Invoke("Station logo preview updated — click Apply & Save to persist.");
+    }
+
+    internal bool ApplyUploadedLogoFile(string filePath, out string error)
+    {
+        if (!StudioUiHelpers.TryEncodeStationLogoToBase64(filePath, out string base64, out error))
+            return false;
+
+        _pendingStationLogoBase64 = base64;
+        UpdateLogoPreview(base64);
+        return true;
+    }
+
+    internal void ResetStationLogo_Click(object sender, RoutedEventArgs e)
+    {
+        _pendingStationLogoBase64 = string.Empty;
+        UpdateLogoPreview(string.Empty);
+        SettingsSavedFeedbackText.Text = "Restored default station emblem — click Apply & Save Settings to publish.";
+        SettingsSavedFeedbackText.Foreground = new SolidColorBrush(Color.FromRgb(96, 165, 250));
+    }
+
+    private void UpdateLogoPreview(string? base64)
+    {
+        var custom = StudioUiHelpers.TryDecodeBase64Bitmap(base64);
+        SettingStationLogoPreview.Source = custom ?? StudioUiHelpers.GetDefaultStationLogoImage();
+        SettingStationLogoStatusText.Text = custom != null ? "Custom station logo active" : "Default Krystal emblem";
+        if (SettingResetLogoBtn != null)
+            SettingResetLogoBtn.IsEnabled = custom != null;
+    }
+
     private void BrowseVoiceTrackFolder_Click(object sender, RoutedEventArgs e)
     {
         using var dlg = new System.Windows.Forms.FolderBrowserDialog
@@ -257,7 +313,9 @@ public partial class BroadcastSettingsWidget : UserControl
             await RtmsSyncRequested();
     }
 
-    private async void SaveStationSettings_Click(object sender, RoutedEventArgs e)
+    private async void SaveStationSettings_Click(object sender, RoutedEventArgs e) => await SaveSettingsAsync();
+
+    internal async Task SaveSettingsAsync()
     {
         if (_store == null) return;
         string closeAction = (SettingCloseActionCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "Ask";
@@ -269,6 +327,7 @@ public partial class BroadcastSettingsWidget : UserControl
         var dict = new Dictionary<string, string>
         {
             ["StationName"] = SettingStationNameBox.Text.Trim(),
+            ["StationLogoBase64"] = _pendingStationLogoBase64,
             ["StartWithWindows"] = (SettingStartWithWindowsCheck.IsChecked == true).ToString().ToLowerInvariant(),
             ["AskOnClose"] = (SettingAskOnCloseCheck.IsChecked == true).ToString().ToLowerInvariant(),
             ["KeepScheduledTracksOnExit"] = (SettingKeepScheduledCheck.IsChecked == true).ToString().ToLowerInvariant(),
@@ -304,6 +363,7 @@ public partial class BroadcastSettingsWidget : UserControl
         }
 
         _store.SetStationName(dict["StationName"]);
+        _store.SetStationLogoBase64(_pendingStationLogoBase64);
         _store.SetStationTimeZone(dict["TimeZoneId"]);
 
         try

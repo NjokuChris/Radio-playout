@@ -138,7 +138,7 @@
                 <!-- Left: Station Emblem + On-Air / Mode / Service Telemetry Cluster -->
                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                     <Border Background="#111C30" BorderBrush="#263B5E" BorderThickness="1" CornerRadius="8" Padding="4" Margin="0,0,7,0">
-                        <Image Source="pack://application:,,,/KrystalPlayout.Desktop;component/Assets/krystal_logo.png" Width="22" Height="22" RenderOptions.BitmapScalingMode="HighQuality" />
+                        <Image x:Name="StationLogoImage" Source="pack://application:,,,/KrystalPlayout.Desktop;component/Assets/krystal_logo.png" Width="22" Height="22" RenderOptions.BitmapScalingMode="HighQuality" />
                     </Border>
                     <StackPanel VerticalAlignment="Center" Margin="0,0,10,0">
                         <TextBlock x:Name="StationIdentityText" Text="KRYSTAL 99.5 FM" FontWeight="Bold" FontSize="13" Foreground="#F8FAFC" />

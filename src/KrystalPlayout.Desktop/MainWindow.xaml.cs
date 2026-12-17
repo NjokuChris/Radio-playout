@@ -134,6 +134,10 @@ public partial class MainWindow : Window
         {
             StationIdentityText.Text = stationName.ToUpperInvariant();
         });
+        _stateStore.StationLogoChanged += logoBase64 => Dispatcher.InvokeAsync(() =>
+        {
+            ApplyStationLogoVisual(logoBase64);
+        });
         _stateStore.ConnectionStateChanged += connected => Dispatcher.InvokeAsync(() => OnConnectionStateChanged(connected));
         _stateStore.DomainStateChanged += change => Dispatcher.InvokeAsync(async () => await HandleDomainRefreshAsync(change));
         _stateStore.StatusErrorOccurred += msg => Dispatcher.BeginInvoke(() => SetFooterStatus($"⚠ {msg}", isError: true));
@@ -242,6 +246,16 @@ public partial class MainWindow : Window
             Dispatcher.BeginInvoke(() => NavStudioRadio.IsChecked = true);
         };
         StudioStationPlaylistsWidget.StatusMessageChanged += msg => SetFooterStatus(msg);
+    }
+
+    private void ApplyStationLogoVisual(string? logoBase64)
+    {
+        var img = StudioUiHelpers.TryDecodeBase64Bitmap(logoBase64) ?? StudioUiHelpers.GetDefaultStationLogoImage();
+        if (img != null && StationLogoImage != null)
+        {
+            StationLogoImage.Source = img;
+            Icon = img;
+        }
     }
 
     private void MainWindow_PreviewKeyDown(object sender, KeyEventArgs e)

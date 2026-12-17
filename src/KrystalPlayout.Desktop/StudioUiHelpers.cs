@@ -20,6 +20,90 @@ public static class StudioUiHelpers
     public static string AudioFileDialogFilter =>
         "Supported Audio (*.wav;*.mp3;*.flac;*.ogg;*.aac;*.m4a;*.wma)|*.wav;*.mp3;*.flac;*.ogg;*.aac;*.m4a;*.wma|All Files (*.*)|*.*";
 
+    public static string ImageFileDialogFilter =>
+        "Image Files (*.png;*.jpg;*.jpeg;*.bmp;*.ico;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.ico;*.gif|All Files (*.*)|*.*";
+
+    public static BitmapImage? GetDefaultStationLogoImage()
+    {
+        try
+        {
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.UriSource = new Uri("pack://application:,,,/KrystalPlayout.Desktop;component/Assets/krystal_logo.png", UriKind.Absolute);
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.EndInit();
+            bmp.Freeze();
+            return bmp;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static BitmapImage? TryDecodeBase64Bitmap(string? base64)
+    {
+        if (string.IsNullOrWhiteSpace(base64)) return null;
+        try
+        {
+            byte[] bytes = Convert.FromBase64String(base64.Trim());
+            return TryDecodeBitmap(bytes, 0, bytes.Length);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static bool TryEncodeStationLogoToBase64(string filePath, out string base64, out string error)
+    {
+        base64 = string.Empty;
+        error = string.Empty;
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+        {
+            error = "Selected logo file could not be found.";
+            return false;
+        }
+
+        try
+        {
+            var info = new FileInfo(filePath);
+            if (info.Length > 10 * 1024 * 1024)
+            {
+                error = "Logo file exceeds the 10 MB maximum size limit.";
+                return false;
+            }
+
+            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            var decoder = BitmapDecoder.Create(fs, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+            if (decoder.Frames.Count == 0)
+            {
+                error = "Selected file does not contain a readable image.";
+                return false;
+            }
+
+            BitmapSource frame = decoder.Frames[0];
+            double maxDim = Math.Max(frame.PixelWidth, frame.PixelHeight);
+            if (maxDim > 256.0 && maxDim > 0)
+            {
+                double scale = 256.0 / maxDim;
+                frame = new TransformedBitmap(frame, new ScaleTransform(scale, scale));
+            }
+
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(frame));
+            using var outMs = new MemoryStream();
+            encoder.Save(outMs);
+            base64 = Convert.ToBase64String(outMs.ToArray());
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = $"Invalid image file: {ex.Message}";
+            return false;
+        }
+    }
+
     public static string? PromptTextDialog(Window? owner, string title, string prompt, string defaultValue)
     {
         var win = new Window

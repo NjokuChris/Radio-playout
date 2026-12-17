@@ -74,7 +74,26 @@
                             <Border Grid.Column="0" Style="{StaticResource StudioSectionCard}" Padding="14">
                                 <StackPanel>
                                     <TextBlock Text="Station Call Sign / Identity" FontSize="11" FontWeight="SemiBold" Foreground="#CBD5E1" Margin="0,0,0,5" />
-                                    <TextBox x:Name="SettingStationNameBox" Padding="9,6" Text="Krystal 99.5 FM" Margin="0,0,0,14" />
+                                    <TextBox x:Name="SettingStationNameBox" Padding="9,6" Text="Krystal 99.5 FM" Margin="0,0,0,12" />
+
+                                    <TextBlock Text="Station Brand Logo" FontSize="11" FontWeight="SemiBold" Foreground="#CBD5E1" Margin="0,0,0,6" />
+                                    <Border Background="#09111E" BorderBrush="#1B2A42" BorderThickness="1" CornerRadius="7" Padding="10,8" Margin="0,0,0,14">
+                                        <StackPanel>
+                                            <DockPanel Margin="0,0,0,8">
+                                                <Border Background="#111C30" BorderBrush="#263B5E" BorderThickness="1" CornerRadius="7" Width="38" Height="38" Padding="3" Margin="0,0,10,0" ClipToBounds="True">
+                                                    <Image x:Name="SettingStationLogoPreview" Source="pack://application:,,,/KrystalPlayout.Desktop;component/Assets/krystal_logo.png" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" />
+                                                </Border>
+                                                <StackPanel VerticalAlignment="Center">
+                                                    <TextBlock x:Name="SettingStationLogoStatusText" Text="Default Krystal emblem" FontSize="11.5" FontWeight="SemiBold" Foreground="#E2E8F0" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Text="Displayed on the On-Air console header" FontSize="10" Foreground="#7C90AB" TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                            </DockPanel>
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                                <Button x:Name="SettingUploadLogoBtn" Content="Upload Logo..." Style="{StaticResource StudioPrimaryButton}" Padding="11,5" FontSize="10.5" Margin="0,0,6,0" Click="UploadStationLogo_Click" ToolTip="Upload custom station logo (PNG, JPG, BMP, ICO — scaled cleanly for the studio console)" />
+                                                <Button x:Name="SettingResetLogoBtn" Content="Reset" Style="{StaticResource BroadcastTransportButton}" Padding="10,5" FontSize="10.5" Margin="0" IsEnabled="False" Click="ResetStationLogo_Click" ToolTip="Restore default Krystal Playout emblem" />
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
 
                                     <TextBlock Text="Startup &amp; Window Behavior" FontSize="10.5" FontWeight="Bold" Foreground="#60A5FA" Margin="0,0,0,8" />
                                     <CheckBox x:Name="SettingStartWithWindowsCheck" FontSize="11.5" Margin="0,0,0,9">

@@ -6163,6 +6163,148 @@ public sealed class PlayoutAndRtmsIntegrationTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task StationLogoUpload_ValidAndInvalidFiles_PersistsToServiceAndUpdatesMainWindowHeaderAndResets()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton(_repo);
+        builder.Services.AddSingleton<StationClock>();
+        builder.Services.AddSingleton<IAudioEngine>(new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0 });
+        builder.Services.AddSingleton<IAudioProductionService>(new AudioProductionService(_tempDir));
+        builder.Services.AddSingleton<BroadcastScheduleEvaluator>();
+        builder.Services.AddSingleton<FormatClockGenerator>();
+        builder.Services.AddSingleton<NowPlayingExporter>();
+        builder.Services.AddSingleton<PlayoutOrchestrator>();
+        builder.Services.AddSingleton<BroadcastMaintenanceService>();
+        builder.Services.AddSingleton<SessionTokenService>();
+        builder.Services.AddHttpClient<RtmsIntegrationAdapter>();
+        builder.Services.AddSignalR();
+
+        await using var app = builder.Build();
+        app.MapKrystalPlayoutApi();
+        await app.StartAsync();
+
+        string isolatedPrefs = Path.Combine(_tempDir, "logo_prefs.json");
+        string logoPng = Path.Combine(_tempDir, "station_custom_logo.png");
+        string corruptFile = Path.Combine(_tempDir, "not_an_image.png");
+        await File.WriteAllBytesAsync(corruptFile, System.Text.Encoding.UTF8.GetBytes("not a valid image"));
+
+        // Generate a real 320x160 PNG to verify scaling (<=256px max dimension), persistence, reload, and reset
+        var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(320, 160, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+        var dv = new System.Windows.Media.DrawingVisual();
+        using (var dc = dv.RenderOpen())
+        {
+            dc.DrawRectangle(System.Windows.Media.Brushes.DeepSkyBlue, null, new System.Windows.Rect(0, 0, 320, 160));
+        }
+        rtb.Render(dv);
+        var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
+        await using (var fs = File.Create(logoPng))
+            encoder.Save(fs);
+
+        try
+        {
+            string baseAddress = app.Services.GetRequiredService<IServer>()
+                .Features.Get<IServerAddressesFeature>()!
+                .Addresses.First();
+
+            var orchestrator = app.Services.GetRequiredService<PlayoutOrchestrator>();
+            await orchestrator.InitializeAsync();
+
+            var tcs = new TaskCompletionSource<Exception?>();
+            var staThread = new Thread(() =>
+            {
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
+                if (System.Windows.Application.Current == null)
+                {
+                    if (System.Windows.Application.ResourceAssembly == null)
+                        System.Windows.Application.ResourceAssembly = typeof(KrystalPlayout.Desktop.App).Assembly;
+                    var wpfApp = new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+                    wpfApp.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+                    {
+                        Source = new Uri("/KrystalPlayout.Desktop;component/Themes/StudioTheme.xaml", UriKind.Relative)
+                    });
+                }
+
+                _ = dispatcher.InvokeAsync(async () =>
+                {
+                    try
+                    {
+                        var mainWin = new KrystalPlayout.Desktop.MainWindow(baseAddress, isolatedPrefs)
+                        {
+                            Width = 1280,
+                            Height = 720,
+                            Left = -32000,
+                            Top = -32000,
+                            ShowInTaskbar = false
+                        };
+                        mainWin.Show();
+                        await Task.Delay(500);
+
+                        mainWin.NavSettingsRadio.IsChecked = true;
+                        await Task.Delay(80);
+
+                        // Invalid image must be rejected cleanly with clear error
+                        Assert.False(mainWin.StudioSettingsWidget.ApplyUploadedLogoFile(corruptFile, out string errMsg));
+                        Assert.False(string.IsNullOrWhiteSpace(errMsg));
+
+                        // Valid oversized PNG scales down to <=256px max dimension, updates header on save, and persists in DB
+                        Assert.True(mainWin.StudioSettingsWidget.ApplyUploadedLogoFile(logoPng, out string okErr), okErr);
+                        Assert.Equal("Custom station logo active", mainWin.StudioSettingsWidget.SettingStationLogoStatusText.Text);
+                        Assert.True(mainWin.StudioSettingsWidget.SettingResetLogoBtn.IsEnabled);
+
+                        await mainWin.StudioSettingsWidget.SaveSettingsAsync();
+                        await Task.Delay(120);
+
+                        var stored = await _repo.GetAllSettingsAsync();
+                        Assert.True(stored.TryGetValue("StationLogoBase64", out var savedB64) && !string.IsNullOrWhiteSpace(savedB64));
+                        var decoded = KrystalPlayout.Desktop.StudioUiHelpers.TryDecodeBase64Bitmap(savedB64);
+                        Assert.NotNull(decoded);
+                        Assert.True(decoded.PixelWidth <= 256 && decoded.PixelHeight <= 256);
+
+                        var headerBmp = Assert.IsType<System.Windows.Media.Imaging.BitmapImage>(mainWin.StationLogoImage.Source);
+                        Assert.Equal(decoded.PixelWidth, headerBmp.PixelWidth);
+
+                        // Reset restores default emblem and clears stored custom logo
+                        mainWin.StudioSettingsWidget.ResetStationLogo_Click(mainWin.StudioSettingsWidget.SettingResetLogoBtn, new System.Windows.RoutedEventArgs());
+                        await mainWin.StudioSettingsWidget.SaveSettingsAsync();
+                        await Task.Delay(120);
+
+                        var afterReset = await _repo.GetAllSettingsAsync();
+                        Assert.True(afterReset.TryGetValue("StationLogoBase64", out var cleared) && string.IsNullOrEmpty(cleared));
+                        Assert.Equal("Default Krystal emblem", mainWin.StudioSettingsWidget.SettingStationLogoStatusText.Text);
+                        Assert.False(mainWin.StudioSettingsWidget.SettingResetLogoBtn.IsEnabled);
+
+                        mainWin.CloseWithoutPrompt();
+                        tcs.TrySetResult(null);
+                    }
+                    catch (Exception ex)
+                    {
+                        tcs.TrySetResult(ex);
+                    }
+                    finally
+                    {
+                        dispatcher.InvokeShutdown();
+                    }
+                });
+
+                System.Windows.Threading.Dispatcher.Run();
+            });
+            staThread.SetApartmentState(ApartmentState.STA);
+            staThread.Start();
+
+            var err = await tcs.Task;
+            if (err != null) throw err;
+            staThread.Join(TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
     public void Dispose()
     {
         _repo.Dispose();

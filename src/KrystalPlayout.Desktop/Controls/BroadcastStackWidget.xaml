@@ -694,14 +694,31 @@
                                                         </TextBlock>
                                                     </Border>
 
-                                                    <!-- Compact PFL + Drag Grip / Remove Actions -->
+                                                    <!-- Compact PFL + Remove + Drag Grip Actions -->
                                                     <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center">
                                                         <Button Width="24" Height="24" Margin="0,0,4,0" Padding="0" Background="Transparent" BorderBrush="#23375E" Style="{StaticResource BroadcastTransportButton}" Tag="{Binding}" Click="CueQueueRowCard_Click" ToolTip="Cue / PFL (click again to stop)">
                                                             <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7F6;" FontSize="10.5" Foreground="#93C5FD" />
                                                         </Button>
-                                                        <Button Width="22" Height="24" Margin="0" Padding="0" Background="Transparent" BorderBrush="Transparent" Style="{StaticResource BroadcastTransportButton}" Tag="{Binding}" Click="RemoveQueueRowCard_Click" ToolTip="Remove item from Stack (or drag card to reorder)">
-                                                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE700;" FontSize="11" Foreground="#7C90AB" />
+                                                        <Button Width="24" Height="24" Margin="0,0,4,0" Padding="0" Cursor="Hand" Tag="{Binding}" Click="RemoveQueueRowCard_Click" ToolTip="Remove item from Stack">
+                                                            <Button.Template>
+                                                                <ControlTemplate TargetType="Button">
+                                                                    <Border x:Name="RmBd" CornerRadius="5" Background="Transparent" BorderBrush="#33202A" BorderThickness="1">
+                                                                        <TextBlock x:Name="RmGlyph" FontFamily="Segoe MDL2 Assets" Text="&#xE74D;" FontSize="10.5" Foreground="#94A3B8" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                                    </Border>
+                                                                    <ControlTemplate.Triggers>
+                                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                                            <Setter TargetName="RmBd" Property="Background" Value="#5C1922" />
+                                                                            <Setter TargetName="RmBd" Property="BorderBrush" Value="#EF4444" />
+                                                                            <Setter TargetName="RmGlyph" Property="Foreground" Value="#FCA5A5" />
+                                                                        </Trigger>
+                                                                        <Trigger Property="IsPressed" Value="True">
+                                                                            <Setter TargetName="RmBd" Property="Opacity" Value="0.78" />
+                                                                        </Trigger>
+                                                                    </ControlTemplate.Triggers>
+                                                                </ControlTemplate>
+                                                            </Button.Template>
                                                         </Button>
+                                                        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE700;" FontSize="10" Foreground="#475569" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="2,0,0,0" ToolTip="Drag row to reorder" />
                                                     </StackPanel>
                                                 </Grid>
                                             </Grid>
