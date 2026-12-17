@@ -30,6 +30,9 @@ public partial class BroadcastStackWidget : UserControl
     private int _lastEomLevel = -1;
     private bool _vizWasAtRest = true;
     private DataGridRow? _dragHighlightRow;
+    private IReadOnlyList<QueueItemDto> _lastFullQueue = Array.Empty<QueueItemDto>();
+    private int _stackViewLimit;
+    private bool _isDeckPlaying;
 
     private static readonly SolidColorBrush BrushArtAccentDefault = CreateFrozenBrush(56, 189, 248);
     private static readonly SolidColorBrush BrushArtAccentVt = CreateFrozenBrush(45, 212, 191);
@@ -60,10 +63,10 @@ public partial class BroadcastStackWidget : UserControl
     private static readonly SolidColorBrush BrushDefaultRemaining = CreateFrozenBrush(251, 191, 36);
     private static readonly SolidColorBrush BrushTimeAnnouncerOn = CreateFrozenBrush(0, 230, 118);
     private static readonly SolidColorBrush BrushTimeAnnouncerOff = CreateFrozenBrush(138, 155, 178);
-    private static readonly SolidColorBrush BrushVizIdle = CreateFrozenBrush(30, 41, 59);
-    private static readonly SolidColorBrush BrushVizLow = CreateFrozenBrush(34, 197, 94);
+    private static readonly SolidColorBrush BrushVizIdle = CreateFrozenBrush(15, 29, 54);
+    private static readonly SolidColorBrush BrushVizLow = CreateFrozenBrush(37, 99, 235);
     private static readonly SolidColorBrush BrushVizMid = CreateFrozenBrush(56, 189, 248);
-    private static readonly SolidColorBrush BrushVizPeak = CreateFrozenBrush(245, 158, 11);
+    private static readonly SolidColorBrush BrushVizPeak = CreateFrozenBrush(103, 232, 249);
 
     public event Func<string, long?, Task>? CueMediaRequested;
     public event Func<string[], bool, Task>? ExternalFilesDropRequested;
@@ -155,8 +158,8 @@ public partial class BroadcastStackWidget : UserControl
             PlaybackStateText.Text = t.Status.ToString().ToUpperInvariant();
             NowPlayingTitleText.Text = t.NowPlaying.Title;
             NowPlayingArtistText.Text = t.NowPlaying.Artist;
-            NowPlayingCategoryText.Text = $"Category: {t.NowPlaying.CategoryName}";
-            NowPlayingSourceText.Text = $"Source: {t.NowPlaying.AddedBy}";
+            NowPlayingCategoryText.Text = string.IsNullOrWhiteSpace(t.NowPlaying.CategoryName) ? "Music" : t.NowPlaying.CategoryName;
+            NowPlayingSourceText.Text = string.IsNullOrWhiteSpace(t.NowPlaying.AddedBy) ? "Studio Deck" : t.NowPlaying.AddedBy;
             NowPlayingMediaBadgeText.Text = string.IsNullOrWhiteSpace(t.NowPlaying.MediaNumber)
                 ? $"#{t.NowPlaying.MediaId}"
                 : t.NowPlaying.MediaNumber;
@@ -179,8 +182,8 @@ public partial class BroadcastStackWidget : UserControl
             PlaybackStateText.Text = t.ActiveCarts.Count > 1 ? $"CARTWALL ({t.ActiveCarts.Count} PLAYING)" : "CARTWALL PLAYING";
             NowPlayingTitleText.Text = $"{keyPrefix}{(string.IsNullOrWhiteSpace(primaryCart.Label) ? "Cartwall Audio" : primaryCart.Label)}";
             NowPlayingArtistText.Text = $"Cartwall • {primaryCart.OutputRoute}";
-            NowPlayingCategoryText.Text = "Category: Cartwall";
-            NowPlayingSourceText.Text = "Source: Instant Cartwall";
+            NowPlayingCategoryText.Text = "Cartwall";
+            NowPlayingSourceText.Text = "Instant Cartwall";
             NowPlayingMediaBadgeText.Text = string.IsNullOrWhiteSpace(primaryCart.ShortcutKey) ? "CART" : primaryCart.ShortcutKey;
 
             NowPlayingProgressBar.Value = cartProgress;
@@ -195,8 +198,8 @@ public partial class BroadcastStackWidget : UserControl
             PlaybackStateText.Text = t.Status.ToString().ToUpperInvariant();
             NowPlayingTitleText.Text = "Standby — Ready for Playout";
             NowPlayingArtistText.Text = _store?.StationName ?? "KRYSTAL 99.5 FM";
-            NowPlayingCategoryText.Text = "Category: --";
-            NowPlayingSourceText.Text = "Source: --";
+            NowPlayingCategoryText.Text = "Standby";
+            NowPlayingSourceText.Text = "Studio Deck";
             NowPlayingMediaBadgeText.Text = "--";
 
             NowPlayingProgressBar.Value = 0;
@@ -222,6 +225,21 @@ public partial class BroadcastStackWidget : UserControl
         _suppressStopAfterEvent = true;
         StopAfterTrackToggleBtn.IsChecked = t.OperatingMode == OperatingMode.LiveAssist;
         _suppressStopAfterEvent = false;
+
+        UpdatePlayPauseButtonVisual(t.Status is PlaybackStatus.Playing or PlaybackStatus.Crossfading);
+    }
+
+    private void UpdatePlayPauseButtonVisual(bool isPlayingMainDeck)
+    {
+        if (_isDeckPlaying == isPlayingMainDeck &&
+            PlayPausePlayGlyph.Visibility == (isPlayingMainDeck ? Visibility.Collapsed : Visibility.Visible))
+        {
+            return;
+        }
+        _isDeckPlaying = isPlayingMainDeck;
+        PlayPausePlayGlyph.Visibility = isPlayingMainDeck ? Visibility.Collapsed : Visibility.Visible;
+        PlayPausePauseGlyph.Visibility = isPlayingMainDeck ? Visibility.Visible : Visibility.Collapsed;
+        PlayPauseBtn.ToolTip = isPlayingMainDeck ? "Pause On-Air Playback" : "Play / Resume On-Air Playback";
     }
 
     private void UpdateHeroStateVisuals(
@@ -418,8 +436,12 @@ public partial class BroadcastStackWidget : UserControl
 
     private void ApplyQueue(IReadOnlyList<QueueItemDto> queue)
     {
-        QueueDataGrid.ItemsSource = queue;
-        QueueCountBadgeText.Text = $"{queue.Count} ITEM{(queue.Count == 1 ? "" : "S")}";
+        _lastFullQueue = queue;
+        var displayed = (_stackViewLimit > 0 && queue.Count > _stackViewLimit)
+            ? queue.Take(_stackViewLimit).ToList()
+            : queue;
+        QueueDataGrid.ItemsSource = displayed;
+        QueueCountBadgeText.Text = $"{queue.Count} item{(queue.Count == 1 ? "" : "s")}";
         if (StackShortQueueHint != null)
         {
             if (queue.Count == 0)
@@ -439,6 +461,31 @@ public partial class BroadcastStackWidget : UserControl
                 StackShortQueueHint.Visibility = Visibility.Collapsed;
             }
         }
+    }
+
+    private void StackViewFilterCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (StackViewFilterCombo?.SelectedItem is ComboBoxItem cbi &&
+            int.TryParse(cbi.Tag?.ToString(), out int limit))
+        {
+            _stackViewLimit = limit;
+            if (IsLoaded && _lastFullQueue.Count > 0)
+                ApplyQueue(_lastFullQueue);
+        }
+    }
+
+    private async void OnAirPflQuickBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_store == null) return;
+        var candidate = QueueDataGrid.SelectedItem as QueueItemDto
+            ?? _lastFullQueue.FirstOrDefault(q => !string.IsNullOrWhiteSpace(q.MediaId))
+            ?? _store.Telemetry?.NowPlaying;
+        if (candidate != null && !string.IsNullOrWhiteSpace(candidate.MediaId) && CueMediaRequested != null)
+        {
+            await CueMediaRequested.Invoke(candidate.MediaId, candidate.CustomStartMs > 0 ? candidate.CustomStartMs : null);
+            return;
+        }
+        StatusMessageChanged?.Invoke("Select a track in the Stack or Playlist to audition on isolated PFL.");
     }
 
     private void ApplySelectedAsset(MediaItemDto? asset)
@@ -495,17 +542,13 @@ public partial class BroadcastStackWidget : UserControl
     }
 
     // --- Transport & Modes ---
-    private async void PlayButton_Click(object sender, RoutedEventArgs e)
+    private async void PlayPauseButton_Click(object sender, RoutedEventArgs e)
     {
         if (_store == null) return;
-        var res = await _store.Client.PlayWithResultAsync();
-        if (!res.Ok) StatusMessageChanged?.Invoke($"⚠ {res.Message}");
-    }
-
-    private async void PauseButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (_store == null) return;
-        var res = await _store.Client.PauseWithResultAsync();
+        bool shouldPause = _store.Telemetry?.Status is PlaybackStatus.Playing or PlaybackStatus.Crossfading;
+        var res = shouldPause
+            ? await _store.Client.PauseWithResultAsync()
+            : await _store.Client.PlayWithResultAsync();
         if (!res.Ok) StatusMessageChanged?.Invoke($"⚠ {res.Message}");
     }
 
@@ -518,6 +561,7 @@ public partial class BroadcastStackWidget : UserControl
 
     private async void NextHardCutButton_Click(object sender, RoutedEventArgs e)
     {
+        MoreTransportModesBtn.IsChecked = false;
         if (_store == null) return;
         var res = await _store.Client.NextWithResultAsync(crossfade: false);
         if (!res.Ok) StatusMessageChanged?.Invoke($"⚠ {res.Message}");

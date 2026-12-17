@@ -47,3 +47,16 @@ c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22b\Releas
 c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22c\Release\net8.0\KrystalPlayout.Core.deps.json
 c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22c\Release\net8.0\KrystalPlayout.Core.dll
 c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22c\Release\net8.0\KrystalPlayout.Core.pdb
+C:\projects\radio_playout\src\KrystalPlayout.Core\bin\ReleaseVerify\KrystalPlayout.Core.deps.json
+C:\projects\radio_playout\src\KrystalPlayout.Core\bin\ReleaseVerify\KrystalPlayout.Core.dll
+C:\projects\radio_playout\src\KrystalPlayout.Core\bin\ReleaseVerify\KrystalPlayout.Core.pdb
+C:\projects\radio_playout\src\KrystalPlayout.Core\bin\ReleaseVerify\KrystalPlayout.Shared.dll
+C:\projects\radio_playout\src\KrystalPlayout.Core\bin\ReleaseVerify\KrystalPlayout.Shared.pdb
+C:\projects\radio_playout\src\KrystalPlayout.Core\bin\ReleaseClean\KrystalPlayout.Core.deps.json
+C:\projects\radio_playout\src\KrystalPlayout.Core\bin\ReleaseClean\KrystalPlayout.Core.dll
+C:\projects\radio_playout\src\KrystalPlayout.Core\bin\ReleaseClean\KrystalPlayout.Core.pdb
+C:\projects\radio_playout\src\KrystalPlayout.Core\bin\ReleaseClean\KrystalPlayout.Shared.dll
+C:\projects\radio_playout\src\KrystalPlayout.Core\bin\ReleaseClean\KrystalPlayout.Shared.pdb
+C:\projects\radio_playout\artifacts\it_verify\KrystalPlayout.Core.deps.json
+C:\projects\radio_playout\artifacts\it_verify\KrystalPlayout.Core.dll
+C:\projects\radio_playout\artifacts\it_verify\KrystalPlayout.Core.pdb

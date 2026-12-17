@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("KrystalPlayout.Core")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Release")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+2110ea5a2dcb78c31088818f1787bb4f4fda666a")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+96a6f1f15a176d4b09c8829fa080f12bd896014d")]
 [assembly: System.Reflection.AssemblyProductAttribute("KrystalPlayout.Core")]
 [assembly: System.Reflection.AssemblyTitleAttribute("KrystalPlayout.Core")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

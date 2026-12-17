@@ -259,12 +259,24 @@ public partial class BroadcastVoiceTrackerWidget : UserControl
             return;
         }
 
-        // Stop any prior PFL preview/recording cleanly before switching entries
+        // Stop any prior PFL preview/recording cleanly before switching entries;
+        // SignalR may refresh _liveQueue during this await, so re-resolve idx against a local snapshot afterward.
         await StopActiveCaptureOrPreviewInternalAsync(preserveDraft: false);
 
-        _currentVtEntry = _liveQueue[idx];
-        _prevEntry = idx > 0 ? _liveQueue[idx - 1] : null;
-        _nextEntry = idx + 1 < _liveQueue.Count ? _liveQueue[idx + 1] : null;
+        var queueSnapshot = _liveQueue.ToList();
+        idx = queueSnapshot.FindIndex(q => q.Id == playlistEntryId);
+        if (idx < 0 || idx >= queueSnapshot.Count)
+        {
+            SetState(VoiceTrackSessionState.Empty);
+            EmptyStatePanel.Visibility = Visibility.Visible;
+            ProductionWorkspaceGrid.Visibility = Visibility.Collapsed;
+            HeaderSubtitleText.Text = "Selected Voice Track entry is no longer in the active playlist.";
+            return;
+        }
+
+        _currentVtEntry = queueSnapshot[idx];
+        _prevEntry = idx > 0 ? queueSnapshot[idx - 1] : null;
+        _nextEntry = idx + 1 < queueSnapshot.Count ? queueSnapshot[idx + 1] : null;
 
         _prevMedia = _prevEntry != null ? _mediaCache.FirstOrDefault(m => m.Id == _prevEntry.MediaId) : null;
         _nextMedia = _nextEntry != null ? _mediaCache.FirstOrDefault(m => m.Id == _nextEntry.MediaId) : null;

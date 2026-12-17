@@ -43,3 +43,12 @@ c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22b\Releas
 c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22c\Release\net8.0\KrystalPlayout.Shared.deps.json
 c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22c\Release\net8.0\KrystalPlayout.Shared.dll
 c:\projects\radio_playout\tests\KrystalPlayout.Integration.Tests\bin_p22c\Release\net8.0\KrystalPlayout.Shared.pdb
+C:\projects\radio_playout\src\KrystalPlayout.Shared\bin\ReleaseVerify\KrystalPlayout.Shared.deps.json
+C:\projects\radio_playout\src\KrystalPlayout.Shared\bin\ReleaseVerify\KrystalPlayout.Shared.dll
+C:\projects\radio_playout\src\KrystalPlayout.Shared\bin\ReleaseVerify\KrystalPlayout.Shared.pdb
+C:\projects\radio_playout\src\KrystalPlayout.Shared\bin\ReleaseClean\KrystalPlayout.Shared.deps.json
+C:\projects\radio_playout\src\KrystalPlayout.Shared\bin\ReleaseClean\KrystalPlayout.Shared.dll
+C:\projects\radio_playout\src\KrystalPlayout.Shared\bin\ReleaseClean\KrystalPlayout.Shared.pdb
+C:\projects\radio_playout\artifacts\it_verify\KrystalPlayout.Shared.deps.json
+C:\projects\radio_playout\artifacts\it_verify\KrystalPlayout.Shared.dll
+C:\projects\radio_playout\artifacts\it_verify\KrystalPlayout.Shared.pdb

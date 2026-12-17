@@ -190,8 +190,8 @@ public static class StudioUiHelpers
 
         SetDensityKey("StudioAirLogRowHeight", compact ? 25.0 : 31.0);
         SetDensityKey("StudioStackRowHeight", compact ? 48.0 : 56.0);
-        SetDensityKey("StudioStackPlaySize", compact ? 28.0 : 32.0);
-        SetDensityKey("StudioStackActionSize", compact ? 22.0 : 25.0);
+        SetDensityKey("StudioStackPlaySize", compact ? 28.0 : 34.0);
+        SetDensityKey("StudioStackActionSize", compact ? 22.0 : 26.0);
         SetDensityKey("StudioStackTitleSize", compact ? 11.5 : 12.0);
         SetDensityKey("StudioStackCardPadding", compact ? new Thickness(8, 2, 8, 2) : new Thickness(9, 4, 9, 4));
         SetDensityKey("StudioStackRowMargin", compact ? new Thickness(4, 1, 4, 1) : new Thickness(4, 1.5, 4, 1.5));

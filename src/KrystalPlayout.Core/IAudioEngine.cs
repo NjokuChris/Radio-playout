@@ -94,6 +94,12 @@ public interface IAudioEngine : IAsyncDisposable, IDisposable
     Task PreCueNextItemAsync(QueueItemDto? nextItem, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Overrides the active deck's crossfade trigger window (e.g. when the queued next item is a Voice Track
+    /// whose PrevToVtOverlapMs specifies a bespoke talk-up overlap over the active Pre-Cut outro).
+    /// </summary>
+    void ConfigureUpcomingTransitionOverlap(int? overlapLeadMs) { }
+
+    /// <summary>
     /// Loads and starts playing a queue item on the primary deck, or crossfades from the active deck if crossfade is requested.
     /// Returns the unique PlaybackEventId.
     /// </summary>

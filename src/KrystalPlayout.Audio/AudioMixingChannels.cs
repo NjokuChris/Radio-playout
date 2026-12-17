@@ -187,7 +187,9 @@ internal sealed class DeckGainAndEnvelopeSampleProvider : ISampleProvider
     private readonly WaveStream? _loopStream;
 
     private readonly object _fadeLock = new();
-    private float _duckMultiplier = 1.0f;
+    private volatile float _targetDuckMultiplier = 1.0f;
+    private float _currentDuckMultiplier = 1.0f;
+    private readonly float _duckSlewCoeff;
     private int _fadeTotalSamples;
     private int _fadeCurrentSample;
     private float _fadeStartMultiplier = 1.0f;
@@ -218,11 +220,14 @@ internal sealed class DeckGainAndEnvelopeSampleProvider : ISampleProvider
         _baseGain = baseGain;
         _hasReachedEndBoundary = hasReachedEndBoundary;
         _loopStream = loopStream;
+        // ~120 ms smooth duck slew per interleaved sample so Voice Track / Live Mic ducking never clicks
+        int totalRate = Math.Max(8000, source.WaveFormat.SampleRate * Math.Max(1, source.WaveFormat.Channels));
+        _duckSlewCoeff = 1.0f - MathF.Exp(-1.0f / (totalRate * 0.120f));
     }
 
     public void SetDuckGainDb(double duckDb)
     {
-        _duckMultiplier = (float)Math.Pow(10.0, Math.Clamp(duckDb, -40.0, 0.0) / 20.0);
+        _targetDuckMultiplier = (float)Math.Pow(10.0, Math.Clamp(duckDb, -40.0, 0.0) / 20.0);
     }
 
     public void BeginFadeIn(int durationMs)
@@ -318,7 +323,9 @@ internal sealed class DeckGainAndEnvelopeSampleProvider : ISampleProvider
                 }
             }
 
-            buffer[offset + i] = Math.Clamp(buffer[offset + i] * _baseGain * _duckMultiplier * env, -1.0f, 1.0f);
+            float targetDuck = _targetDuckMultiplier;
+            _currentDuckMultiplier += (targetDuck - _currentDuckMultiplier) * _duckSlewCoeff;
+            buffer[offset + i] = Math.Clamp(buffer[offset + i] * _baseGain * _currentDuckMultiplier * env, -1.0f, 1.0f);
         }
 
         if (fadeTotal > 0)

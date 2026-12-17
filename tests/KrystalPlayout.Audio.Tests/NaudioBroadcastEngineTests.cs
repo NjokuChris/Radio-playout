@@ -453,6 +453,65 @@ public sealed class NaudioBroadcastEngineTests : IDisposable
         Assert.Equal(PlaybackStatus.Crossfading, engine.Status);
     }
 
+    [Fact]
+    public async Task LiveThreeTrackVoiceTrackSeg_MixesPreCutVtPostCutSimultaneously_WithDuckingAndFadeCurves()
+    {
+        string prevWav = Path.Combine(_testMediaDir, "vt3_prev.wav");
+        string vtWav = Path.Combine(_testMediaDir, "vt3_vt.wav");
+        string nextWav = Path.Combine(_testMediaDir, "vt3_next.wav");
+        BroadcastTestSignalGenerator.GenerateWavSineFile(prevWav, durationMs: 6000, frequencyHz: 330, amplitude: 0.45);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(vtWav, durationMs: 4000, frequencyHz: 550, amplitude: 0.65);
+        BroadcastTestSignalGenerator.GenerateWavSineFile(nextWav, durationMs: 5000, frequencyHz: 440, amplitude: 0.45);
+
+        await using var engine = new NaudioBroadcastEngine { SimulationSpeedFactor = 1.0 };
+        var completed = new List<(string ItemId, PlaybackRecordStatus Status)>();
+        var xfadeTriggers = new List<string>();
+        engine.PlaybackCompleted += (_, e) => { lock (completed) completed.Add((e.Item.Id, e.FinalStatus)); };
+        engine.CrossfadePointReached += (_, e) => { lock (xfadeTriggers) xfadeTriggers.Add(e.CurrentItem.Id); };
+
+        await engine.InitializeAsync(new AudioDeviceDto { DriverType = AudioDriverType.VirtualBroadcastClock });
+
+        // Stage 1: Pre-Cut starts with VT overlap window configured to 1800 ms
+        engine.ConfigureUpcomingTransitionOverlap(1800);
+        await engine.PlayItemAsync(new QueueItemDto { Id = "VT3-PREV", MediaId = "M1", Title = "Pre-Cut", FilePath = prevWav, DurationMs = 6000, CrossfadeMs = 1500 });
+        await Task.Delay(150);
+
+        // Stage 2: VT starts over Pre-Cut tail (PrevFadeOutMs = 3500, VtToNextOverlapMs = 1800, IsVoiceTrack = true)
+        await engine.PlayItemAsync(
+            new QueueItemDto { Id = "VT3-VT", MediaId = "M2", Title = "Voice Track", FilePath = vtWav, DurationMs = 4000, IsVoiceTrack = true, FadeInMs = 150, FadeOutMs = 1800, CrossfadeMs = 1100 },
+            crossfadeFromActive: true,
+            customCrossfadeMs: 1800,
+            outgoingFadeOutMs: 3500);
+
+        Assert.Equal(1, engine.ActiveFadingDeckCount);
+
+        // Stage 3: Transition into Post-Cut WHILE Pre-Cut and VT fade tails remain active!
+        await Task.Delay(150);
+        await engine.PlayItemAsync(
+            new QueueItemDto { Id = "VT3-NEXT", MediaId = "M3", Title = "Post-Cut", FilePath = nextWav, DurationMs = 5000, FadeInMs = 300 },
+            crossfadeFromActive: true,
+            customCrossfadeMs: 1100,
+            outgoingFadeOutMs: 1800);
+
+        // Critical 3-track verification: BOTH Pre-Cut AND VT remain active simultaneously in _fadingDecks alongside Post-Cut!
+        Assert.Equal("VT3-NEXT", engine.CurrentItem?.Id);
+        Assert.Equal(2, engine.ActiveFadingDeckCount);
+        Assert.Equal(PlaybackStatus.Crossfading, engine.Status);
+
+        // Wait for Pre-Cut and VT fading tails to finish cleanly into Completed
+        var deadline = DateTime.UtcNow.AddSeconds(6);
+        while (DateTime.UtcNow < deadline && engine.ActiveFadingDeckCount > 0)
+            await Task.Delay(80);
+
+        Assert.Equal(0, engine.ActiveFadingDeckCount);
+        Assert.Equal(PlaybackStatus.Playing, engine.Status);
+        lock (completed)
+        {
+            Assert.Contains(completed, c => c.ItemId == "VT3-PREV" && c.Status == PlaybackRecordStatus.Completed);
+            Assert.Contains(completed, c => c.ItemId == "VT3-VT" && c.Status == PlaybackRecordStatus.Completed);
+        }
+    }
+
     public void Dispose()
     {
         try

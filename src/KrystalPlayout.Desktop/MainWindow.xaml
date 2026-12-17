@@ -8,31 +8,38 @@
         WindowStartupLocation="CenterScreen"
         Background="{StaticResource StudioBgBrush}"
         Foreground="{StaticResource TextPrimaryBrush}"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
         KeyDown="Window_KeyDown"
         Closing="Window_Closing">
 
     <Window.Resources>
         <Style x:Key="BottomNavButton" TargetType="RadioButton">
-            <Setter Property="Foreground" Value="#8FA3BD" />
+            <Setter Property="Foreground" Value="#CBD5E1" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Margin" Value="0,0,5,0" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
-                        <Border x:Name="Bd" MinWidth="64" Height="52" CornerRadius="8" Padding="6,4" Background="#111A29" BorderBrush="#1C2A40" BorderThickness="1" RenderTransformOrigin="0.5,0.6">
+                        <Border x:Name="Bd" MinWidth="66" Height="56" CornerRadius="9" Padding="7,5" Background="#0B1426" BorderBrush="#182744" BorderThickness="1" RenderTransformOrigin="0.5,0.6">
                             <Border.RenderTransform>
                                 <TransformGroup>
                                     <ScaleTransform x:Name="DockScale" ScaleX="1" ScaleY="1" />
                                     <TranslateTransform x:Name="DockMove" Y="0" />
                                 </TransformGroup>
                             </Border.RenderTransform>
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <Grid>
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                <Border x:Name="ActiveBar" Height="2.5" Width="26" CornerRadius="1.5" Background="#BAE6FD" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="0,0,0,-2" Visibility="Collapsed" />
+                            </Grid>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#18263C" />
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="#334E75" />
-                                <Setter Property="Foreground" Value="#F1F5F9" />
+                                <Setter TargetName="Bd" Property="Background" Value="#142340" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#3B62A3" />
+                                <Setter Property="Foreground" Value="#FFFFFF" />
                                 <Trigger.EnterActions>
                                     <BeginStoryboard>
                                         <Storyboard>
@@ -56,12 +63,18 @@
                                 <Setter TargetName="Bd" Property="Background">
                                     <Setter.Value>
                                         <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                            <GradientStop Color="#2563EB" Offset="0.0" />
-                                            <GradientStop Color="#1D4ED8" Offset="1.0" />
+                                            <GradientStop Color="#2F7DF6" Offset="0.0" />
+                                            <GradientStop Color="#1A4AD4" Offset="1.0" />
                                         </LinearGradientBrush>
                                     </Setter.Value>
                                 </Setter>
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="#60A5FA" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#7CC4FA" />
+                                <Setter TargetName="Bd" Property="Effect">
+                                    <Setter.Value>
+                                        <DropShadowEffect Color="#2563EB" BlurRadius="12" ShadowDepth="0" Opacity="0.45" />
+                                    </Setter.Value>
+                                </Setter>
+                                <Setter TargetName="ActiveBar" Property="Visibility" Value="Visible" />
                                 <Setter Property="Foreground" Value="#FFFFFF" />
                             </Trigger>
                         </ControlTemplate.Triggers>
@@ -71,53 +84,29 @@
         </Style>
 
         <Style x:Key="DockIconBadge" TargetType="Border">
-            <Setter Property="Width" Value="26" />
-            <Setter Property="Height" Value="26" />
-            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="Width" Value="22" />
+            <Setter Property="Height" Value="22" />
+            <Setter Property="CornerRadius" Value="5" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="HorizontalAlignment" Value="Center" />
         </Style>
 
         <Style x:Key="BottomNavAction" TargetType="Button">
-            <Setter Property="Foreground" Value="#CBD5E1" />
+            <Setter Property="Foreground" Value="#B4C6DE" />
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Margin" Value="0,0,5,0" />
+            <Setter Property="Margin" Value="0,0,4,0" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd" MinWidth="58" Height="52" CornerRadius="8" Padding="6,4" Background="#111A29" BorderBrush="#1C2A40" BorderThickness="1" RenderTransformOrigin="0.5,0.6">
-                            <Border.RenderTransform>
-                                <TransformGroup>
-                                    <ScaleTransform x:Name="ActScale" ScaleX="1" ScaleY="1" />
-                                    <TranslateTransform x:Name="ActMove" Y="0" />
-                                </TransformGroup>
-                            </Border.RenderTransform>
+                        <Border x:Name="Bd" MinWidth="46" Height="50" CornerRadius="8" Padding="5,4" Background="#0B1426" BorderBrush="#182744" BorderThickness="1">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#1B2A42" />
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="#3B82F6" />
+                                <Setter TargetName="Bd" Property="Background" Value="#142340" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#3B62A3" />
                                 <Setter Property="Foreground" Value="#FFFFFF" />
-                                <Trigger.EnterActions>
-                                    <BeginStoryboard>
-                                        <Storyboard>
-                                            <DoubleAnimation Storyboard.TargetName="ActScale" Storyboard.TargetProperty="ScaleX" To="1.03" Duration="0:0:0.10" />
-                                            <DoubleAnimation Storyboard.TargetName="ActScale" Storyboard.TargetProperty="ScaleY" To="1.03" Duration="0:0:0.10" />
-                                            <DoubleAnimation Storyboard.TargetName="ActMove" Storyboard.TargetProperty="Y" To="-1.5" Duration="0:0:0.10" />
-                                        </Storyboard>
-                                    </BeginStoryboard>
-                                </Trigger.EnterActions>
-                                <Trigger.ExitActions>
-                                    <BeginStoryboard>
-                                        <Storyboard>
-                                            <DoubleAnimation Storyboard.TargetName="ActScale" Storyboard.TargetProperty="ScaleX" To="1.0" Duration="0:0:0.12" />
-                                            <DoubleAnimation Storyboard.TargetName="ActScale" Storyboard.TargetProperty="ScaleY" To="1.0" Duration="0:0:0.12" />
-                                            <DoubleAnimation Storyboard.TargetName="ActMove" Storyboard.TargetProperty="Y" To="0" Duration="0:0:0.12" />
-                                        </Storyboard>
-                                    </BeginStoryboard>
-                                </Trigger.ExitActions>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -126,9 +115,9 @@
         </Style>
     </Window.Resources>
 
-    <Grid>
+    <Grid Background="{StaticResource StudioBgBrush}">
         <Grid.RowDefinitions>
-            <RowDefinition Height="50" />
+            <RowDefinition Height="56" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
@@ -136,115 +125,152 @@
             <RowDefinition Height="24" />
         </Grid.RowDefinitions>
 
-        <!-- 1. STUDIO CONSOLE TOP BAR -->
+        <!-- 1. PREMIUM BROADCAST CONSOLE TOP HEADER -->
         <Border Grid.Row="0" Background="{StaticResource HeaderBgBrush}" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,0,0,1" Padding="10,0">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" MinWidth="126" />
+                    <ColumnDefinition Width="*" MinWidth="156" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
-                <!-- Left: Station Identity + Status Cluster -->
+                <!-- Left: Station Emblem + On-Air / Mode / Service Telemetry Cluster -->
                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Image Source="pack://application:,,,/KrystalPlayout.Desktop;component/Assets/krystal_logo.png" Width="26" Height="26" RenderOptions.BitmapScalingMode="HighQuality" Margin="0,0,7,0" />
+                    <Border Background="#111C30" BorderBrush="#263B5E" BorderThickness="1" CornerRadius="8" Padding="4" Margin="0,0,7,0">
+                        <Image Source="pack://application:,,,/KrystalPlayout.Desktop;component/Assets/krystal_logo.png" Width="22" Height="22" RenderOptions.BitmapScalingMode="HighQuality" />
+                    </Border>
                     <StackPanel VerticalAlignment="Center" Margin="0,0,10,0">
                         <TextBlock x:Name="StationIdentityText" Text="KRYSTAL 99.5 FM" FontWeight="Bold" FontSize="13" Foreground="#F8FAFC" />
-                        <TextBlock Text="Broadcast Workstation" FontSize="9" Foreground="#60A5FA" FontWeight="SemiBold" />
+                        <TextBlock Text="STUDIO CONSOLE" FontSize="8.5" Foreground="#60A5FA" FontWeight="Bold" />
                     </StackPanel>
-                    <Border x:Name="OnAirBadgeBorder" Background="#1E293B" BorderBrush="#475569" BorderThickness="1" CornerRadius="12" Padding="8,3" Margin="0,0,5,0" VerticalAlignment="Center">
+
+                    <Border x:Name="OnAirBadgeBorder" Background="#162134" BorderBrush="#33486B" BorderThickness="1" CornerRadius="14" Padding="9,4" Margin="0,0,5,0" VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Ellipse x:Name="OnAirStatusDot" Width="7" Height="7" Fill="#94A3B8" Margin="0,0,5,0" VerticalAlignment="Center" />
-                            <TextBlock x:Name="OnAirBadgeText" Text="STANDBY (OFF AIR)" FontWeight="Bold" FontSize="10" Foreground="#CBD5E1" />
+                            <Ellipse x:Name="OnAirStatusDot" Width="7.5" Height="7.5" Fill="#94A3B8" Margin="0,0,5,0" VerticalAlignment="Center" />
+                            <TextBlock x:Name="OnAirBadgeText" Text="STANDBY (OFF AIR)" FontWeight="Bold" FontSize="9.5" Foreground="#E2E8F0" />
                         </StackPanel>
                     </Border>
-                    <Border x:Name="ModeBadgeBorder" Background="#00C853" CornerRadius="5" Padding="7,3" Margin="0,0,4,0" VerticalAlignment="Center">
-                        <TextBlock x:Name="ModeBadgeText" Text="AUTOMATIC" FontWeight="Black" FontSize="9.5" Foreground="#041609" />
-                    </Border>
-                    <Button x:Name="ToggleModeButton" Content="⇄ MANUAL" Style="{StaticResource BroadcastTransportButton}" Padding="7,3" FontSize="9.5" Margin="0,0,5,0" Click="ToggleModeButton_Click" ToolTip="Switch between Automatic and Manual mode" />
-                    <Border Background="#111A2B" BorderBrush="#1E2E47" BorderThickness="1" CornerRadius="12" Padding="8,3" VerticalAlignment="Center">
+
+                    <Border Background="#070B13" BorderBrush="#1B2A42" BorderThickness="1" CornerRadius="7" Padding="2.5" Margin="0,0,5,0" VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal">
-                            <Ellipse x:Name="ServiceHealthDot" Width="6" Height="6" Fill="#22C55E" VerticalAlignment="Center" Margin="0,0,4,0" />
+                            <Border x:Name="ModeBadgeBorder" Background="#16A34A" CornerRadius="5" Padding="7,3" Margin="0,0,2,0" VerticalAlignment="Center">
+                                <TextBlock x:Name="ModeBadgeText" Text="AUTOMATIC" FontWeight="Black" FontSize="9.5" Foreground="#041609" />
+                            </Border>
+                            <Button x:Name="ToggleModeButton" Style="{StaticResource BroadcastTransportButton}" Padding="6,3" Margin="0" FontSize="9.5" Click="ToggleModeButton_Click" ToolTip="Switch between Automatic and Manual mode">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8AB;" FontSize="10" Margin="0,0,4,0" VerticalAlignment="Center" />
+                                    <TextBlock Text="MANUAL" FontSize="9.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Background="#0B1626" BorderBrush="#1C334D" BorderThickness="1" CornerRadius="12" Padding="8,4" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal">
+                            <Ellipse x:Name="ServiceHealthDot" Width="6.5" Height="6.5" Fill="#22C55E" VerticalAlignment="Center" Margin="0,0,5,0" />
                             <TextBlock x:Name="ServiceConnStatusText" Text="SVC: ONLINE" FontSize="9.5" FontWeight="SemiBold" Foreground="#4ADE80" VerticalAlignment="Center" />
                         </StackPanel>
                     </Border>
                 </StackPanel>
 
-                <!-- Center: Prominent Digital Station Clock -->
-                <Border Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="6,0" Background="#080E18" BorderBrush="#1B2C44" BorderThickness="1" CornerRadius="6" Padding="14,2">
-                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
-                        <TextBlock x:Name="WallClockText" Text="00:00:00" FontFamily="Consolas" FontWeight="Bold" FontSize="18" Foreground="#F8FAFC" HorizontalAlignment="Center" />
-                        <TextBlock x:Name="WallDateText" Text="THU, 26 NOV 2026" FontSize="9" FontWeight="SemiBold" Foreground="#7E91AA" HorizontalAlignment="Center" Margin="0,-2,0,0" />
+                <!-- Center: Precision Digital Broadcast Clock Bezel -->
+                <Border Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="4,0" Background="#060A11" BorderBrush="#1E314F" BorderThickness="1" CornerRadius="8" Padding="11,3">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Ellipse Width="6" Height="6" Fill="#22C55E" Margin="0,0,7,0" VerticalAlignment="Center" />
+                        <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                            <TextBlock x:Name="WallClockText" Text="00:00:00" FontFamily="Consolas" FontWeight="Bold" FontSize="17" Foreground="#F8FAFC" HorizontalAlignment="Center" />
+                            <TextBlock x:Name="WallDateText" Text="WED, 16 DEC 2026" FontSize="8" FontWeight="Bold" Foreground="#7C90AB" HorizontalAlignment="Center" Margin="0,-2,0,0" />
+                        </StackPanel>
                     </StackPanel>
                 </Border>
 
-                <!-- Right Center: Studio Controls + Output Badge + Stereo Meters -->
-                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,6,0">
-                    <Button x:Name="LiveInputButton" Content="🎙 MIC: OFF" Style="{StaticResource BroadcastTransportButton}" Padding="7,3" FontSize="9.5" Margin="0,0,4,0" Click="LiveInputButton_Click" />
-                    <Button x:Name="AnnounceTimeHeaderButton" Content="🕒 TIME (F9)" Background="#2E1D47" BorderBrush="#6D28D9" Foreground="#F3E8FF" Style="{StaticResource BroadcastTransportButton}" Padding="7,3" FontSize="9.5" Margin="0,0,5,0" Click="AnnounceTimeNow_Click" />
-                    <Border x:Name="OutputDeviceBadgeBorder" Background="#111A2B" BorderBrush="#1E2E47" BorderThickness="1" CornerRadius="5" Padding="7,3" Margin="0,0,6,0" VerticalAlignment="Center" MaxWidth="172">
+                <!-- Right Center: Studio Quick Controls + Output Badge + Precision VU Meters -->
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,5,0">
+                    <Button x:Name="LiveInputButton" Style="{StaticResource BroadcastTransportButton}" Padding="7,4" FontSize="9.5" Margin="0,0,4,0" Click="LiveInputButton_Click" ToolTip="Toggle Live Microphone input">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE720;" FontSize="11" Foreground="#94A3B8" Margin="0,0,5,0" VerticalAlignment="Center" />
+                            <TextBlock Text="MIC: OFF" FontSize="9.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="AnnounceTimeHeaderButton" Style="{StaticResource StudioVioletButton}" Padding="7,4" FontSize="9.5" Margin="0,0,5,0" Click="AnnounceTimeNow_Click" ToolTip="Speak live broadcast time announcement (F9)">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE823;" FontSize="10.5" Margin="0,0,4,0" VerticalAlignment="Center" />
+                            <TextBlock Text="TIME (F9)" FontSize="9.5" FontWeight="Bold" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Border x:Name="OutputDeviceBadgeBorder" Background="#0D1729" BorderBrush="#1E304C" BorderThickness="1" CornerRadius="6" Padding="7,4" Margin="0,0,6,0" VerticalAlignment="Center" MaxWidth="148">
                         <TextBlock x:Name="OutputDeviceStatusText" Text="OUT: Default Output" FontSize="9.5" Foreground="#CBD5E1" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
                     </Border>
-                    <StackPanel VerticalAlignment="Center" Width="96" Margin="0,0,6,0">
-                        <Grid Margin="0,0,0,3">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="10" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="32" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Text="L" FontWeight="Bold" FontSize="8.5" Foreground="#7E91AA" />
-                            <ProgressBar x:Name="LeftVuBar" Grid.Column="1" Minimum="0" Maximum="100" Value="0" Height="5.5" Background="#182438" Foreground="#22C55E" BorderThickness="0" />
-                            <TextBlock x:Name="LeftVuText" Grid.Column="2" Text="-96 dB" FontSize="8" FontFamily="Consolas" Foreground="#7E91AA" HorizontalAlignment="Right" />
-                        </Grid>
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="10" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="32" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Text="R" FontWeight="Bold" FontSize="8.5" Foreground="#7E91AA" />
-                            <ProgressBar x:Name="RightVuBar" Grid.Column="1" Minimum="0" Maximum="100" Value="0" Height="5.5" Background="#182438" Foreground="#22C55E" BorderThickness="0" />
-                            <TextBlock x:Name="RightVuText" Grid.Column="2" Text="-96 dB" FontSize="8" FontFamily="Consolas" Foreground="#7E91AA" HorizontalAlignment="Right" />
-                        </Grid>
-                    </StackPanel>
+                    <Border Background="#060A11" BorderBrush="#1B2A42" BorderThickness="1" CornerRadius="6" Padding="6,4" Margin="0,0,3,0">
+                        <StackPanel VerticalAlignment="Center" Width="92">
+                            <Grid Margin="0,0,0,3">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="10" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="34" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="L" FontWeight="Bold" FontSize="8.5" Foreground="#7C90AB" VerticalAlignment="Center" />
+                                <ProgressBar x:Name="LeftVuBar" Grid.Column="1" Minimum="0" Maximum="100" Value="0" Height="6" Background="#131E30" Foreground="#22C55E" VerticalAlignment="Center" />
+                                <TextBlock x:Name="LeftVuText" Grid.Column="2" Text="-96 dB" FontSize="8" FontFamily="Consolas" Foreground="#7C90AB" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                            </Grid>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="10" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="34" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="R" FontWeight="Bold" FontSize="8.5" Foreground="#7C90AB" VerticalAlignment="Center" />
+                                <ProgressBar x:Name="RightVuBar" Grid.Column="1" Minimum="0" Maximum="100" Value="0" Height="6" Background="#131E30" Foreground="#22C55E" VerticalAlignment="Center" />
+                                <TextBlock x:Name="RightVuText" Grid.Column="2" Text="-96 dB" FontSize="8" FontFamily="Consolas" Foreground="#7C90AB" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
 
-                <!-- Far Right: Operator Session & Density -->
+                <!-- Far Right: Operator Session & Workspace Density -->
                 <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button x:Name="OperatorSessionBtn" Content="👤 admin" Style="{StaticResource BroadcastTransportButton}" Padding="7,3" FontSize="9.5" Margin="0,0,4,0" VerticalAlignment="Center" Click="OperatorSessionBtn_Click" ToolTip="Switch active Studio Operator session / RBAC role" />
-                    <Button x:Name="DensityToggleBtn" Content="☷ STD" Style="{StaticResource BroadcastTransportButton}" Padding="6,3" FontSize="9.5" Margin="0" VerticalAlignment="Center" Click="DensityToggleBtn_Click" ToolTip="Switch workspace density between Standard and Compact" />
+                    <Button x:Name="OperatorSessionBtn" Style="{StaticResource BroadcastTransportButton}" Padding="8,4" FontSize="9.5" Margin="0,0,4,0" VerticalAlignment="Center" Click="OperatorSessionBtn_Click" ToolTip="Switch active Studio Operator session / RBAC role">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE77B;" FontSize="10.5" Foreground="#60A5FA" Margin="0,0,4,0" VerticalAlignment="Center" />
+                            <TextBlock Text="admin" FontSize="9.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="DensityToggleBtn" Content="STD" Style="{StaticResource BroadcastTransportButton}" Padding="8,4" FontSize="9.5" Margin="0" VerticalAlignment="Center" Click="DensityToggleBtn_Click" ToolTip="Switch workspace density between Standard and Compact" />
                 </StackPanel>
             </Grid>
         </Border>
 
         <!-- 2. ACTIVE BROADCAST ALERTS BANNER -->
-        <Border x:Name="AlertBanner" Grid.Row="1" Background="#B71C1C" Padding="12,5" Visibility="Collapsed">
-            <TextBlock x:Name="AlertBannerText" Text="⚠ ALERT: Silence detected on primary output." FontWeight="Bold" Foreground="White" FontSize="12" />
+        <Border x:Name="AlertBanner" Grid.Row="1" Background="#991B1B" BorderBrush="#EF4444" BorderThickness="0,0,0,1" Padding="14,5" Visibility="Collapsed">
+            <StackPanel Orientation="Horizontal">
+                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7BA;" Foreground="#FEF08A" FontSize="13" Margin="0,0,8,0" VerticalAlignment="Center" />
+                <TextBlock x:Name="AlertBannerText" Text="ALERT: Silence detected on primary output." FontWeight="Bold" Foreground="White" FontSize="11.5" VerticalAlignment="Center" />
+            </StackPanel>
         </Border>
 
-        <!-- 3. WORKSPACE -->
+        <!-- 3. TWO-COLUMN BROADCAST CONSOLE WORKSPACE -->
         <Grid Grid.Row="2" Background="{StaticResource StudioBgBrush}">
-            <Grid x:Name="ViewOnAirStudio" Visibility="Visible" Margin="6,6,6,4">
+            <Grid x:Name="ViewOnAirStudio" Visibility="Visible" Margin="8,8,8,6">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition x:Name="LeftOnAirColumn" Width="46*" MinWidth="410" />
-                    <ColumnDefinition x:Name="SplitterColumn" Width="6" />
-                    <ColumnDefinition x:Name="RightWorkAreaColumn" Width="54*" MinWidth="390" />
+                    <ColumnDefinition x:Name="LeftOnAirColumn" Width="45*" MinWidth="410" />
+                    <ColumnDefinition x:Name="SplitterColumn" Width="8" />
+                    <ColumnDefinition x:Name="RightWorkAreaColumn" Width="55*" MinWidth="400" />
                 </Grid.ColumnDefinitions>
 
                 <!-- LEFT: BROADCAST STACK / ON-AIR CONSOLE WIDGET -->
                 <controls:BroadcastStackWidget x:Name="StudioStackWidget" Grid.Column="0" />
 
-                <GridSplitter x:Name="WorkspaceSplitter" Grid.Column="1" Width="6" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Background="Transparent" ShowsPreview="False" Cursor="SizeWE" DragCompleted="WorkspaceSplitter_DragCompleted" ToolTip="Drag to resize Left On-Air Deck and Right Workspace">
+                <GridSplitter x:Name="WorkspaceSplitter" Grid.Column="1" Width="8" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Background="Transparent" ShowsPreview="False" Cursor="SizeWE" DragCompleted="WorkspaceSplitter_DragCompleted" ToolTip="Drag to resize Left On-Air Deck and Right Workspace">
                     <GridSplitter.Template>
                         <ControlTemplate TargetType="GridSplitter">
                             <Border x:Name="SplitterGripHost" Background="Transparent">
-                                <Border x:Name="SplitterGripBar" Width="2" Height="44" CornerRadius="1" Background="#1E293B" VerticalAlignment="Center" HorizontalAlignment="Center" />
+                                <Border x:Name="SplitterGripBar" Width="2.5" Height="56" CornerRadius="1.5" Background="#1E2F49" VerticalAlignment="Center" HorizontalAlignment="Center" />
                             </Border>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter TargetName="SplitterGripBar" Property="Background" Value="#38BDF8" />
-                                    <Setter TargetName="SplitterGripBar" Property="Height" Value="64" />
+                                    <Setter TargetName="SplitterGripBar" Property="Background" Value="#3B82F6" />
+                                    <Setter TargetName="SplitterGripBar" Property="Height" Value="84" />
                                 </Trigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
@@ -264,7 +290,7 @@
                     <!-- VIEW 10: VOICE TRACKER -->
                     <controls:BroadcastVoiceTrackerWidget x:Name="StudioVoiceTrackerWidget" Visibility="Collapsed" />
 
-                    <!-- VIEW 1: UNIVERSAL MEDIA BROWSER (Library Tile & Table Unified Workspace) -->
+                    <!-- VIEW 1: UNIVERSAL MEDIA BROWSER -->
                     <Grid x:Name="ViewAudioLibrary" Visibility="Collapsed" Margin="0">
                         <controls:BroadcastMediaBrowserControl x:Name="UniversalMediaLibrary" />
                     </Grid>
@@ -298,157 +324,257 @@
         <!-- 4. COMPACT, COLLAPSIBLE PFL / CUE DECK -->
         <controls:BroadcastPflDeckWidget x:Name="PflCueDeckPanel" Grid.Row="3" Visibility="Collapsed" />
 
-        <!-- 5. STUDIO CONSOLE DOCK BAR (Unified Sleek Navigation) -->
-        <Border Grid.Row="4" Background="#090F1A" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,1,0,0" Padding="10,5">
+        <!-- 5. STUDIO CONSOLE DOCK BAR (Exact Sample Bottom Horizontal Menu) -->
+        <Border Grid.Row="4" BorderBrush="#182A4A" BorderThickness="0,1,0,0" Padding="10,6">
+            <Border.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                    <GradientStop Color="#091224" Offset="0.0" />
+                    <GradientStop Color="#050B16" Offset="1.0" />
+                </LinearGradientBrush>
+            </Border.Background>
             <DockPanel>
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button x:Name="GlobalDeleteModeBtn" Style="{StaticResource BottomNavAction}" Click="GlobalDeleteModeBtn_Click" ToolTip="Global Delete Mode: click any eligible Stack event to remove it from the queue (preserves Library media &amp; logs)">
-                        <StackPanel>
-                            <Border x:Name="GlobalDeleteModeBadge" Style="{StaticResource DockIconBadge}" Background="#3D161D" BorderBrush="#7F1D1D" BorderThickness="1">
-                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE74D;" FontSize="14" Foreground="#FCA5A5" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
-                            <TextBlock x:Name="GlobalDeleteModeLabel" Text="Delete" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
-                        </StackPanel>
+                <!-- Far Right: Subtle Quick Modes + Live Broadcast Readiness Bar -->
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="4,0,0,0">
+                    <Button x:Name="DockScrollNextBtn" Width="22" Height="50" Margin="0,0,6,0" Cursor="Hand" Click="DockScrollNextBtn_Click" ToolTip="Scroll horizontal module dock">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="ChevronBd" CornerRadius="6" Background="Transparent" BorderBrush="Transparent" BorderThickness="1">
+                                    <Path Data="M 1,1 L 6,6 L 1,11" Stroke="#8FA3BE" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="ChevronBd" Property="Background" Value="#142340" />
+                                        <Setter TargetName="ChevronBd" Property="BorderBrush" Value="#2D4A7C" />
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
                     </Button>
-                    <Button x:Name="GlobalPreviewModeBtn" Style="{StaticResource BottomNavAction}" Click="GlobalPreviewModeBtn_Click" ToolTip="Global Preview Mode: click any playable event to audition on isolated PFL/Cue output without interrupting On-Air">
-                        <StackPanel>
-                            <Border x:Name="GlobalPreviewModeBadge" Style="{StaticResource DockIconBadge}" Background="#103629" BorderBrush="#1F6F4A" BorderThickness="1">
-                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7F6;" FontSize="14" Foreground="#4ADE80" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
-                            <TextBlock x:Name="GlobalPreviewModeLabel" Text="Preview" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+
+                    <Border Background="#081020" BorderBrush="#182845" BorderThickness="1" CornerRadius="9" Padding="4,3" Margin="0,0,10,0">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="GlobalDeleteModeBtn" Style="{StaticResource BottomNavAction}" Click="GlobalDeleteModeBtn_Click" ToolTip="Global Delete Mode: click any eligible Stack event to remove it from the queue">
+                                <StackPanel>
+                                    <Border x:Name="GlobalDeleteModeBadge" Style="{StaticResource DockIconBadge}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1">
+                                        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE74D;" FontSize="13.5" Foreground="#CBD5E1" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+                                    <TextBlock x:Name="GlobalDeleteModeLabel" Text="Delete" FontSize="9" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,1,0,0" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="GlobalPreviewModeBtn" Style="{StaticResource BottomNavAction}" Click="GlobalPreviewModeBtn_Click" ToolTip="Global Preview Mode: click any playable event to audition on isolated PFL/Cue output">
+                                <StackPanel>
+                                    <Border x:Name="GlobalPreviewModeBadge" Style="{StaticResource DockIconBadge}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1">
+                                        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7F6;" FontSize="13.5" Foreground="#CBD5E1" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+                                    <TextBlock x:Name="GlobalPreviewModeLabel" Text="Preview" FontSize="9" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,1,0,0" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="ToggleExpandRightDockBtn" Style="{StaticResource BottomNavAction}" Click="ToggleExpandRightDock_Click" ToolTip="Expand right workspace / restore split view">
+                                <StackPanel>
+                                    <Border Style="{StaticResource DockIconBadge}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1">
+                                        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE740;" FontSize="13.5" Foreground="#CBD5E1" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+                                    <TextBlock x:Name="ToggleExpandRightDockLabel" Text="Expand" FontSize="9" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,1,0,0" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="TogglePflDeckButton" Style="{StaticResource BottomNavAction}" Margin="0" Click="TogglePflDeckButton_Click" ToolTip="Show / hide the PFL / Cue Preview deck">
+                                <StackPanel>
+                                    <Border Style="{StaticResource DockIconBadge}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1">
+                                        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE890;" FontSize="13.5" Foreground="#CBD5E1" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+                                    <TextBlock x:Name="TogglePflDeckLabel" Text="Show PFL" FontSize="9" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,1,0,0" />
+                                </StackPanel>
+                            </Button>
                         </StackPanel>
-                    </Button>
-                    <Button x:Name="ToggleExpandRightDockBtn" Style="{StaticResource BottomNavAction}" Click="ToggleExpandRightDock_Click" ToolTip="Expand right widget to full width / restore split view">
-                        <StackPanel>
-                            <Border Style="{StaticResource DockIconBadge}" Background="#142942" BorderBrush="#254C77" BorderThickness="1">
-                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE740;" FontSize="14" Foreground="#60A5FA" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+
+                    <!-- Reference-Matched Right Readiness Pill -->
+                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Right" MinWidth="118">
+                        <Border Height="5" Width="112" CornerRadius="2.5" Background="#12213B" HorizontalAlignment="Center" Margin="0,0,0,6" ClipToBounds="True">
+                            <Border x:Name="DockBroadcastReadyBar" HorizontalAlignment="Left" Width="78" CornerRadius="2.5">
+                                <Border.Background>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                        <GradientStop Color="#22C55E" Offset="0.0" />
+                                        <GradientStop Color="#4ADE80" Offset="1.0" />
+                                    </LinearGradientBrush>
+                                </Border.Background>
                             </Border>
-                            <TextBlock x:Name="ToggleExpandRightDockLabel" Text="Expand" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
-                        </StackPanel>
-                    </Button>
-                    <Button x:Name="TogglePflDeckButton" Style="{StaticResource BottomNavAction}" Margin="0" Click="TogglePflDeckButton_Click" ToolTip="Show / hide the PFL / Cue Preview deck">
-                        <StackPanel>
-                            <Border Style="{StaticResource DockIconBadge}" Background="#103629" BorderBrush="#1F6F4A" BorderThickness="1">
-                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7F6;" FontSize="14" Foreground="#4ADE80" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
-                            <TextBlock x:Name="TogglePflDeckLabel" Text="Show PFL" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
-                        </StackPanel>
-                    </Button>
+                        </Border>
+                        <TextBlock x:Name="DockBroadcastReadyText" Text="Ready for Broadcast" FontSize="10.5" FontWeight="SemiBold" Foreground="#22C55E" HorizontalAlignment="Center" />
+                    </StackPanel>
                 </StackPanel>
 
-                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Margin="0,0,6,0">
+                <!-- Horizontal Module Tabs (Crisp Unified White Vector Icons + Glowing Electric Blue Active Tile) -->
+                <ScrollViewer x:Name="NavDockScrollViewer" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled" Margin="0,0,2,0">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <RadioButton x:Name="NavStudioRadio" GroupName="MainNav" IsChecked="True" Tag="0" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Live Air Log &amp; Stack — Today's active broadcast rundown">
-                        <StackPanel>
-                            <Border Style="{StaticResource DockIconBadge}">
-                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE720;" FontSize="16" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
-                            <TextBlock Text="On-Air" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
-                        </StackPanel>
-                    </RadioButton>
+                        <RadioButton x:Name="NavStudioRadio" GroupName="MainNav" IsChecked="True" Tag="0" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="On-Air — Live Studio Console &amp; Today's Air Log">
+                            <StackPanel>
+                                <Border Style="{StaticResource DockIconBadge}">
+                                    <Viewbox Width="19" Height="19">
+                                        <Canvas Width="24" Height="24">
+                                            <Path Data="M12,12 m-2.2,0 a2.2,2.2 0 1,0 4.4,0 a2.2,2.2 0 1,0 -4.4,0 M12,14 L10,21 M12,14 L14,21 M10.5,18.5 L13.5,18.5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                            <Path Data="M7.5,16.5 A6.5,6.5 0 0,1 7.5,7.5 M16.5,7.5 A6.5,6.5 0 0,1 16.5,16.5 M4.8,19 A10,10 0 0,1 4.8,5 M19.2,5 A10,10 0 0,1 19.2,19" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.7" StrokeStartLineCap="Round" />
+                                        </Canvas>
+                                    </Viewbox>
+                                </Border>
+                                <TextBlock Text="On-Air" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                            </StackPanel>
+                        </RadioButton>
 
-                    <RadioButton x:Name="NavLibraryRadio" GroupName="MainNav" Tag="1" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Universal Media Browser — Import, search, audition, trim &amp; manage library assets">
-                        <StackPanel>
-                            <Border Style="{StaticResource DockIconBadge}">
-                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8D6;" FontSize="16" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
-                            <TextBlock Text="Library" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
-                        </StackPanel>
-                    </RadioButton>
+                        <RadioButton x:Name="NavLibraryRadio" GroupName="MainNav" Tag="1" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Library — Import, search, audition, trim &amp; manage media assets">
+                            <StackPanel>
+                                <Border Style="{StaticResource DockIconBadge}">
+                                    <Viewbox Width="18" Height="18">
+                                        <Canvas Width="24" Height="24">
+                                            <Path Data="M9,18 V5 L20,3 V16" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" />
+                                            <Ellipse Canvas.Left="4" Canvas.Top="15.5" Width="5" Height="4.5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" />
+                                            <Ellipse Canvas.Left="15" Canvas.Top="13.5" Width="5" Height="4.5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" />
+                                        </Canvas>
+                                    </Viewbox>
+                                </Border>
+                                <TextBlock Text="Library" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                            </StackPanel>
+                        </RadioButton>
 
-                    <RadioButton x:Name="NavPlaylistsRadio" GroupName="MainNav" Tag="2" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Saved Playlists — Reusable show templates &amp; crates (independent from Live Air Log)">
-                        <StackPanel>
-                            <Border Style="{StaticResource DockIconBadge}">
-                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8FD;" FontSize="16" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
-                            <TextBlock Text="Playlists" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
-                        </StackPanel>
-                    </RadioButton>
+                        <RadioButton x:Name="NavPlaylistsRadio" GroupName="MainNav" Tag="2" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Playlists — Reusable show templates &amp; crates">
+                            <StackPanel>
+                                <Border Style="{StaticResource DockIconBadge}">
+                                    <Viewbox Width="18" Height="18">
+                                        <Canvas Width="24" Height="24">
+                                            <Path Data="M3,6 A2,2 0 0,1 5,4 H9.5 L11.5,6.5 H19 A2,2 0 0,1 21,8.5 V18 A2,2 0 0,1 19,20 H5 A2,2 0 0,1 3,18 Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" StrokeLineJoin="Round" />
+                                        </Canvas>
+                                    </Viewbox>
+                                </Border>
+                                <TextBlock Text="Playlists" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                            </StackPanel>
+                        </RadioButton>
 
-                    <RadioButton x:Name="NavCartwallRadio" GroupName="MainNav" Tag="8" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Cartwall – Instant Playback Hotkeys">
-                        <StackPanel>
-                            <Border Style="{StaticResource DockIconBadge}">
-                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE80A;" FontSize="16" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
-                            <TextBlock Text="Cartwall" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
-                        </StackPanel>
-                    </RadioButton>
+                        <RadioButton x:Name="NavCartwallRadio" GroupName="MainNav" Tag="8" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Cartwall — Instant Playback Hotkeys">
+                            <StackPanel>
+                                <Border Style="{StaticResource DockIconBadge}">
+                                    <Viewbox Width="18" Height="18">
+                                        <Canvas Width="24" Height="24">
+                                            <Rectangle Canvas.Left="3" Canvas.Top="3" Width="7.5" Height="7.5" RadiusX="1.8" RadiusY="1.8" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" />
+                                            <Rectangle Canvas.Left="13.5" Canvas.Top="3" Width="7.5" Height="7.5" RadiusX="1.8" RadiusY="1.8" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" />
+                                            <Rectangle Canvas.Left="3" Canvas.Top="13.5" Width="7.5" Height="7.5" RadiusX="1.8" RadiusY="1.8" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" />
+                                            <Rectangle Canvas.Left="13.5" Canvas.Top="13.5" Width="7.5" Height="7.5" RadiusX="1.8" RadiusY="1.8" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" />
+                                        </Canvas>
+                                    </Viewbox>
+                                </Border>
+                                <TextBlock Text="Cartwall" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                            </StackPanel>
+                        </RadioButton>
 
-                    <RadioButton x:Name="NavAudioEditorRadio" GroupName="MainNav" Tag="9" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Audio Editor — Record, Import, Normalize, Cue Points, Restrictions &amp; Rotators">
-                        <StackPanel>
-                            <Border Style="{StaticResource DockIconBadge}">
-                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xEC4F;" FontSize="16" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
-                            <TextBlock Text="Audio Editor" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
-                        </StackPanel>
-                    </RadioButton>
+                        <RadioButton x:Name="NavAudioEditorRadio" GroupName="MainNav" Tag="9" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Audio Editor — Record, Import, Normalize, Cue Points, Restrictions &amp; Rotators">
+                            <StackPanel>
+                                <Border Style="{StaticResource DockIconBadge}">
+                                    <Viewbox Width="18" Height="18">
+                                        <Canvas Width="24" Height="24">
+                                            <Path Data="M4,15 V9 M8,18 V6 M12,20 V4 M16,17 V7 M20,14 V10" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.9" StrokeStartLineCap="Round" />
+                                        </Canvas>
+                                    </Viewbox>
+                                </Border>
+                                <TextBlock Text="Audio Editor" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                            </StackPanel>
+                        </RadioButton>
 
-                    <RadioButton x:Name="NavVoiceTrackerRadio" GroupName="MainNav" Tag="10" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="VOICE TRACKER — Record, Preview, Segue &amp; Distribute Voice Tracks">
-                        <StackPanel>
-                            <Border Style="{StaticResource DockIconBadge}">
-                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE720;" FontSize="16" Foreground="#4ADE80" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
-                            <TextBlock Text="Voice Tracker" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
-                        </StackPanel>
-                    </RadioButton>
+                        <RadioButton x:Name="NavVoiceTrackerRadio" GroupName="MainNav" Tag="10" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Voice Tracker — Record, Preview, Segue &amp; Distribute Voice Tracks">
+                            <StackPanel>
+                                <Border Style="{StaticResource DockIconBadge}">
+                                    <Viewbox Width="18" Height="18">
+                                        <Canvas Width="24" Height="24">
+                                            <Rectangle Canvas.Left="9" Canvas.Top="2.5" Width="6" Height="11" RadiusX="3" RadiusY="3" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" />
+                                            <Path Data="M6,10.5 A6,6 0 0,0 18,10.5 M12,16.5 V20.5 M8.5,20.5 H15.5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" StrokeStartLineCap="Round" />
+                                        </Canvas>
+                                    </Viewbox>
+                                </Border>
+                                <TextBlock Text="Voice Tracker" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                            </StackPanel>
+                        </RadioButton>
 
-                    <RadioButton x:Name="NavSchedulerRadio" GroupName="MainNav" Tag="3" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Broadcast Scheduler">
-                        <StackPanel>
-                            <Border Style="{StaticResource DockIconBadge}">
-                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE787;" FontSize="16" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
-                            <TextBlock Text="Scheduler" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
-                        </StackPanel>
-                    </RadioButton>
+                        <RadioButton x:Name="NavSchedulerRadio" GroupName="MainNav" Tag="3" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Broadcast Scheduler &amp; Format Clocks">
+                            <StackPanel>
+                                <Border Style="{StaticResource DockIconBadge}">
+                                    <Viewbox Width="18" Height="18">
+                                        <Canvas Width="24" Height="24">
+                                            <Rectangle Canvas.Left="3" Canvas.Top="5" Width="18" Height="16" RadiusX="2.5" RadiusY="2.5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" />
+                                            <Path Data="M3,10 H21 M8,3 V6 M16,3 V6" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" StrokeStartLineCap="Round" />
+                                        </Canvas>
+                                    </Viewbox>
+                                </Border>
+                                <TextBlock Text="Scheduler" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                            </StackPanel>
+                        </RadioButton>
 
-                    <RadioButton x:Name="NavRtmsRadio" GroupName="MainNav" Tag="4" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Krystal RTMS Advertising">
-                        <StackPanel>
-                            <Border Style="{StaticResource DockIconBadge}">
-                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE774;" FontSize="16" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
-                            <TextBlock Text="RTMS Ads" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
-                        </StackPanel>
-                    </RadioButton>
+                        <RadioButton x:Name="NavRtmsRadio" GroupName="MainNav" Tag="4" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Krystal RTMS Advertising">
+                            <StackPanel>
+                                <Border Style="{StaticResource DockIconBadge}">
+                                    <Viewbox Width="18" Height="18">
+                                        <Canvas Width="24" Height="24">
+                                            <Path Data="M12,3 L20,6 V11.5 C20,16.5 16.5,20 12,21.5 C7.5,20 4,16.5 4,11.5 V6 Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" StrokeLineJoin="Round" />
+                                            <Path Data="M9,12 L11.2,14.2 L15.5,9.5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                        </Canvas>
+                                    </Viewbox>
+                                </Border>
+                                <TextBlock Text="RTMS Ads" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                            </StackPanel>
+                        </RadioButton>
 
-                    <RadioButton x:Name="NavLogsRadio" GroupName="MainNav" Tag="5" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Activity &amp; Broadcast Playback Logs">
-                        <StackPanel>
-                            <Border Style="{StaticResource DockIconBadge}">
-                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE81C;" FontSize="16" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
-                            <TextBlock Text="Logs" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
-                        </StackPanel>
-                    </RadioButton>
+                        <RadioButton x:Name="NavLogsRadio" GroupName="MainNav" Tag="5" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Activity &amp; Broadcast Playback Logs">
+                            <StackPanel>
+                                <Border Style="{StaticResource DockIconBadge}">
+                                    <Viewbox Width="18" Height="18">
+                                        <Canvas Width="24" Height="24">
+                                            <Rectangle Canvas.Left="5" Canvas.Top="3" Width="14" Height="18" RadiusX="2" RadiusY="2" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" />
+                                            <Path Data="M8.5,8.5 H15.5 M8.5,12.5 H15.5 M8.5,16.5 H12.5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.7" StrokeStartLineCap="Round" />
+                                        </Canvas>
+                                    </Viewbox>
+                                </Border>
+                                <TextBlock Text="Logs" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                            </StackPanel>
+                        </RadioButton>
 
-                    <RadioButton x:Name="NavDiagnosticsRadio" GroupName="MainNav" Tag="6" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Audio Devices &amp; Diagnostics">
-                        <StackPanel>
-                            <Border Style="{StaticResource DockIconBadge}">
-                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7F5;" FontSize="16" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
-                            <TextBlock Text="Devices" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
-                        </StackPanel>
-                    </RadioButton>
+                        <RadioButton x:Name="NavDiagnosticsRadio" GroupName="MainNav" Tag="6" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Audio Devices &amp; Diagnostics">
+                            <StackPanel>
+                                <Border Style="{StaticResource DockIconBadge}">
+                                    <Viewbox Width="18" Height="18">
+                                        <Canvas Width="24" Height="24">
+                                            <Rectangle Canvas.Left="5" Canvas.Top="3" Width="14" Height="18" RadiusX="2.2" RadiusY="2.2" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" />
+                                            <Ellipse Canvas.Left="9.2" Canvas.Top="11.2" Width="5.6" Height="5.6" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.7" />
+                                            <Ellipse Canvas.Left="11" Canvas.Top="6.2" Width="2" Height="2" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
+                                        </Canvas>
+                                    </Viewbox>
+                                </Border>
+                                <TextBlock Text="Devices" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                            </StackPanel>
+                        </RadioButton>
 
-                    <RadioButton x:Name="NavSettingsRadio" GroupName="MainNav" Tag="7" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="System &amp; Station Settings">
-                        <StackPanel>
-                            <Border Style="{StaticResource DockIconBadge}">
-                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE713;" FontSize="16" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
-                            <TextBlock Text="Settings" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
-                        </StackPanel>
-                    </RadioButton>
+                        <RadioButton x:Name="NavSettingsRadio" GroupName="MainNav" Tag="7" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="System &amp; Station Settings">
+                            <StackPanel>
+                                <Border Style="{StaticResource DockIconBadge}">
+                                    <Viewbox Width="18" Height="18">
+                                        <Canvas Width="24" Height="24">
+                                            <Ellipse Canvas.Left="8.5" Canvas.Top="8.5" Width="7" Height="7" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" />
+                                            <Path Data="M12,2.5 V5 M12,19 V21.5 M2.5,12 H5 M19,12 H21.5 M5.3,5.3 L7.1,7.1 M16.9,16.9 L18.7,18.7 M18.7,5.3 L16.9,7.1 M7.1,16.9 L5.3,18.7" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="2" StrokeStartLineCap="Round" />
+                                        </Canvas>
+                                    </Viewbox>
+                                </Border>
+                                <TextBlock Text="Settings" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                            </StackPanel>
+                        </RadioButton>
                     </StackPanel>
                 </ScrollViewer>
             </DockPanel>
         </Border>
 
         <!-- 6. STATUS FOOTER -->
-        <Border Grid.Row="5" Background="#06090E" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,1,0,0" Padding="10,0">
+        <Border Grid.Row="5" Background="#05080E" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,1,0,0" Padding="12,0">
             <DockPanel VerticalAlignment="Center">
-                <TextBlock x:Name="RtmsStatusText" DockPanel.Dock="Right" Text="RTMS: Ready" FontSize="10" Foreground="#FFB300" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="200" />
+                <TextBlock x:Name="RtmsStatusText" DockPanel.Dock="Right" Text="RTMS: Ready" FontSize="10" Foreground="#FBBF24" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="200" />
                 <TextBlock DockPanel.Dock="Right" Text="  •  " FontSize="10" Foreground="#334155" VerticalAlignment="Center" />
-                <TextBlock x:Name="LastTimeAnnouncementText" DockPanel.Dock="Right" Text="Time Announcer Ready (F9)" FontSize="10" Foreground="#64748B" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="220" />
-                <TextBlock Text="KRYSTAL PLAYOUT v1.0 LTS" FontSize="10" Foreground="#475569" VerticalAlignment="Center" Margin="0,0,12,0" />
-                <TextBlock x:Name="FooterStatusText" Text="Connected to KrystalPlayoutService (http://127.0.0.1:5188) • SQLite WAL Active" FontSize="10" Foreground="#00E676" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,12,0" />
+                <TextBlock x:Name="LastTimeAnnouncementText" DockPanel.Dock="Right" Text="Time Announcer Ready (F9)" FontSize="10" Foreground="#7C90AB" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="220" />
+                <TextBlock Text="KRYSTAL PLAYOUT v1.0 LTS" FontSize="10" FontWeight="Bold" Foreground="#475569" VerticalAlignment="Center" Margin="0,0,12,0" />
+                <TextBlock x:Name="FooterStatusText" Text="Connected to KrystalPlayoutService (http://127.0.0.1:5188) • SQLite WAL Active" FontSize="10" Foreground="#22C55E" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,12,0" />
             </DockPanel>
         </Border>
     </Grid>

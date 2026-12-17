@@ -3,23 +3,33 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Grid Margin="0">
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="1.65*" />
-            <ColumnDefinition Width="0.95*" MinWidth="215" />
+            <ColumnDefinition Width="1.62*" />
+            <ColumnDefinition Width="1*" MinWidth="230" />
         </Grid.ColumnDefinitions>
 
-        <Border Grid.Column="0" Style="{StaticResource StudioPanelContainer}" Padding="12" Margin="0,0,8,0">
+        <Border Grid.Column="0" Style="{StaticResource StudioPanelContainer}" Margin="0,0,9,0">
             <DockPanel>
-                <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10">
-                    <DockPanel Margin="0,0,0,6">
-                        <TextBlock Text="🔊  WINDOWS AUDIO OUTPUT &amp; INPUT DEVICES" FontWeight="Bold" FontSize="12.5" Foreground="#F1F5F9" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                <Border DockPanel.Dock="Top" Style="{StaticResource StudioWorkspaceHeader}">
+                    <DockPanel LastChildFill="True">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                            <Button Style="{StaticResource StudioTealButton}" Padding="9,4" FontSize="10.5" Margin="0,0,5,0" Click="SwitchSelectedMonitorDevice_Click">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7F6;" FontSize="10.5" Margin="0,0,5,0" VerticalAlignment="Center" />
+                                    <TextBlock Text="Set PFL" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button Content="Switch Primary" Style="{StaticResource StudioPrimaryButton}" Padding="9,4" FontSize="10.5" Margin="0" Click="SwitchSelectedAudioDevice_Click" />
+                        </StackPanel>
+                        <DockPanel VerticalAlignment="Center">
+                            <Border DockPanel.Dock="Left" Width="26" Height="26" CornerRadius="6" Background="#122742" BorderBrush="#3B82F6" BorderThickness="1" Margin="0,0,9,0">
+                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7F5;" FontSize="12" Foreground="#7DD3FC" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <TextBlock Text="AUDIO ROUTING" FontWeight="Bold" FontSize="12" Foreground="#F8FAFC" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        </DockPanel>
                     </DockPanel>
-                    <WrapPanel Orientation="Horizontal">
-                        <Button Content="🎧 Set PFL / Cue Monitor" Background="#0F766E" BorderBrush="#14B8A6" Foreground="White" Style="{StaticResource BroadcastTransportButton}" Padding="10,4" FontSize="10.5" Margin="0,0,6,0" Click="SwitchSelectedMonitorDevice_Click" />
-                        <Button Content="Switch Primary Output" Style="{StaticResource StudioPrimaryButton}" Padding="10,4" FontSize="10.5" Margin="0" Click="SwitchSelectedAudioDevice_Click" />
-                    </WrapPanel>
-                </StackPanel>
+                </Border>
 
-                <DataGrid x:Name="AudioDevicesDataGrid"
+                <DataGrid x:Name="AudioDevicesDataGrid" Margin="12"
                           ScrollViewer.HorizontalScrollBarVisibility="Visible"
                           ScrollViewer.VerticalScrollBarVisibility="Auto">
                     <DataGrid.Columns>
@@ -34,14 +44,46 @@
             </DockPanel>
         </Border>
 
-        <Border Grid.Column="1" Style="{StaticResource StudioPanelContainer}" Padding="16">
-            <StackPanel>
-                <TextBlock Text="24/7 SERVICE &amp; AUDIO DIAGNOSTICS" FontWeight="Bold" FontSize="12.5" Foreground="#60A5FA" Margin="0,0,0,12" TextWrapping="Wrap" />
-                <TextBlock Text="• Independent Background Service: Closing or restarting this desktop window never interrupts on-air audio playback." TextWrapping="Wrap" Margin="0,0,0,10" Foreground="#CBD5E1" FontSize="11.5" />
-                <TextBlock Text="• PFL / Cue Isolation: Prelisten audio is isolated on its own mixer bus and monitor output device." TextWrapping="Wrap" Margin="0,0,0,10" Foreground="#CBD5E1" FontSize="11.5" />
-                <TextBlock Text="• Hardware Failover: Automatic fallback to Backup Output / Virtual Broadcast Clock on device disconnect." TextWrapping="Wrap" Margin="0,0,0,16" Foreground="#CBD5E1" FontSize="11.5" />
-                <Button Content="↻ Refresh Audio &amp; Service Health" Style="{StaticResource BroadcastTransportButton}" Click="RefreshAllData_Click" />
-            </StackPanel>
+        <!-- Hardware & Service Diagnostics Cards -->
+        <Border Grid.Column="1" Style="{StaticResource StudioPanelContainer}">
+            <DockPanel>
+                <Border DockPanel.Dock="Top" Style="{StaticResource StudioWorkspaceHeader}">
+                    <TextBlock Text="ENGINE &amp; BUS ARCHITECTURE" FontWeight="Bold" FontSize="11.5" Foreground="#60A5FA" VerticalAlignment="Center" />
+                </Border>
+                <StackPanel Margin="14,12">
+                    <Border Style="{StaticResource StudioSectionCard}" Padding="12,10" Margin="0,0,0,10">
+                        <StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                <Ellipse Width="8" Height="8" Fill="#22C55E" Margin="0,0,7,0" VerticalAlignment="Center" />
+                                <TextBlock Text="24/7 Background Service Isolation" FontWeight="Bold" FontSize="11.5" Foreground="#F8FAFC" />
+                            </StackPanel>
+                            <TextBlock Text="Closing or restarting the desktop workstation never interrupts active playout, RTMS timing, or scheduler ticks." TextWrapping="Wrap" Foreground="#8FA3BE" FontSize="11" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource StudioSectionCard}" Padding="12,10" Margin="0,0,0,10">
+                        <StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                <Ellipse Width="8" Height="8" Fill="#14B8A6" Margin="0,0,7,0" VerticalAlignment="Center" />
+                                <TextBlock Text="PFL / Prelisten Monitor Bus" FontWeight="Bold" FontSize="11.5" Foreground="#F8FAFC" />
+                            </StackPanel>
+                            <TextBlock Text="Cue and SEG audition streams mix independently onto a dedicated monitor output isolated from Main Program." TextWrapping="Wrap" Foreground="#8FA3BE" FontSize="11" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource StudioSectionCard}" Padding="12,10" Margin="0,0,0,14">
+                        <StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                <Ellipse Width="8" Height="8" Fill="#F59E0B" Margin="0,0,7,0" VerticalAlignment="Center" />
+                                <TextBlock Text="Hardware Failover Protection" FontWeight="Bold" FontSize="11.5" Foreground="#F8FAFC" />
+                            </StackPanel>
+                            <TextBlock Text="Automatic fallback switches to configured Backup Output / Virtual Broadcast Clock if a primary device disconnects." TextWrapping="Wrap" Foreground="#8FA3BE" FontSize="11" />
+                        </StackPanel>
+                    </Border>
+
+                    <Button Content="Refresh Audio &amp; Service Health" Style="{StaticResource StudioPrimaryButton}" Padding="12,6" Click="RefreshAllData_Click" />
+                </StackPanel>
+            </DockPanel>
         </Border>
     </Grid>
 </UserControl>

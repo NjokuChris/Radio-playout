@@ -32,9 +32,11 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
     private Task? _engineLoopTask;
 
     private ActiveDeckChannel? _activeDeck;
-    private ActiveDeckChannel? _fadingOutDeck;
+    private readonly List<ActiveDeckChannel> _fadingDecks = new();
     private ActiveDeckChannel? _preCuedDeck;
     private ActiveDeckChannel? _prelistenDeck;
+    private volatile int _upcomingTransitionOverlapLeadMs;
+    private const double VoiceTrackBedDuckDb = -9.0;
     private MediaItemDto? _prelistenMedia;
     private PlaybackStatus _prelistenStatus = PlaybackStatus.Stopped;
     private string _monitorOutputDeviceName = "Studio Headphone / Cue Monitor";
@@ -307,6 +309,21 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
         return peaks;
     }
 
+    public int ActiveFadingDeckCount
+    {
+        get
+        {
+            lock (_stateLock) return _fadingDecks.Count;
+        }
+    }
+
+    public void ConfigureUpcomingTransitionOverlap(int? overlapLeadMs)
+    {
+        _upcomingTransitionOverlapLeadMs = overlapLeadMs is > 0
+            ? Math.Clamp(overlapLeadMs.Value, 100, 15000)
+            : 0;
+    }
+
     public Task PreCueNextItemAsync(QueueItemDto? nextItem, CancellationToken cancellationToken = default)
     {
         if (nextItem == null || string.IsNullOrWhiteSpace(nextItem.FilePath) || !File.Exists(nextItem.FilePath))
@@ -419,7 +436,7 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
 
         int outgoingFadeMs = 0;
         ActiveDeckChannel? interruptedDeck = null;
-        ActiveDeckChannel? completedFadingDeck = null;
+        List<ActiveDeckChannel>? overflowFadingDecks = null;
 
         lock (_stateLock)
         {
@@ -431,20 +448,27 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
 
                 if (crossfadeFromActive && (Status == PlaybackStatus.Playing || Status == PlaybackStatus.Crossfading) && outgoingFadeMs > 0)
                 {
-                    // Complete any previous fading deck OUTSIDE _stateLock after removing it from mixer
-                    if (_fadingOutDeck != null)
+                    // Allow multiple overlapping fading decks (e.g. Pre-Cut fading while VT talks over into Post-Cut).
+                    // Cap at 4 concurrent tails only to guard runaway rapid-skip floods.
+                    while (_fadingDecks.Count >= 4)
                     {
-                        _fadingOutDeck.ForceStop();
-                        _masterMixer.RemoveMixerInput(_fadingOutDeck.SampleProvider);
-                        completedFadingDeck = _fadingOutDeck;
-                        _fadingOutDeck = null;
+                        var oldest = _fadingDecks[0];
+                        _fadingDecks.RemoveAt(0);
+                        oldest.ForceStop();
+                        _masterMixer.RemoveMixerInput(oldest.SampleProvider);
+                        (overflowFadingDecks ??= new List<ActiveDeckChannel>()).Add(oldest);
                     }
 
                     int effectiveFadeOutMs = outgoingFadeOutMs.HasValue && outgoingFadeOutMs.Value > 0
                         ? outgoingFadeOutMs.Value
                         : outgoingFadeMs;
+                    if (item.IsVoiceTrack && !_activeDeck.Item.IsVoiceTrack)
+                    {
+                        // Duck Pre-Cut music bed smoothly underneath the incoming Voice Track
+                        _activeDeck.SetDuckGainDb(VoiceTrackBedDuckDb);
+                    }
                     _activeDeck.BeginFadeOut(effectiveFadeOutMs);
-                    _fadingOutDeck = _activeDeck;
+                    _fadingDecks.Add(_activeDeck);
                     if (item.FadeInMs <= 0)
                     {
                         newDeck.BeginFadeIn(Math.Min(outgoingFadeMs / 2, 800));
@@ -466,7 +490,13 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
             {
                 newDeck.SetDuckGainDb(_liveInputDuckDb);
             }
+            else if (crossfadeFromActive && !item.IsVoiceTrack && _fadingDecks.Any(fd => fd.Item.IsVoiceTrack && !fd.IsFinished))
+            {
+                // Duck Post-Cut intro bed while outgoing Voice Track completes its closing words, then restore automatically
+                newDeck.SetDuckGainDb(VoiceTrackBedDuckDb);
+            }
             _activeDeck = newDeck;
+            _upcomingTransitionOverlapLeadMs = 0;
             _masterMixer.AddMixerInput(newDeck.SampleProvider);
             if (Status != PlaybackStatus.Crossfading)
             {
@@ -474,9 +504,10 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
             }
         }
 
-        if (completedFadingDeck != null)
+        if (overflowFadingDecks != null)
         {
-            FinalizeDeck(completedFadingDeck, PlaybackRecordStatus.Completed);
+            foreach (var done in overflowFadingDecks)
+                FinalizeDeck(done, PlaybackRecordStatus.Completed);
         }
 
         if (interruptedDeck != null)
@@ -522,7 +553,7 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
     public async Task StopAsync(int fadeOutMs = 0, PlaybackRecordStatus reason = PlaybackRecordStatus.Interrupted, CancellationToken cancellationToken = default)
     {
         ActiveDeckChannel? deckToFinalize = null;
-        ActiveDeckChannel? fadingToFinalize = null;
+        List<ActiveDeckChannel>? fadingToFinalize = null;
 
         if (fadeOutMs > 0)
         {
@@ -537,12 +568,15 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
         lock (_stateLock)
         {
             // Decoupled Main Deck Stop: stop only main & fading decks without killing independent Cartwall or PFL channels
-            if (_fadingOutDeck != null)
+            if (_fadingDecks.Count > 0)
             {
-                _fadingOutDeck.ForceStop();
-                _masterMixer.RemoveMixerInput(_fadingOutDeck.SampleProvider);
-                fadingToFinalize = _fadingOutDeck;
-                _fadingOutDeck = null;
+                fadingToFinalize = new List<ActiveDeckChannel>(_fadingDecks);
+                foreach (var fd in _fadingDecks)
+                {
+                    fd.ForceStop();
+                    _masterMixer.RemoveMixerInput(fd.SampleProvider);
+                }
+                _fadingDecks.Clear();
             }
 
             if (_activeDeck != null)
@@ -553,12 +587,14 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
                 _activeDeck = null;
             }
 
+            _upcomingTransitionOverlapLeadMs = 0;
             Status = PlaybackStatus.Stopped;
         }
 
         if (fadingToFinalize != null)
         {
-            FinalizeDeck(fadingToFinalize, reason);
+            foreach (var fd in fadingToFinalize)
+                FinalizeDeck(fd, reason);
         }
 
         if (deckToFinalize != null)
@@ -686,7 +722,7 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
 
             // Never clear _masterMixer when a main deck is playing (would cause an audible on-air dropout!).
             // Only clear stray inputs if no main/fading deck is active.
-            if (_activeDeck == null && _fadingOutDeck == null)
+            if (_activeDeck == null && _fadingDecks.Count == 0)
             {
                 _masterMixer.RemoveAllMixerInputs();
                 if (IsLiveInputEnabled && _liveInputSampleProvider != null)
@@ -752,7 +788,7 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
                 _liveInputDuckDb = 0.0;
                 // Restore ducking on main decks only (never duck _masterBus)
                 _activeDeck?.SetDuckGainDb(0.0);
-                _fadingOutDeck?.SetDuckGainDb(0.0);
+                foreach (var fd in _fadingDecks) fd.SetDuckGainDb(0.0);
                 _masterBus.DuckingDb = 0.0;
             }
             else
@@ -772,7 +808,7 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
                 // Duck ONLY music/program decks — NEVER _masterBus, which would duck the presenter's own live mic!
                 _masterBus.DuckingDb = 0.0;
                 _activeDeck?.SetDuckGainDb(_liveInputDuckDb);
-                _fadingOutDeck?.SetDuckGainDb(_liveInputDuckDb);
+                foreach (var fd in _fadingDecks) fd.SetDuckGainDb(_liveInputDuckDb);
 
                 try
                 {
@@ -1214,21 +1250,36 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
             }
 
             ActiveDeckChannel? completedDeck = null;
-            ActiveDeckChannel? completedFadingDeck = null;
+            List<ActiveDeckChannel>? completedFadingDecks = null;
             AudioPositionChangedEventArgs? positionArgs = null;
             AudioCrossfadeTriggerEventArgs? crossfadeArgs = null;
 
             lock (_stateLock)
             {
-                if (_fadingOutDeck != null && _fadingOutDeck.IsFinished)
+                for (int i = _fadingDecks.Count - 1; i >= 0; i--)
                 {
-                    _masterMixer.RemoveMixerInput(_fadingOutDeck.SampleProvider);
-                    completedFadingDeck = _fadingOutDeck;
-                    _fadingOutDeck = null;
-                    if (_activeDeck != null && Status == PlaybackStatus.Crossfading)
+                    var fd = _fadingDecks[i];
+                    if (fd.IsFinished)
                     {
-                        Status = PlaybackStatus.Playing;
+                        _masterMixer.RemoveMixerInput(fd.SampleProvider);
+                        _fadingDecks.RemoveAt(i);
+                        (completedFadingDecks ??= new List<ActiveDeckChannel>()).Add(fd);
                     }
+                }
+
+                // When outgoing Voice Track completes, release bed ducking on any Post-Cut track smoothly
+                if (completedFadingDecks != null &&
+                    _activeDeck != null &&
+                    !_activeDeck.Item.IsVoiceTrack &&
+                    !IsLiveInputEnabled &&
+                    !_fadingDecks.Any(fd => fd.Item.IsVoiceTrack))
+                {
+                    _activeDeck.SetDuckGainDb(0.0);
+                }
+
+                if (_fadingDecks.Count == 0 && _activeDeck != null && Status == PlaybackStatus.Crossfading)
+                {
+                    Status = PlaybackStatus.Playing;
                 }
 
                 if (_prelistenDeck != null && _prelistenDeck.IsFinished)
@@ -1258,13 +1309,20 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
                             _masterBus.LeftPeakDb,
                             _masterBus.RightPeakDb);
 
-                        int cfMs = _activeDeck.Item.CrossfadeMs > 0 ? _activeDeck.Item.CrossfadeMs : DefaultCrossfadeMs;
+                        int overlapOverride = _upcomingTransitionOverlapLeadMs;
+                        int cfMs = overlapOverride > 0
+                            ? overlapOverride
+                            : (_activeDeck.Item.CrossfadeMs > 0 ? _activeDeck.Item.CrossfadeMs : DefaultCrossfadeMs);
                         long eomRemainingMs = Math.Max(0, (_activeDeck.EomPositionMs - _activeDeck.Item.CustomStartMs) - _activeDeck.ElapsedMs);
                         bool hitExplicitEom = _activeDeck.Item.EomMs > 0 && eomRemainingMs <= 25;
-                        bool hitCrossfadeWindow = cfMs > 0 && _activeDeck.EffectiveDurationMs > cfMs * 2 && _activeDeck.RemainingMs <= cfMs;
+                        bool hitCrossfadeWindow = cfMs > 0 &&
+                            _activeDeck.RemainingMs <= cfMs &&
+                            ((overlapOverride > 0 || _activeDeck.Item.IsVoiceTrack)
+                                ? _activeDeck.ElapsedMs >= 150
+                                : _activeDeck.EffectiveDurationMs > cfMs * 2);
                         if (!_activeDeck.CrossfadeEventRaised &&
                             (hitExplicitEom || hitCrossfadeWindow) &&
-                            Status == PlaybackStatus.Playing)
+                            (Status == PlaybackStatus.Playing || (Status == PlaybackStatus.Crossfading && _activeDeck.Item.IsVoiceTrack)))
                         {
                             _activeDeck.CrossfadeEventRaised = true;
                             crossfadeArgs = new AudioCrossfadeTriggerEventArgs(
@@ -1305,9 +1363,10 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
                     _masterBus.RightPeakDb);
             }
 
-            if (completedFadingDeck != null)
+            if (completedFadingDecks != null)
             {
-                FinalizeDeck(completedFadingDeck, PlaybackRecordStatus.Completed);
+                foreach (var fd in completedFadingDecks)
+                    FinalizeDeck(fd, PlaybackRecordStatus.Completed);
             }
 
             if (completedDeck != null)
@@ -1413,7 +1472,8 @@ public sealed class NaudioBroadcastEngine : IAudioEngine
         _liveInputDevice?.StopRecording();
         _liveInputDevice?.Dispose();
         _activeDeck?.Dispose();
-        _fadingOutDeck?.Dispose();
+        foreach (var fd in _fadingDecks) fd.Dispose();
+        _fadingDecks.Clear();
         _preCuedDeck?.Dispose();
         _preCuedDeck = null;
         _prelistenDeck?.Dispose();

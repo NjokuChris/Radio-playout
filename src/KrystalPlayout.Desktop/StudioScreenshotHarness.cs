@@ -72,11 +72,22 @@ public static class StudioScreenshotHarness
         window.UpdateLayout();
         await Task.Delay(250);
 
-        var dpi = VisualTreeHelper.GetDpi(window);
-        int pxW = Math.Max(1, (int)Math.Round(width * dpi.DpiScaleX));
-        int pxH = Math.Max(1, (int)Math.Round(height * dpi.DpiScaleY));
-        var rtb = new RenderTargetBitmap(pxW, pxH, dpi.PixelsPerInchX, dpi.PixelsPerInchY, PixelFormats.Pbgra32);
-        rtb.Render(window);
+        Visual target = window.Content as Visual ?? window;
+        var dv = new DrawingVisual();
+        using (var dc = dv.RenderOpen())
+        {
+            dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(6, 10, 17)), null, new Rect(0, 0, width, height));
+            var vb = new VisualBrush(target)
+            {
+                Stretch = Stretch.Fill,
+                AlignmentX = AlignmentX.Left,
+                AlignmentY = AlignmentY.Top
+            };
+            dc.DrawRectangle(vb, null, new Rect(0, 0, width, height));
+        }
+
+        var rtb = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(dv);
         var encoder = new PngBitmapEncoder();
         encoder.Frames.Add(BitmapFrame.Create(rtb));
         await using var fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write);

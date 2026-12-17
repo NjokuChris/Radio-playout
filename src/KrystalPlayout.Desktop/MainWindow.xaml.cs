@@ -142,7 +142,7 @@ public partial class MainWindow : Window
         {
             if (OperatorSessionBtn != null)
             {
-                OperatorSessionBtn.Content = $"👤 {username}";
+                OperatorSessionBtn.Content = username;
                 OperatorSessionBtn.ToolTip = $"Signed in as {displayName} ({role}) — click to switch operator";
             }
         });
@@ -503,7 +503,7 @@ public partial class MainWindow : Window
             ToggleModeButton.Content = "⇄ AUTOMATIC";
         }
 
-        LiveInputButton.Content = t.IsLiveInputActive ? "🎙 MIC INPUT: ON AIR" : "🎙 MIC INPUT: OFF";
+        LiveInputButton.Content = t.IsLiveInputActive ? "MIC: ON AIR" : "MIC: OFF";
         LiveInputButton.Background = t.IsLiveInputActive ? BrushShellOnAirBg : BrushShellStandbyBg;
 
         LeftVuBar.Value = Math.Clamp((t.LeftLevelDb + 60.0) / 60.0 * 100.0, 0, 100);
@@ -513,7 +513,7 @@ public partial class MainWindow : Window
 
         bool isVirtualFallback = t.IsUsingBackupOutput || t.ActiveOutputDevice.Contains("Virtual", StringComparison.OrdinalIgnoreCase);
         OutputDeviceStatusText.Text = isVirtualFallback
-            ? "⚠ VIRTUAL AUDIO (No HW)"
+            ? "VIRTUAL AUDIO (No HW)"
             : $"OUT: {t.ActiveOutputDevice}";
         OutputDeviceStatusText.Foreground = isVirtualFallback ? BrushShellOutWarnFg : BrushShellStandbyText;
         if (OutputDeviceBadgeBorder != null)
@@ -522,6 +522,28 @@ public partial class MainWindow : Window
             OutputDeviceBadgeBorder.BorderBrush = isVirtualFallback ? BrushShellOutWarnBorder : BrushShellOutOkBorder;
         }
         RtmsStatusText.Text = $"RTMS: {t.RtmsSyncStatus} ({t.PendingRtmsSyncCount})";
+
+        if (DockBroadcastReadyText != null && DockBroadcastReadyBar != null)
+        {
+            if (isActivelyOnAir)
+            {
+                DockBroadcastReadyText.Text = "On-Air Live";
+                DockBroadcastReadyText.Foreground = BrushShellOnline;
+                DockBroadcastReadyBar.Width = 110;
+            }
+            else if (t.Status == PlaybackStatus.Paused)
+            {
+                DockBroadcastReadyText.Text = "Deck Paused";
+                DockBroadcastReadyText.Foreground = BrushShellReconnect;
+                DockBroadcastReadyBar.Width = 64;
+            }
+            else
+            {
+                DockBroadcastReadyText.Text = "Ready for Broadcast";
+                DockBroadcastReadyText.Foreground = BrushShellOnline;
+                DockBroadcastReadyBar.Width = 84;
+            }
+        }
 
         if (t.ActiveAlerts.Count > 0)
         {
@@ -623,15 +645,18 @@ public partial class MainWindow : Window
         if (StudioVoiceTrackerWidget != null)
             StudioVoiceTrackerWidget.Visibility = viewIdx == 10 ? Visibility.Visible : Visibility.Collapsed;
 
+        rb.BringIntoView();
+
+        if (_rightDockExpanded)
+        {
+            _rightDockExpanded = false;
+            ApplyLeftPaneRatioToGrid(_workspacePrefs.Current.LeftPaneRatio);
+            SplitterColumn.Width = new GridLength(6);
+            ToggleExpandRightDockLabel.Text = "Expand";
+        }
+
         if (viewIdx == 0)
         {
-            if (_rightDockExpanded)
-            {
-                _rightDockExpanded = false;
-                ApplyLeftPaneRatioToGrid(_workspacePrefs.Current.LeftPaneRatio);
-                SplitterColumn.Width = new GridLength(6);
-                ToggleExpandRightDockLabel.Text = "Expand";
-            }
             if (AdvancedPlaylistWidget != null)
             {
                 AdvancedPlaylistWidget.Visibility = Visibility.Visible;
@@ -644,6 +669,17 @@ public partial class MainWindow : Window
         else if (viewIdx == 5) _ = _stateStore.RefreshLogsAsync();
         else if (viewIdx == 8) _ = StudioCartwallWidget?.RefreshAsync();
         else if (viewIdx == 9) _ = StudioAudioEditorWidget?.RefreshEnvironmentAsync();
+    }
+
+    private void DockScrollNextBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (NavDockScrollViewer == null) return;
+        double maxOffset = Math.Max(0, NavDockScrollViewer.ScrollableWidth);
+        if (maxOffset <= 1) return;
+        double next = NavDockScrollViewer.HorizontalOffset >= maxOffset - 4
+            ? 0
+            : Math.Min(maxOffset, NavDockScrollViewer.HorizontalOffset + 180);
+        NavDockScrollViewer.ScrollToHorizontalOffset(next);
     }
 
     private void ToggleExpandRightDock_Click(object sender, RoutedEventArgs e)
@@ -688,7 +724,7 @@ public partial class MainWindow : Window
         if (DensityToggleBtn != null)
         {
             bool compact = density == WorkspaceDensity.Compact;
-            DensityToggleBtn.Content = compact ? "▤ COMPACT" : "☷ STD";
+            DensityToggleBtn.Content = compact ? "COMPACT" : "STD";
             DensityToggleBtn.ToolTip = compact
                 ? "Compact workspace density active — click for Standard view"
                 : "Standard workspace density active — click for Compact view";
@@ -759,14 +795,26 @@ public partial class MainWindow : Window
         bool deleteOn = _stateStore.GlobalDeleteMode;
 
         if (GlobalPreviewModeBadge != null)
-            GlobalPreviewModeBadge.BorderBrush = new SolidColorBrush(previewOn ? Color.FromRgb(74, 222, 128) : Color.FromArgb(85, 255, 255, 255));
+        {
+            GlobalPreviewModeBadge.Background = previewOn ? new SolidColorBrush(Color.FromRgb(15, 53, 40)) : Brushes.Transparent;
+            GlobalPreviewModeBadge.BorderBrush = previewOn ? new SolidColorBrush(Color.FromRgb(74, 222, 128)) : Brushes.Transparent;
+        }
         if (GlobalPreviewModeLabel != null)
+        {
             GlobalPreviewModeLabel.Text = previewOn ? "Preview ON" : "Preview";
+            GlobalPreviewModeLabel.Foreground = previewOn ? new SolidColorBrush(Color.FromRgb(74, 222, 128)) : new SolidColorBrush(Color.FromRgb(180, 198, 222));
+        }
 
         if (GlobalDeleteModeBadge != null)
-            GlobalDeleteModeBadge.BorderBrush = new SolidColorBrush(deleteOn ? Color.FromRgb(248, 113, 113) : Color.FromArgb(85, 255, 255, 255));
+        {
+            GlobalDeleteModeBadge.Background = deleteOn ? new SolidColorBrush(Color.FromRgb(61, 22, 29)) : Brushes.Transparent;
+            GlobalDeleteModeBadge.BorderBrush = deleteOn ? new SolidColorBrush(Color.FromRgb(248, 113, 113)) : Brushes.Transparent;
+        }
         if (GlobalDeleteModeLabel != null)
+        {
             GlobalDeleteModeLabel.Text = deleteOn ? "Delete ON" : "Delete";
+            GlobalDeleteModeLabel.Foreground = deleteOn ? new SolidColorBrush(Color.FromRgb(248, 113, 113)) : new SolidColorBrush(Color.FromRgb(180, 198, 222));
+        }
     }
 
     // ================= HEADER ACTIONS & GLOBAL HOTKEYS =================

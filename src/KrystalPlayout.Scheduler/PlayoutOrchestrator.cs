@@ -2033,7 +2033,21 @@ public sealed class PlayoutOrchestrator : IDisposable
 
             if (head != null && !head.FilePath.StartsWith("rotator://", StringComparison.OrdinalIgnoreCase))
             {
+                int? vtOverlapLead = null;
+                if (head.IsVoiceTrack)
+                {
+                    var vtSession = await _repository.GetVoiceTrackSessionByPlaylistEntryAsync(head.Id);
+                    if (vtSession?.Transition is { PrevToVtOverlapMs: > 0 } tr)
+                    {
+                        vtOverlapLead = (int)Math.Clamp(tr.PrevToVtOverlapMs, 0, 15000);
+                    }
+                }
+                _audioEngine.ConfigureUpcomingTransitionOverlap(vtOverlapLead);
                 await _audioEngine.PreCueNextItemAsync(head);
+            }
+            else
+            {
+                _audioEngine.ConfigureUpcomingTransitionOverlap(null);
             }
         }
         catch { }

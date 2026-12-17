@@ -8,204 +8,247 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="178" />
+                <ColumnDefinition Width="188" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
 
-            <!-- Left Category Navigation Tree -->
-            <Border Grid.Row="0" Grid.RowSpan="2" Grid.Column="0" Background="#0A101B" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,0,1,0" CornerRadius="8,0,0,8" Padding="6,12">
+            <!-- Left Category Navigation Rail -->
+            <Border Grid.Row="0" Grid.RowSpan="2" Grid.Column="0" Background="#080E18" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,0,1,0" CornerRadius="10,0,0,10" Padding="8,14">
                 <StackPanel>
-                    <TextBlock Text="SETTINGS" FontSize="10.5" FontWeight="Black" Foreground="#64748B" Margin="10,0,0,8" />
-                    <RadioButton x:Name="SettingsCatGeneralRadio" Content="⚙   General" GroupName="SettingsCat" IsChecked="True" Tag="0" Style="{StaticResource SidebarNavButton}" Checked="SettingsCategory_Checked" />
-                    <RadioButton x:Name="SettingsCatPlaybackRadio" Content="▶   Playback &amp; Fading" GroupName="SettingsCat" Tag="1" Style="{StaticResource SidebarNavButton}" Checked="SettingsCategory_Checked" />
-                    <RadioButton x:Name="SettingsCatSilenceRadio" Content="🔇   Silence Detector" GroupName="SettingsCat" Tag="2" Style="{StaticResource SidebarNavButton}" Checked="SettingsCategory_Checked" />
-                    <RadioButton x:Name="SettingsCatSchedulerRadio" Content="🗓   Scheduler &amp; Time" GroupName="SettingsCat" Tag="3" Style="{StaticResource SidebarNavButton}" Checked="SettingsCategory_Checked" />
-                    <RadioButton x:Name="SettingsCatApiRadio" Content="🔌   API &amp; RTMS" GroupName="SettingsCat" Tag="4" Style="{StaticResource SidebarNavButton}" Checked="SettingsCategory_Checked" />
-                    <RadioButton x:Name="SettingsCatMaintRadio" Content="🗄   Database &amp; Reset" GroupName="SettingsCat" Tag="5" Style="{StaticResource SidebarNavButton}" Checked="SettingsCategory_Checked" />
+                    <TextBlock Text="CONFIGURATION" FontSize="10" FontWeight="Bold" Foreground="#60A5FA" Margin="12,0,0,10" />
+                    <RadioButton x:Name="SettingsCatGeneralRadio" GroupName="SettingsCat" IsChecked="True" Tag="0" Style="{StaticResource SidebarNavButton}" Checked="SettingsCategory_Checked">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE713;" FontSize="12.5" Margin="0,0,9,0" VerticalAlignment="Center" />
+                            <TextBlock Text="General" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton x:Name="SettingsCatPlaybackRadio" GroupName="SettingsCat" Tag="1" Style="{StaticResource SidebarNavButton}" Checked="SettingsCategory_Checked">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE768;" FontSize="12.5" Margin="0,0,9,0" VerticalAlignment="Center" />
+                            <TextBlock Text="Playback &amp; Fading" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton x:Name="SettingsCatSilenceRadio" GroupName="SettingsCat" Tag="2" Style="{StaticResource SidebarNavButton}" Checked="SettingsCategory_Checked">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE74F;" FontSize="12.5" Margin="0,0,9,0" VerticalAlignment="Center" />
+                            <TextBlock Text="Silence Detector" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton x:Name="SettingsCatSchedulerRadio" GroupName="SettingsCat" Tag="3" Style="{StaticResource SidebarNavButton}" Checked="SettingsCategory_Checked">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE787;" FontSize="12.5" Margin="0,0,9,0" VerticalAlignment="Center" />
+                            <TextBlock Text="Scheduler &amp; Time" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton x:Name="SettingsCatApiRadio" GroupName="SettingsCat" Tag="4" Style="{StaticResource SidebarNavButton}" Checked="SettingsCategory_Checked">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE774;" FontSize="12.5" Margin="0,0,9,0" VerticalAlignment="Center" />
+                            <TextBlock Text="API &amp; RTMS" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton x:Name="SettingsCatMaintRadio" GroupName="SettingsCat" Tag="5" Style="{StaticResource SidebarNavButton}" Checked="SettingsCategory_Checked">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7B8;" FontSize="12.5" Margin="0,0,9,0" VerticalAlignment="Center" />
+                            <TextBlock Text="Database &amp; Reset" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </RadioButton>
                 </StackPanel>
             </Border>
 
             <!-- Right Settings Content Host -->
-            <ScrollViewer Grid.Row="0" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" Padding="18,16">
-                <Grid MaxWidth="820" MinWidth="460" HorizontalAlignment="Stretch">
+            <ScrollViewer Grid.Row="0" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="18,16">
+                <Grid MaxWidth="820" HorizontalAlignment="Stretch">
 
                     <!-- PAGE 0: GENERAL -->
                     <StackPanel x:Name="SettingsPageGeneral" Visibility="Visible">
-                        <TextBlock Text="General" FontWeight="Black" FontSize="15" Foreground="#FFFFFF" Margin="0,0,0,4" />
-                        <TextBlock Text="Station call sign, startup preferences, window behavior, and voice-track storage." FontSize="11.5" Foreground="#8A9BB2" Margin="0,0,0,14" TextWrapping="Wrap" />
+                        <TextBlock Text="General" FontWeight="Bold" FontSize="16" Foreground="#FFFFFF" Margin="0,0,0,4" />
+                        <TextBlock Text="Station call sign, startup preferences, window behavior, workspace density, and voice-track storage." FontSize="11.5" Foreground="#7C90AB" Margin="0,0,0,14" TextWrapping="Wrap" />
 
-                        <Grid Margin="0,0,0,14">
+                        <Grid>
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="1.1*" MinWidth="210" />
-                                <ColumnDefinition Width="18" />
-                                <ColumnDefinition Width="0.9*" MinWidth="200" />
+                                <ColumnDefinition Width="1.08*" MinWidth="170" />
+                                <ColumnDefinition Width="12" />
+                                <ColumnDefinition Width="0.92*" MinWidth="165" />
                             </Grid.ColumnDefinitions>
 
-                            <StackPanel Grid.Column="0">
-                                <TextBlock Text="Station Call Sign / Identity" FontSize="11" FontWeight="SemiBold" Foreground="#CBD5E1" Margin="0,0,0,4" />
-                                <TextBox x:Name="SettingStationNameBox" Background="#080C12" Foreground="White" BorderBrush="#243145" Padding="8,6" Text="Krystal 99.5 FM" Margin="0,0,0,14" />
+                            <Border Grid.Column="0" Style="{StaticResource StudioSectionCard}" Padding="14">
+                                <StackPanel>
+                                    <TextBlock Text="Station Call Sign / Identity" FontSize="11" FontWeight="SemiBold" Foreground="#CBD5E1" Margin="0,0,0,5" />
+                                    <TextBox x:Name="SettingStationNameBox" Padding="9,6" Text="Krystal 99.5 FM" Margin="0,0,0,14" />
 
-                                <TextBlock Text="Startup &amp; Window Behavior" FontSize="11" FontWeight="Bold" Foreground="#64B5F6" Margin="0,0,0,6" />
-                                <CheckBox x:Name="SettingStartWithWindowsCheck" Foreground="#E2E8F0" FontSize="11.5" Margin="0,0,0,8">
-                                    <TextBlock Text="Start Krystal Playout with Windows" TextWrapping="Wrap" />
-                                </CheckBox>
-                                <CheckBox x:Name="SettingAskOnCloseCheck" IsChecked="True" Foreground="#E2E8F0" FontSize="11.5" Margin="0,0,0,8">
-                                    <TextBlock Text="Ask confirmation on close (keep service vs. stop all)" TextWrapping="Wrap" />
-                                </CheckBox>
-                                <CheckBox x:Name="SettingKeepScheduledCheck" IsChecked="True" Foreground="#E2E8F0" FontSize="11.5" Margin="0,0,0,14">
-                                    <TextBlock Text="Do not remove scheduled tracks from playlist on exit" TextWrapping="Wrap" />
-                                </CheckBox>
+                                    <TextBlock Text="Startup &amp; Window Behavior" FontSize="10.5" FontWeight="Bold" Foreground="#60A5FA" Margin="0,0,0,8" />
+                                    <CheckBox x:Name="SettingStartWithWindowsCheck" FontSize="11.5" Margin="0,0,0,9">
+                                        <TextBlock Text="Start Krystal Playout with Windows" TextWrapping="Wrap" />
+                                    </CheckBox>
+                                    <CheckBox x:Name="SettingAskOnCloseCheck" IsChecked="True" FontSize="11.5" Margin="0,0,0,9">
+                                        <TextBlock Text="Ask confirmation on close (keep service vs. stop all)" TextWrapping="Wrap" />
+                                    </CheckBox>
+                                    <CheckBox x:Name="SettingKeepScheduledCheck" IsChecked="True" FontSize="11.5" Margin="0,0,0,14">
+                                        <TextBlock Text="Do not remove scheduled tracks from playlist on exit" TextWrapping="Wrap" />
+                                    </CheckBox>
 
-                                <TextBlock Text="Voice Track &amp; Sweeper Folder" FontSize="11" FontWeight="SemiBold" Foreground="#CBD5E1" Margin="0,0,0,4" />
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBox x:Name="SettingVoiceTrackFolderBox" Grid.Column="0" Background="#080C12" Foreground="White" BorderBrush="#243145" Padding="8,6" Text="VoiceTracks\" />
-                                    <Button Grid.Column="1" Content="Browse..." Style="{StaticResource BroadcastTransportButton}" Padding="10,5" Margin="6,0,0,0" Click="BrowseVoiceTrackFolder_Click" />
-                                </Grid>
-                            </StackPanel>
+                                    <TextBlock Text="Voice Track &amp; Sweeper Folder" FontSize="11" FontWeight="SemiBold" Foreground="#CBD5E1" Margin="0,0,0,5" />
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox x:Name="SettingVoiceTrackFolderBox" Grid.Column="0" Padding="9,6" Text="VoiceTracks\" />
+                                        <Button Grid.Column="1" Content="Browse..." Style="{StaticResource BroadcastTransportButton}" Padding="10,5" Margin="6,0,0,0" Click="BrowseVoiceTrackFolder_Click" />
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
 
-                            <StackPanel Grid.Column="2">
-                                <TextBlock Text="Process Priority" FontSize="11" FontWeight="SemiBold" Foreground="#CBD5E1" Margin="0,0,0,4" />
-                                <ComboBox x:Name="SettingProcessPriorityCombo" SelectedIndex="2" Padding="8,6" Margin="0,0,0,12">
-                                    <ComboBoxItem Content="Normal" />
-                                    <ComboBoxItem Content="AboveNormal" />
-                                    <ComboBoxItem Content="High" />
-                                </ComboBox>
+                            <Border Grid.Column="2" Style="{StaticResource StudioSectionCard}" Padding="14">
+                                <StackPanel>
+                                    <TextBlock Text="Process Priority" FontSize="11" FontWeight="SemiBold" Foreground="#CBD5E1" Margin="0,0,0,5" />
+                                    <ComboBox x:Name="SettingProcessPriorityCombo" SelectedIndex="2" Margin="0,0,0,12">
+                                        <ComboBoxItem Content="Normal" />
+                                        <ComboBoxItem Content="AboveNormal" />
+                                        <ComboBoxItem Content="High" />
+                                    </ComboBox>
 
-                                <TextBlock Text="&quot;X&quot; Close Button Action" FontSize="11" FontWeight="SemiBold" Foreground="#CBD5E1" Margin="0,0,0,4" />
-                                <ComboBox x:Name="SettingCloseActionCombo" SelectedIndex="0" Padding="8,6" Margin="0,0,0,12">
-                                    <ComboBoxItem Content="Ask on Close" Tag="Ask" />
-                                    <ComboBoxItem Content="Keep 24/7 Service Running" Tag="KeepServiceRunning" />
-                                    <ComboBoxItem Content="Stop Audio &amp; Exit Completely" Tag="StopAllAndExit" />
-                                </ComboBox>
+                                    <TextBlock Text="&quot;X&quot; Close Button Action" FontSize="11" FontWeight="SemiBold" Foreground="#CBD5E1" Margin="0,0,0,5" />
+                                    <ComboBox x:Name="SettingCloseActionCombo" SelectedIndex="0" Margin="0,0,0,12">
+                                        <ComboBoxItem Content="Ask on Close" Tag="Ask" />
+                                        <ComboBoxItem Content="Keep 24/7 Service Running" Tag="KeepServiceRunning" />
+                                        <ComboBoxItem Content="Stop Audio &amp; Exit Completely" Tag="StopAllAndExit" />
+                                    </ComboBox>
 
-                                <TextBlock Text="Volume Scale" FontSize="11" FontWeight="SemiBold" Foreground="#CBD5E1" Margin="0,0,0,4" />
-                                <ComboBox x:Name="SettingVolumeScaleCombo" SelectedIndex="0" Padding="8,6" Margin="0,0,0,12">
-                                    <ComboBoxItem Content="Logarithmic (dB)" />
-                                    <ComboBoxItem Content="Linear" />
-                                </ComboBox>
+                                    <TextBlock Text="Volume Scale" FontSize="11" FontWeight="SemiBold" Foreground="#CBD5E1" Margin="0,0,0,5" />
+                                    <ComboBox x:Name="SettingVolumeScaleCombo" SelectedIndex="0" Margin="0,0,0,12">
+                                        <ComboBoxItem Content="Logarithmic (dB)" />
+                                        <ComboBoxItem Content="Linear" />
+                                    </ComboBox>
 
-                                <TextBlock Text="Workspace Density" FontSize="11" FontWeight="SemiBold" Foreground="#CBD5E1" Margin="0,0,0,4" />
-                                <ComboBox x:Name="SettingWorkspaceDensityCombo" SelectedIndex="0" Padding="8,6" Margin="0,0,0,12" SelectionChanged="SettingWorkspaceDensityCombo_SelectionChanged" ToolTip="Switch row spacing between balanced Standard and dense Compact studio layout">
-                                    <ComboBoxItem Content="Standard (Balanced Console)" Tag="Standard" />
-                                    <ComboBoxItem Content="Compact (Maximum Tracks)" Tag="Compact" />
-                                </ComboBox>
-                            </StackPanel>
+                                    <TextBlock Text="Workspace Density" FontSize="11" FontWeight="SemiBold" Foreground="#CBD5E1" Margin="0,0,0,5" />
+                                    <ComboBox x:Name="SettingWorkspaceDensityCombo" SelectedIndex="0" Margin="0" SelectionChanged="SettingWorkspaceDensityCombo_SelectionChanged" ToolTip="Switch row spacing between balanced Standard and dense Compact studio layout">
+                                        <ComboBoxItem Content="Standard (Balanced Console)" Tag="Standard" />
+                                        <ComboBoxItem Content="Compact (Maximum Tracks)" Tag="Compact" />
+                                    </ComboBox>
+                                </StackPanel>
+                            </Border>
                         </Grid>
                     </StackPanel>
 
                     <!-- PAGE 1: PLAYBACK & FADING -->
                     <StackPanel x:Name="SettingsPagePlayback" Visibility="Collapsed">
-                        <TextBlock Text="Playback &amp; Fading" FontWeight="Black" FontSize="15" Foreground="#FFFFFF" Margin="0,0,0,4" />
-                        <TextBlock Text="Crossfade timing, default automation mode, and background service boot playout." FontSize="11.5" Foreground="#8A9BB2" Margin="0,0,0,14" />
+                        <TextBlock Text="Playback &amp; Fading" FontWeight="Bold" FontSize="16" Foreground="#FFFFFF" Margin="0,0,0,4" />
+                        <TextBlock Text="Crossfade timing, default automation mode, and background service boot playout." FontSize="11.5" Foreground="#7C90AB" Margin="0,0,0,16" />
 
-                        <Grid Margin="0,0,0,10">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="260" />
-                                <ColumnDefinition Width="240" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Text="Default Crossfade Duration (ms):" VerticalAlignment="Center" Foreground="#CBD5E1" />
-                            <TextBox x:Name="SettingCrossfadeMsBox" Grid.Column="1" Background="#080C12" Foreground="White" BorderBrush="#243145" Padding="8,6" Text="1500" />
-                        </Grid>
+                        <Border Style="{StaticResource StudioSectionCard}" Padding="16" Margin="0,0,0,14">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="260" />
+                                        <ColumnDefinition Width="240" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Default Crossfade Duration (ms):" VerticalAlignment="Center" Foreground="#CBD5E1" />
+                                    <TextBox x:Name="SettingCrossfadeMsBox" Grid.Column="1" Padding="9,6" Text="1500" />
+                                </Grid>
 
-                        <Grid Margin="0,0,0,14">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="260" />
-                                <ColumnDefinition Width="240" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Text="Default Startup Operating Mode:" VerticalAlignment="Center" Foreground="#CBD5E1" />
-                            <ComboBox x:Name="SettingDefaultModeCombo" Grid.Column="1" SelectedIndex="0" Padding="8,6">
-                                <ComboBoxItem Content="Automated" />
-                                <ComboBoxItem Content="LiveAssist" />
-                            </ComboBox>
-                        </Grid>
+                                <Grid Margin="0,0,0,14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="260" />
+                                        <ColumnDefinition Width="240" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Default Startup Operating Mode:" VerticalAlignment="Center" Foreground="#CBD5E1" />
+                                    <ComboBox x:Name="SettingDefaultModeCombo" Grid.Column="1" SelectedIndex="0">
+                                        <ComboBoxItem Content="Automated" />
+                                        <ComboBoxItem Content="LiveAssist" />
+                                    </ComboBox>
+                                </Grid>
 
-                        <CheckBox x:Name="SettingAutoPlayBootCheck" Content="Automatically start playlist playback when Background Service boots" Foreground="#E2E8F0" FontSize="12" Margin="0,0,0,14" />
+                                <CheckBox x:Name="SettingAutoPlayBootCheck" Content="Automatically start playlist playback when Background Service boots" FontSize="11.5" Margin="0" />
+                            </StackPanel>
+                        </Border>
 
-                        <Border Background="#0B1220" BorderBrush="#243145" BorderThickness="1" CornerRadius="4" Padding="12">
-                            <TextBlock Text="Crossfade duration (0–10,000 ms) is applied live to the NAudio Broadcast Engine for music, jingles, and sweepers. Commercial advertisements automatically play with a clean 0 ms cut." TextWrapping="Wrap" FontSize="11.5" Foreground="#94A3B8" />
+                        <Border Style="{StaticResource StudioWellCard}" Padding="14">
+                            <TextBlock Text="Crossfade duration (0–10,000 ms) is applied live to the NAudio Broadcast Engine for music, jingles, and sweepers. Commercial advertisements automatically play with a clean 0 ms cut." TextWrapping="Wrap" FontSize="11" Foreground="#8FA3BE" />
                         </Border>
                     </StackPanel>
 
                     <!-- PAGE 2: SILENCE DETECTOR -->
                     <StackPanel x:Name="SettingsPageSilence" Visibility="Collapsed">
-                        <TextBlock Text="Silence Detector &amp; Emergency Fallback" FontWeight="Black" FontSize="15" Foreground="#FFFFFF" Margin="0,0,0,4" />
-                        <TextBlock Text="Dead-air monitoring thresholds and automatic emergency rotation recovery." FontSize="11.5" Foreground="#8A9BB2" Margin="0,0,0,14" />
+                        <TextBlock Text="Silence Detector &amp; Emergency Fallback" FontWeight="Bold" FontSize="16" Foreground="#FFFFFF" Margin="0,0,0,4" />
+                        <TextBlock Text="Dead-air monitoring thresholds and automatic emergency rotation recovery." FontSize="11.5" Foreground="#7C90AB" Margin="0,0,0,16" />
 
-                        <Grid Margin="0,0,0,10">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="280" />
-                                <ColumnDefinition Width="220" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Text="Silence Detection Threshold (dBFS):" VerticalAlignment="Center" Foreground="#CBD5E1" />
-                            <TextBox x:Name="SettingSilenceThresholdBox" Grid.Column="1" Background="#080C12" Foreground="White" BorderBrush="#243145" Padding="8,6" Text="-55.0" />
-                        </Grid>
+                        <Border Style="{StaticResource StudioSectionCard}" Padding="16" Margin="0,0,0,14">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="280" />
+                                        <ColumnDefinition Width="220" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Silence Detection Threshold (dBFS):" VerticalAlignment="Center" Foreground="#CBD5E1" />
+                                    <TextBox x:Name="SettingSilenceThresholdBox" Grid.Column="1" Padding="9,6" Text="-55.0" />
+                                </Grid>
 
-                        <Grid Margin="0,0,0,14">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="280" />
-                                <ColumnDefinition Width="220" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Text="Silence Timeout Before Fallback (seconds):" VerticalAlignment="Center" Foreground="#CBD5E1" />
-                            <TextBox x:Name="SettingSilenceTimeoutBox" Grid.Column="1" Background="#080C12" Foreground="White" BorderBrush="#243145" Padding="8,6" Text="15.0" />
-                        </Grid>
+                                <Grid Margin="0,0,0,14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="280" />
+                                        <ColumnDefinition Width="220" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Silence Timeout Before Fallback (seconds):" VerticalAlignment="Center" Foreground="#CBD5E1" />
+                                    <TextBox x:Name="SettingSilenceTimeoutBox" Grid.Column="1" Padding="9,6" Text="15.0" />
+                                </Grid>
 
-                        <CheckBox x:Name="SettingSilenceAutoRecoveryCheck" Content="Automatically trigger Emergency Fallback Rotation on dead-air" IsChecked="True" Foreground="#FFB300" FontWeight="SemiBold" FontSize="12" Margin="0,0,0,14" />
+                                <CheckBox x:Name="SettingSilenceAutoRecoveryCheck" Content="Automatically trigger Emergency Fallback Rotation on dead-air" IsChecked="True" Foreground="#FCD34D" FontWeight="SemiBold" FontSize="11.5" />
+                            </StackPanel>
+                        </Border>
 
-                        <Border Background="#0B1220" BorderBrush="#243145" BorderThickness="1" CornerRadius="4" Padding="12">
-                            <TextBlock Text="Valid range: Threshold -90.0 to -20.0 dBFS; Timeout 1.0 to 300.0 seconds. Changes apply immediately to the running audio engine without interrupting on-air audio." TextWrapping="Wrap" FontSize="11.5" Foreground="#94A3B8" />
+                        <Border Style="{StaticResource StudioWellCard}" Padding="14">
+                            <TextBlock Text="Valid range: Threshold -90.0 to -20.0 dBFS; Timeout 1.0 to 300.0 seconds. Changes apply immediately to the running audio engine without interrupting on-air audio." TextWrapping="Wrap" FontSize="11" Foreground="#8FA3BE" />
                         </Border>
                     </StackPanel>
 
                     <!-- PAGE 3: SCHEDULER & TIME -->
                     <StackPanel x:Name="SettingsPageScheduler" Visibility="Collapsed">
-                        <TextBlock Text="Scheduler &amp; Station Time Zone" FontWeight="Black" FontSize="15" Foreground="#FFFFFF" Margin="0,0,0,4" />
-                        <TextBlock Text="Configure station broadcast clock time zone for scheduled breaks and RTMS spot synchronization." FontSize="11.5" Foreground="#8A9BB2" Margin="0,0,0,14" />
+                        <TextBlock Text="Scheduler &amp; Station Time Zone" FontWeight="Bold" FontSize="16" Foreground="#FFFFFF" Margin="0,0,0,4" />
+                        <TextBlock Text="Configure station broadcast clock time zone for scheduled breaks and RTMS spot synchronization." FontSize="11.5" Foreground="#7C90AB" Margin="0,0,0,16" />
 
-                        <Grid Margin="0,0,0,14">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="220" />
-                                <ColumnDefinition Width="380" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Text="Station Time Zone:" VerticalAlignment="Center" Foreground="#CBD5E1" />
-                            <ComboBox x:Name="SettingTimeZoneCombo" Grid.Column="1" Padding="8,6" />
-                        </Grid>
+                        <Border Style="{StaticResource StudioSectionCard}" Padding="16" Margin="0,0,0,14">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="220" />
+                                    <ColumnDefinition Width="380" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Station Time Zone:" VerticalAlignment="Center" Foreground="#CBD5E1" />
+                                <ComboBox x:Name="SettingTimeZoneCombo" Grid.Column="1" />
+                            </Grid>
+                        </Border>
 
-                        <Border Background="#0B1220" BorderBrush="#243145" BorderThickness="1" CornerRadius="4" Padding="12">
+                        <Border Style="{StaticResource StudioWellCard}" Padding="14">
                             <StackPanel>
-                                <TextBlock Text="Deterministic Broadcast Scheduling" FontWeight="Bold" Foreground="#64B5F6" Margin="0,0,0,4" />
-                                <TextBlock Text="• Scheduled commercial breaks and programme boundaries are materialized daily by the background service." FontSize="11.5" Foreground="#CBD5E1" Margin="0,0,0,4" />
-                                <TextBlock Text="• Auto Time Announcer interval, 24h format, and GTS pips can also be toggled directly from the On-Air Studio bottom strip." FontSize="11.5" Foreground="#CBD5E1" />
+                                <TextBlock Text="Deterministic Broadcast Scheduling" FontWeight="Bold" Foreground="#60A5FA" Margin="0,0,0,6" />
+                                <TextBlock Text="• Scheduled commercial breaks and programme boundaries are materialized daily by the background service." FontSize="11" Foreground="#CBD5E1" Margin="0,0,0,4" />
+                                <TextBlock Text="• Auto Time Announcer interval, 24h format, and GTS pips can be toggled directly from the On-Air Studio bottom strip." FontSize="11" Foreground="#CBD5E1" />
                             </StackPanel>
                         </Border>
                     </StackPanel>
 
                     <!-- PAGE 4: API & RTMS SETTINGS -->
                     <StackPanel x:Name="SettingsPageApi" Visibility="Collapsed">
-                        <TextBlock Text="API &amp; RTMS Integration" FontWeight="Black" FontSize="15" Foreground="#FFFFFF" Margin="0,0,0,4" />
-                        <TextBlock Text="Configure the local Krystal Playout REST/SignalR API and external Krystal RTMS server integration." FontSize="11.5" Foreground="#8A9BB2" Margin="0,0,0,14" />
+                        <TextBlock Text="API &amp; RTMS Integration" FontWeight="Bold" FontSize="16" Foreground="#FFFFFF" Margin="0,0,0,4" />
+                        <TextBlock Text="Configure the local Krystal Playout REST/SignalR API and external Krystal RTMS server integration." FontSize="11.5" Foreground="#7C90AB" Margin="0,0,0,16" />
 
-                        <!-- Section A: Local Krystal Playout API -->
-                        <Border Background="#0B1220" BorderBrush="#243145" BorderThickness="1" CornerRadius="4" Padding="14" Margin="0,0,0,14">
+                        <Border Style="{StaticResource StudioSectionCard}" Padding="16" Margin="0,0,0,14">
                             <StackPanel>
-                                <TextBlock Text="LOCAL KRYSTAL PLAYOUT REST &amp; SIGNALR API" FontWeight="Black" FontSize="11" Foreground="#64B5F6" Margin="0,0,0,10" />
-                                <CheckBox x:Name="SettingApiEnabledCheck" Content="Enable HTTP REST API &amp; SignalR Real-Time Telemetry Hub" IsChecked="True" Foreground="#E2E8F0" FontSize="12" Margin="0,0,0,10" />
+                                <TextBlock Text="LOCAL KRYSTAL PLAYOUT REST &amp; SIGNALR API" FontWeight="Bold" FontSize="11" Foreground="#60A5FA" Margin="0,0,0,12" />
+                                <CheckBox x:Name="SettingApiEnabledCheck" Content="Enable HTTP REST API &amp; SignalR Real-Time Telemetry Hub" IsChecked="True" FontSize="11.5" Margin="0,0,0,12" />
 
                                 <Grid Margin="0,0,0,10">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="170" />
                                         <ColumnDefinition Width="220" />
                                         <ColumnDefinition Width="20" />
-                                        <ColumnDefinition Width="70" />
+                                        <ColumnDefinition Width="60" />
                                         <ColumnDefinition Width="100" />
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="Bind Host / Address:" VerticalAlignment="Center" Foreground="#CBD5E1" />
-                                    <TextBox x:Name="SettingApiHostBox" Grid.Column="1" Background="#080C12" Foreground="White" BorderBrush="#243145" Padding="8,6" Text="127.0.0.1" />
+                                    <TextBox x:Name="SettingApiHostBox" Grid.Column="1" Padding="8,6" Text="127.0.0.1" />
                                     <TextBlock Grid.Column="3" Text="Port:" VerticalAlignment="Center" Foreground="#CBD5E1" />
-                                    <TextBox x:Name="SettingApiPortBox" Grid.Column="4" Background="#080C12" Foreground="White" BorderBrush="#243145" Padding="8,6" Text="5188" />
+                                    <TextBox x:Name="SettingApiPortBox" Grid.Column="4" Padding="8,6" Text="5188" />
                                 </Grid>
 
                                 <Grid Margin="0,0,0,10">
@@ -216,24 +259,23 @@
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="API Access Key:" VerticalAlignment="Center" Foreground="#CBD5E1" />
-                                    <TextBox x:Name="SettingApiKeyBox" Grid.Column="1" Background="#080C12" Foreground="White" BorderBrush="#243145" Padding="8,6" FontFamily="Consolas" />
+                                    <TextBox x:Name="SettingApiKeyBox" Grid.Column="1" Padding="8,6" FontFamily="Consolas" />
                                     <Button Grid.Column="2" Content="Generate" Style="{StaticResource BroadcastTransportButton}" Padding="10,5" Margin="6,0,0,0" Click="GenerateApiKey_Click" />
                                     <Button Grid.Column="3" Content="Copy" Style="{StaticResource BroadcastTransportButton}" Padding="10,5" Margin="4,0,0,0" Click="CopyApiKey_Click" />
                                 </Grid>
 
-                                <CheckBox x:Name="SettingApiCorsCheck" Content="Allow Cross-Origin Requests (CORS) for web dashboards &amp; studio remotes" IsChecked="True" Foreground="#CBD5E1" FontSize="11.5" Margin="0,0,0,10" />
+                                <CheckBox x:Name="SettingApiCorsCheck" Content="Allow Cross-Origin Requests (CORS) for web dashboards &amp; studio remotes" IsChecked="True" FontSize="11.5" Margin="0,0,0,12" />
 
                                 <DockPanel>
-                                    <Button Content="🔌 TEST LOCAL API" Background="#1E5FA8" Foreground="White" Style="{StaticResource BroadcastTransportButton}" Padding="12,5" Click="TestLocalApi_Click" />
-                                    <TextBlock x:Name="LocalApiTestStatusText" Text="Active endpoint: http://127.0.0.1:5188/api/v1  •  Hub: /hubs/playout" FontSize="11" Foreground="#94A3B8" VerticalAlignment="Center" Margin="10,0,0,0" TextTrimming="CharacterEllipsis" />
+                                    <Button Content="Test Local API" Style="{StaticResource StudioPrimaryButton}" Padding="12,5" Click="TestLocalApi_Click" />
+                                    <TextBlock x:Name="LocalApiTestStatusText" Text="Active endpoint: http://127.0.0.1:5188/api/v1  •  Hub: /hubs/playout" FontSize="11" Foreground="#8FA3BE" VerticalAlignment="Center" Margin="10,0,0,0" TextTrimming="CharacterEllipsis" />
                                 </DockPanel>
                             </StackPanel>
                         </Border>
 
-                        <!-- Section B: Krystal RTMS Server API -->
-                        <Border Background="#0B1220" BorderBrush="#243145" BorderThickness="1" CornerRadius="4" Padding="14">
+                        <Border Style="{StaticResource StudioSectionCard}" Padding="16">
                             <StackPanel>
-                                <TextBlock Text="KRYSTAL RTMS SERVER API INTEGRATION" FontWeight="Black" FontSize="11" Foreground="#FFB300" Margin="0,0,0,10" />
+                                <TextBlock Text="KRYSTAL RTMS SERVER API INTEGRATION" FontWeight="Bold" FontSize="11" Foreground="#FBBF24" Margin="0,0,0,12" />
 
                                 <Grid Margin="0,0,0,10">
                                     <Grid.ColumnDefinitions>
@@ -241,7 +283,7 @@
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="RTMS API Base URL:" VerticalAlignment="Center" Foreground="#CBD5E1" />
-                                    <TextBox x:Name="SettingRtmsUrlBox" Grid.Column="1" Background="#080C12" Foreground="White" BorderBrush="#243145" Padding="8,6" Text="http://127.0.0.1:8000/api" />
+                                    <TextBox x:Name="SettingRtmsUrlBox" Grid.Column="1" Padding="8,6" Text="http://127.0.0.1:8000/api" />
                                 </Grid>
 
                                 <Grid Margin="0,0,0,10">
@@ -250,79 +292,78 @@
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="RTMS Bearer Token:" VerticalAlignment="Center" Foreground="#CBD5E1" />
-                                    <TextBox x:Name="SettingRtmsApiKeyBox" Grid.Column="1" Background="#080C12" Foreground="White" BorderBrush="#243145" Padding="8,6" FontFamily="Consolas" />
+                                    <TextBox x:Name="SettingRtmsApiKeyBox" Grid.Column="1" Padding="8,6" FontFamily="Consolas" />
                                 </Grid>
 
-                                <Grid Margin="0,0,0,10">
+                                <Grid Margin="0,0,0,12">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="170" />
                                         <ColumnDefinition Width="110" />
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="Sync Interval (sec):" VerticalAlignment="Center" Foreground="#CBD5E1" />
-                                    <TextBox x:Name="SettingRtmsSyncIntervalBox" Grid.Column="1" Background="#080C12" Foreground="White" BorderBrush="#243145" Padding="8,6" Text="60" />
-                                    <CheckBox x:Name="SettingRtmsAutoSyncCheck" Grid.Column="2" Content="Enable automatic background RTMS sync" IsChecked="True" Foreground="#E2E8F0" FontSize="11.5" VerticalAlignment="Center" Margin="14,0,0,0" />
+                                    <TextBox x:Name="SettingRtmsSyncIntervalBox" Grid.Column="1" Padding="8,6" Text="60" />
+                                    <CheckBox x:Name="SettingRtmsAutoSyncCheck" Grid.Column="2" Content="Enable automatic background RTMS sync" IsChecked="True" FontSize="11.5" VerticalAlignment="Center" Margin="14,0,0,0" />
                                 </Grid>
 
                                 <DockPanel>
-                                    <Button Content="📡 TEST RTMS CONNECTION" Background="#1E88E5" Foreground="White" Style="{StaticResource BroadcastTransportButton}" Padding="12,5" Click="TestRtmsConnection_Click" />
-                                    <Button Content="🔄 SYNC NOW" Style="{StaticResource BroadcastTransportButton}" Padding="10,5" Margin="4,2,0,2" Click="SyncRtmsNow_Click" />
-                                    <TextBlock x:Name="RtmsTestStatusText" Text="Ready to test RTMS endpoint" FontSize="11" Foreground="#94A3B8" VerticalAlignment="Center" Margin="10,0,0,0" TextTrimming="CharacterEllipsis" />
+                                    <Button Content="Test RTMS Connection" Style="{StaticResource StudioPrimaryButton}" Padding="12,5" Click="TestRtmsConnection_Click" />
+                                    <Button Content="Sync Now" Style="{StaticResource BroadcastTransportButton}" Padding="10,5" Margin="4,2,0,2" Click="SyncRtmsNow_Click" />
+                                    <TextBlock x:Name="RtmsTestStatusText" Text="Ready to test RTMS endpoint" FontSize="11" Foreground="#8FA3BE" VerticalAlignment="Center" Margin="10,0,0,0" TextTrimming="CharacterEllipsis" />
                                 </DockPanel>
                             </StackPanel>
                         </Border>
 
-                        <!-- Section C: Now-Playing RDS / OBS / Icecast Webhook Export -->
-                        <Border Background="#0B1220" BorderBrush="#243145" BorderThickness="1" CornerRadius="4" Padding="14" Margin="0,14,0,0">
+                        <Border Style="{StaticResource StudioSectionCard}" Padding="16" Margin="0,14,0,0">
                             <StackPanel>
-                                <TextBlock Text="NOW-PLAYING METADATA EXPORT (RDS / OBS / ICECAST / WEBHOOK)" FontWeight="Black" FontSize="11" Foreground="#4ADE80" Margin="0,0,0,10" />
-                                <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
-                                    <CheckBox x:Name="SettingNpEnabledCheck" Content="Enable automatic Now-Playing export on every track change" IsChecked="True" Foreground="#E2E8F0" FontSize="11.5" Margin="0,0,16,0" />
-                                    <CheckBox x:Name="SettingNpSkipAdsCheck" Content="Mask commercial ad filenames on RDS/Stream" IsChecked="True" Foreground="#CBD5E1" FontSize="11.5" />
+                                <TextBlock Text="NOW-PLAYING METADATA EXPORT (RDS / OBS / ICECAST / WEBHOOK)" FontWeight="Bold" FontSize="11" Foreground="#4ADE80" Margin="0,0,0,12" />
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                                    <CheckBox x:Name="SettingNpEnabledCheck" Content="Enable automatic Now-Playing export on every track change" IsChecked="True" FontSize="11.5" Margin="0,0,16,0" />
+                                    <CheckBox x:Name="SettingNpSkipAdsCheck" Content="Mask commercial ad filenames on RDS/Stream" IsChecked="True" FontSize="11.5" />
                                 </StackPanel>
 
-                                <Grid Margin="0,0,0,8">
+                                <Grid Margin="0,0,0,9">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="170" />
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="RDS / OBS Text File:" VerticalAlignment="Center" Foreground="#CBD5E1" />
-                                    <TextBox x:Name="SettingNpTextFileBox" Grid.Column="1" Background="#080C12" Foreground="White" BorderBrush="#243145" Padding="8,5" FontFamily="Consolas" Text="C:\ProgramData\KrystalTechnologies\KrystalPlayout\NowPlaying\now_playing.txt" />
+                                    <TextBox x:Name="SettingNpTextFileBox" Grid.Column="1" Padding="8,5" FontFamily="Consolas" Text="C:\ProgramData\KrystalTechnologies\KrystalPlayout\NowPlaying\now_playing.txt" />
                                 </Grid>
 
-                                <Grid Margin="0,0,0,8">
+                                <Grid Margin="0,0,0,9">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="170" />
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="JSON Metadata File:" VerticalAlignment="Center" Foreground="#CBD5E1" />
-                                    <TextBox x:Name="SettingNpJsonFileBox" Grid.Column="1" Background="#080C12" Foreground="White" BorderBrush="#243145" Padding="8,5" FontFamily="Consolas" Text="C:\ProgramData\KrystalTechnologies\KrystalPlayout\NowPlaying\now_playing.json" />
+                                    <TextBox x:Name="SettingNpJsonFileBox" Grid.Column="1" Padding="8,5" FontFamily="Consolas" Text="C:\ProgramData\KrystalTechnologies\KrystalPlayout\NowPlaying\now_playing.json" />
                                 </Grid>
 
-                                <Grid Margin="0,0,0,8">
+                                <Grid Margin="0,0,0,9">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="170" />
                                         <ColumnDefinition Width="220" />
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="Format Template:" VerticalAlignment="Center" Foreground="#CBD5E1" />
-                                    <TextBox x:Name="SettingNpTemplateBox" Grid.Column="1" Background="#080C12" Foreground="White" BorderBrush="#243145" Padding="8,5" Text="{}{ARTIST} - {TITLE}" />
-                                    <CheckBox x:Name="SettingNpWebhookCheck" Grid.Column="2" Content="Push HTTP JSON Webhook" Foreground="#CBD5E1" FontSize="11.5" VerticalAlignment="Center" Margin="14,0,0,0" />
+                                    <TextBox x:Name="SettingNpTemplateBox" Grid.Column="1" Padding="8,5" Text="{}{ARTIST} - {TITLE}" />
+                                    <CheckBox x:Name="SettingNpWebhookCheck" Grid.Column="2" Content="Push HTTP JSON Webhook" FontSize="11.5" VerticalAlignment="Center" Margin="14,0,0,0" />
                                 </Grid>
 
-                                <Grid Margin="0,0,0,10">
+                                <Grid Margin="0,0,0,12">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="170" />
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="Webhook / Stream URL:" VerticalAlignment="Center" Foreground="#CBD5E1" />
-                                    <TextBox x:Name="SettingNpWebhookUrlBox" Grid.Column="1" Background="#080C12" Foreground="White" BorderBrush="#243145" Padding="8,5" Text="" />
+                                    <TextBox x:Name="SettingNpWebhookUrlBox" Grid.Column="1" Padding="8,5" Text="" />
                                 </Grid>
 
                                 <DockPanel>
-                                    <Button Content="💾 SAVE NOW-PLAYING" Background="#16A34A" Foreground="White" Style="{StaticResource BroadcastTransportButton}" Padding="12,5" Margin="0,0,6,0" Click="SaveNowPlayingConfig_Click" />
-                                    <Button Content="📡 TEST EXPORT NOW" Style="{StaticResource BroadcastTransportButton}" Padding="10,5" Click="TestNowPlayingExport_Click" />
-                                    <TextBlock x:Name="NowPlayingStatusText" Text="Ready" FontSize="11" Foreground="#94A3B8" VerticalAlignment="Center" Margin="10,0,0,0" TextTrimming="CharacterEllipsis" />
+                                    <Button Content="Save Now-Playing" Style="{StaticResource StudioSuccessButton}" Padding="12,5" Margin="0,0,6,0" Click="SaveNowPlayingConfig_Click" />
+                                    <Button Content="Test Export Now" Style="{StaticResource BroadcastTransportButton}" Padding="10,5" Click="TestNowPlayingExport_Click" />
+                                    <TextBlock x:Name="NowPlayingStatusText" Text="Ready" FontSize="11" Foreground="#8FA3BE" VerticalAlignment="Center" Margin="10,0,0,0" TextTrimming="CharacterEllipsis" />
                                 </DockPanel>
                             </StackPanel>
                         </Border>
@@ -330,47 +371,51 @@
 
                     <!-- PAGE 5: DATABASE & MAINTENANCE -->
                     <StackPanel x:Name="SettingsPageMaintenance" Visibility="Collapsed">
-                        <TextBlock Text="Database &amp; Maintenance" FontWeight="Black" FontSize="15" Foreground="#FFFFFF" Margin="0,0,0,4" />
-                        <TextBlock Text="Local SQLite WAL storage details and destructive data reset controls." FontSize="11.5" Foreground="#8A9BB2" Margin="0,0,0,14" />
+                        <TextBlock Text="Database &amp; Maintenance" FontWeight="Bold" FontSize="16" Foreground="#FFFFFF" Margin="0,0,0,4" />
+                        <TextBlock Text="Local SQLite WAL storage details and destructive data reset controls." FontSize="11.5" Foreground="#7C90AB" Margin="0,0,0,16" />
 
-                        <TextBlock Text="SQLite WAL Database File" FontSize="11" FontWeight="SemiBold" Foreground="#CBD5E1" Margin="0,0,0,4" />
-                        <TextBox x:Name="SettingDatabasePathBox" IsReadOnly="True" Background="#080C12" Foreground="#94A3B8" BorderBrush="#243145" Padding="8,6" FontFamily="Consolas" Text="C:\ProgramData\KrystalTechnologies\KrystalPlayout\krystal_playout.db" Margin="0,0,0,14" />
-
-                        <Border Background="#0B1220" BorderBrush="#243145" BorderThickness="1" CornerRadius="4" Padding="14" Margin="0,0,0,14">
+                        <Border Style="{StaticResource StudioSectionCard}" Padding="14" Margin="0,0,0,14">
                             <StackPanel>
-                                <TextBlock Text="AUTOMATED ONLINE BACKUPS &amp; MEDIA INTEGRITY SCANNER" FontWeight="Black" FontSize="11" Foreground="#4ADE80" Margin="0,0,0,6" />
+                                <TextBlock Text="SQLite WAL Database File" FontSize="11" FontWeight="SemiBold" Foreground="#CBD5E1" Margin="0,0,0,5" />
+                                <TextBox x:Name="SettingDatabasePathBox" IsReadOnly="True" Foreground="#94A3B8" Padding="9,6" FontFamily="Consolas" Text="C:\ProgramData\KrystalTechnologies\KrystalPlayout\krystal_playout.db" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource StudioSectionCard}" Padding="16" Margin="0,0,0,14">
+                            <StackPanel>
+                                <TextBlock Text="AUTOMATED ONLINE BACKUPS &amp; MEDIA INTEGRITY SCANNER" FontWeight="Bold" FontSize="11" Foreground="#4ADE80" Margin="0,0,0,6" />
                                 <TextBlock Text="Daily rolling SQLite WAL hot backups (14 retained) and periodic 15-minute missing/recovered media verification run automatically in KrystalPlayoutService."
-                                           TextWrapping="Wrap" FontSize="11" Foreground="#94A3B8" Margin="0,0,0,10" />
+                                           TextWrapping="Wrap" FontSize="11" Foreground="#8FA3BE" Margin="0,0,0,10" />
                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                                    <Button Content="💾 BACKUP DATABASE NOW" Background="#16A34A" Foreground="White" Style="{StaticResource BroadcastTransportButton}" Padding="12,6" Margin="0,0,8,0" Click="RunDatabaseBackupNow_Click" />
-                                    <Button Content="🔍 SCAN MEDIA INTEGRITY NOW" Background="#1E5FA8" Foreground="White" Style="{StaticResource BroadcastTransportButton}" Padding="12,6" Click="RunMediaIntegrityScan_Click" />
+                                    <Button Content="Backup Database Now" Style="{StaticResource StudioSuccessButton}" Padding="12,6" Margin="0,0,8,0" Click="RunDatabaseBackupNow_Click" />
+                                    <Button Content="Scan Media Integrity Now" Style="{StaticResource StudioPrimaryButton}" Padding="12,6" Click="RunMediaIntegrityScan_Click" />
                                 </StackPanel>
                                 <TextBlock x:Name="MaintenanceStatusSummaryText" Text="Maintenance engine ready." FontFamily="Consolas" FontSize="10.5" Foreground="#CBD5E1" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
 
-                        <Border Background="#0B1220" BorderBrush="#243145" BorderThickness="1" CornerRadius="4" Padding="14" Margin="0,0,0,14">
+                        <Border Style="{StaticResource StudioSectionCard}" Padding="16" Margin="0,0,0,14">
                             <StackPanel>
-                                <TextBlock Text="HARDWARE CONSOLE / GPIO / STREAMDECK BRIDGE (POST /api/v1/gpio/trigger)" FontWeight="Black" FontSize="11" Foreground="#38BDF8" Margin="0,0,0,6" />
+                                <TextBlock Text="HARDWARE CONSOLE / GPIO / STREAMDECK BRIDGE (POST /api/v1/gpio/trigger)" FontWeight="Bold" FontSize="11" Foreground="#38BDF8" Margin="0,0,0,6" />
                                 <TextBlock Text="Integrate broadcast mixer fader-starts, mic-live tally, or Elgato StreamDeck buttons using HTTP POST /api/v1/gpio/trigger with X-Krystal-Api-Key."
-                                           TextWrapping="Wrap" FontSize="11" Foreground="#94A3B8" Margin="0,0,0,10" />
+                                           TextWrapping="Wrap" FontSize="11" Foreground="#8FA3BE" Margin="0,0,0,10" />
                                 <WrapPanel Margin="0,0,0,8">
-                                    <Button Content="▶ FADER START" Tag="FADER_START" Background="#16A34A" Foreground="White" Style="{StaticResource CompactToolButton}" Padding="10,5" Margin="0,0,6,4" Click="TestGpioButton_Click" />
-                                    <Button Content="⏹ FADER STOP" Tag="FADER_STOP" Background="#B91C1C" Foreground="White" Style="{StaticResource CompactToolButton}" Padding="10,5" Margin="0,0,6,4" Click="TestGpioButton_Click" />
-                                    <Button Content="🎙 MIC ON" Tag="MIC_ON" Background="#D97706" Foreground="White" Style="{StaticResource CompactToolButton}" Padding="10,5" Margin="0,0,6,4" Click="TestGpioButton_Click" />
-                                    <Button Content="🔇 MIC OFF" Tag="MIC_OFF" Style="{StaticResource CompactToolButton}" Padding="10,5" Margin="0,0,6,4" Click="TestGpioButton_Click" />
-                                    <Button Content="▦ CART 1" Tag="CART_FIRE:1" Background="#2563EB" Foreground="White" Style="{StaticResource CompactToolButton}" Padding="10,5" Margin="0,0,6,4" Click="TestGpioButton_Click" />
-                                    <Button Content="🕒 TIME CHECK" Tag="TIME_CHECK" Background="#7C3AED" Foreground="White" Style="{StaticResource CompactToolButton}" Padding="10,5" Margin="0,0,0,4" Click="TestGpioButton_Click" />
+                                    <Button Content="Fader Start" Tag="FADER_START" Style="{StaticResource StudioSuccessButton}" Padding="10,5" Margin="0,0,6,4" Click="TestGpioButton_Click" />
+                                    <Button Content="Fader Stop" Tag="FADER_STOP" Style="{StaticResource StudioDangerButton}" Padding="10,5" Margin="0,0,6,4" Click="TestGpioButton_Click" />
+                                    <Button Content="Mic On" Tag="MIC_ON" Style="{StaticResource StudioAmberButton}" Padding="10,5" Margin="0,0,6,4" Click="TestGpioButton_Click" />
+                                    <Button Content="Mic Off" Tag="MIC_OFF" Style="{StaticResource CompactToolButton}" Padding="10,5" Margin="0,0,6,4" Click="TestGpioButton_Click" />
+                                    <Button Content="Cart 1" Tag="CART_FIRE:1" Style="{StaticResource StudioPrimaryButton}" Padding="10,5" Margin="0,0,6,4" Click="TestGpioButton_Click" />
+                                    <Button Content="Time Check" Tag="TIME_CHECK" Style="{StaticResource StudioVioletButton}" Padding="10,5" Margin="0,0,0,4" Click="TestGpioButton_Click" />
                                 </WrapPanel>
                                 <TextBlock x:Name="GpioTestStatusText" Text="Ready to test GPIO commands." FontFamily="Consolas" FontSize="10.5" Foreground="#CBD5E1" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
 
-                        <Border Background="#2A1215" BorderBrush="#7F1D1D" BorderThickness="1" CornerRadius="4" Padding="14">
+                        <Border Background="#2A1215" BorderBrush="#991B1B" BorderThickness="1" CornerRadius="8" Padding="16">
                             <StackPanel>
-                                <TextBlock Text="DANGER ZONE — FULL OPERATIONAL &amp; DEMO RESET" FontWeight="Black" FontSize="11" Foreground="#FCA5A5" Margin="0,0,0,6" />
-                                <TextBlock Text="Purges all media records, playlists, broadcast queue items, schedules, and playback logs, and resets all Cartwall slots to empty." TextWrapping="Wrap" FontSize="11.5" Foreground="#FECACA" Margin="0,0,0,10" />
-                                <Button Content="🗑 CLEAR ALL DEMO / MEDIA RECORDS" Background="#B71C1C" Foreground="White" Style="{StaticResource BroadcastTransportButton}" Padding="14,7" HorizontalAlignment="Left" Click="ClearAllDemoRecords_Click" />
+                                <TextBlock Text="DANGER ZONE — FULL OPERATIONAL &amp; DEMO RESET" FontWeight="Bold" FontSize="11" Foreground="#FCA5A5" Margin="0,0,0,6" />
+                                <TextBlock Text="Purges all media records, playlists, broadcast queue items, schedules, and playback logs, and resets all Cartwall slots to empty." TextWrapping="Wrap" FontSize="11.5" Foreground="#FECACA" Margin="0,0,0,12" />
+                                <Button Content="Clear All Demo / Media Records" Style="{StaticResource StudioDangerButton}" Background="#B91C1C" BorderBrush="#EF4444" Foreground="White" Padding="14,7" HorizontalAlignment="Left" Click="ClearAllDemoRecords_Click" />
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -379,13 +424,13 @@
             </ScrollViewer>
 
             <!-- Bottom Action Footer -->
-            <Border Grid.Row="1" Grid.Column="1" Background="#0D131D" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,1,0,0" Padding="16,10">
+            <Border Grid.Row="1" Grid.Column="1" Background="#090F1A" BorderBrush="{StaticResource BorderBrushDark}" BorderThickness="0,1,0,0" CornerRadius="0,0,10,0" Padding="18,10">
                 <DockPanel>
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                        <Button Content="↻ RELOAD" Style="{StaticResource BroadcastTransportButton}" Padding="12,6" Margin="0,0,6,0" Click="ReloadSettings_Click" />
-                        <Button Content="💾 APPLY &amp; SAVE SETTINGS" Background="#1E88E5" Foreground="White" Style="{StaticResource BroadcastTransportButton}" Padding="16,6" Click="SaveStationSettings_Click" />
+                        <Button Content="Reload" Style="{StaticResource BroadcastTransportButton}" Padding="13,6" Margin="0,0,6,0" Click="ReloadSettings_Click" />
+                        <Button Content="Apply &amp; Save Settings" Style="{StaticResource StudioPrimaryButton}" Padding="18,6" Click="SaveStationSettings_Click" />
                     </StackPanel>
-                    <TextBlock x:Name="SettingsSavedFeedbackText" Text="" Foreground="#00E676" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="SettingsSavedFeedbackText" Text="" Foreground="#4ADE80" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                 </DockPanel>
             </Border>
         </Grid>

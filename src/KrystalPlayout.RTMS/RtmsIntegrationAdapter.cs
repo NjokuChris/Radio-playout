@@ -282,8 +282,8 @@ public sealed class RtmsIntegrationAdapter
                     {
                         foreach (var d in daysArr.EnumerateArray())
                         {
-                            string? ds = d.GetString();
-                            if (!string.IsNullOrWhiteSpace(ds)) days.Add(ds[..Math.Min(3, ds.Length)]);
+                            string? ds = CoerceDayOfWeekToken(d);
+                            if (!string.IsNullOrWhiteSpace(ds)) days.Add(ds);
                         }
                     }
 
@@ -292,7 +292,7 @@ public sealed class RtmsIntegrationAdapter
                     {
                         foreach (var h in hoursArr.EnumerateArray())
                         {
-                            string? hs = h.GetString();
+                            string? hs = CoerceJsonString(h);
                             if (!string.IsNullOrWhiteSpace(hs)) hours.Add(hs);
                         }
                     }
@@ -318,7 +318,7 @@ public sealed class RtmsIntegrationAdapter
                                 overrideHours = new List<string>();
                                 foreach (var ov in ovProp.EnumerateArray())
                                 {
-                                    string? s = ov.GetString();
+                                    string? s = CoerceJsonString(ov);
                                     if (!string.IsNullOrWhiteSpace(s)) overrideHours.Add(s);
                                 }
                             }
@@ -686,6 +686,37 @@ public sealed class RtmsIntegrationAdapter
         {
             string? val = p.GetString();
             return string.IsNullOrWhiteSpace(val) ? null : val.Trim();
+        }
+        return null;
+    }
+
+    private static string? CoerceJsonString(JsonElement el) => el.ValueKind switch
+    {
+        JsonValueKind.String => el.GetString(),
+        JsonValueKind.Number => el.GetRawText(),
+        _ => null
+    };
+
+    private static string? CoerceDayOfWeekToken(JsonElement el)
+    {
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out int num))
+        {
+            return num switch
+            {
+                0 or 7 => "Sun",
+                1 => "Mon",
+                2 => "Tue",
+                3 => "Wed",
+                4 => "Thu",
+                5 => "Fri",
+                6 => "Sat",
+                _ => null
+            };
+        }
+        if (el.ValueKind == JsonValueKind.String)
+        {
+            string? s = el.GetString()?.Trim();
+            return string.IsNullOrWhiteSpace(s) ? null : s[..Math.Min(3, s.Length)];
         }
         return null;
     }
