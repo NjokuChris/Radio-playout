@@ -3386,9 +3386,15 @@ public sealed class PlayoutAndRtmsIntegrationTests : IDisposable
                             .GetMethod("SaveBtn_Click", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
                         Assert.NotNull(saveMethod);
                         saveMethod!.Invoke(editor, new object[] { editor, new System.Windows.RoutedEventArgs() });
-                        await Task.Delay(350);
 
-                        var persisted = await _repo.GetMediaByIdAsync("MED-AE-TZ-1");
+                        MediaItemDto? persisted = null;
+                        for (int attempt = 0; attempt < 40; attempt++)
+                        {
+                            await Task.Delay(75);
+                            persisted = await _repo.GetMediaByIdAsync("MED-AE-TZ-1");
+                            if (persisted?.StartDateUtc != null)
+                                break;
+                        }
                         Assert.NotNull(persisted);
                         // 08:30 NZDT (UTC+13) on Dec 20 = 19:30 UTC Dec 19; 23:45 NZDT on Dec 21 = 10:45 UTC Dec 21
                         Assert.Equal(new DateTime(2026, 12, 19, 19, 30, 0, DateTimeKind.Utc), persisted!.StartDateUtc);
@@ -6109,8 +6115,7 @@ public sealed class PlayoutAndRtmsIntegrationTests : IDisposable
                             ("devices", mainWin.NavDiagnosticsRadio),
                             ("settings", mainWin.NavSettingsRadio)
                         };
-                        Assert.NotNull(mainWin.DockScrollNextBtn);
-                        Assert.NotNull(mainWin.DockBroadcastReadyBar);
+                        Assert.NotNull(mainWin.NavDockScrollViewer);
 
                         var resolutions = new (int W, int H)[] { (1280, 720), (1366, 768), (1600, 900) };
 
@@ -6127,13 +6132,32 @@ public sealed class PlayoutAndRtmsIntegrationTests : IDisposable
                             }
                         }
 
-                        // Verify DensityToggleBtn stays within viewport even at 1280x720
-                        mainWin.Width = 1280;
-                        mainWin.Height = 720;
-                        mainWin.UpdateLayout();
-                        var densityTopLeft = mainWin.DensityToggleBtn.TransformToAncestor(mainWin).Transform(new System.Windows.Point(0, 0));
-                        Assert.True(densityTopLeft.X + mainWin.DensityToggleBtn.ActualWidth <= mainWin.ActualWidth + 2.0,
-                            $"Header right edge clipped at 1280x720: button end={densityTopLeft.X + mainWin.DensityToggleBtn.ActualWidth}, windowWidth={mainWin.ActualWidth}");
+                        // Verify DensityToggleBtn stays within viewport even at compact laptop height 1280x680 & 1280x720
+                        foreach (int checkH in new[] { 680, 720 })
+                        {
+                            mainWin.Width = 1280;
+                            mainWin.Height = checkH;
+                            mainWin.UpdateLayout();
+                            var densityTopLeft = mainWin.DensityToggleBtn.TransformToAncestor(mainWin).Transform(new System.Windows.Point(0, 0));
+                            Assert.True(densityTopLeft.X + mainWin.DensityToggleBtn.ActualWidth <= mainWin.ActualWidth + 2.0,
+                                $"Header right edge clipped at 1280x{checkH}: button end={densityTopLeft.X + mainWin.DensityToggleBtn.ActualWidth}, windowWidth={mainWin.ActualWidth}");
+                        }
+
+                        // Verify startup bounds clamp safely inside typical laptop & DPI-scaled WorkArea sizes
+                        foreach (var wa in new[]
+                        {
+                            new System.Windows.Rect(0, 0, 1280, 680),   // 1080p @ 150% DPI with taskbar
+                            new System.Windows.Rect(0, 0, 1366, 720),   // 768p laptop with taskbar
+                            new System.Windows.Rect(0, 0, 1536, 824),   // 1080p @ 125% DPI with taskbar
+                            new System.Windows.Rect(100, 40, 1920, 1040) // Secondary offset monitor
+                        })
+                        {
+                            var b = KrystalPlayout.Desktop.MainWindow.ComputeStartupWindowBounds(wa, 1600, 900);
+                            Assert.True(b.Width <= wa.Width && b.Height <= wa.Height, $"Exceeded WorkArea {wa}: got {b.Width}x{b.Height}");
+                            Assert.True(b.Left >= wa.Left && b.Left + b.Width <= wa.Right);
+                            Assert.True(b.Top >= wa.Top && b.Top + b.Height <= wa.Bottom);
+                            Assert.True(b.ShouldMaximize);
+                        }
 
                         mainWin.CloseWithoutPrompt();
                         tcs.TrySetResult(null);

@@ -4,7 +4,7 @@
         xmlns:controls="clr-namespace:KrystalPlayout.Desktop.Controls"
         Title="KRYSTAL PLAYOUT — Broadcast Automation Workstation | Krystal Technologies"
         Icon="pack://application:,,,/KrystalPlayout.Desktop;component/Assets/krystal_logo.ico"
-        Width="1600" Height="900" MinWidth="1024" MinHeight="640"
+        Width="1280" Height="720" MinWidth="960" MinHeight="580"
         WindowStartupLocation="CenterScreen"
         Background="{StaticResource StudioBgBrush}"
         Foreground="{StaticResource TextPrimaryBrush}"
@@ -17,34 +17,31 @@
 
     <Window.Resources>
         <Style x:Key="BottomNavButton" TargetType="RadioButton">
-            <Setter Property="Foreground" Value="#CBD5E1" />
+            <Setter Property="Foreground" Value="#94A3B8" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Margin" Value="0,0,5,0" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
-                        <Border x:Name="Bd" MinWidth="66" Height="56" CornerRadius="9" Padding="7,5" Background="#0B1426" BorderBrush="#182744" BorderThickness="1" RenderTransformOrigin="0.5,0.6">
+                        <Border x:Name="Bd" MinWidth="64" Height="62" CornerRadius="9" Padding="6,4" Background="Transparent" BorderBrush="Transparent" BorderThickness="1.2" RenderTransformOrigin="0.5,0.6">
                             <Border.RenderTransform>
                                 <TransformGroup>
                                     <ScaleTransform x:Name="DockScale" ScaleX="1" ScaleY="1" />
                                     <TranslateTransform x:Name="DockMove" Y="0" />
                                 </TransformGroup>
                             </Border.RenderTransform>
-                            <Grid>
-                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                <Border x:Name="ActiveBar" Height="2.5" Width="26" CornerRadius="1.5" Background="#BAE6FD" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="0,0,0,-2" Visibility="Collapsed" />
-                            </Grid>
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#142340" />
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="#3B62A3" />
-                                <Setter Property="Foreground" Value="#FFFFFF" />
+                                <Setter TargetName="Bd" Property="Background" Value="#141F32" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#2D4468" />
+                                <Setter Property="Foreground" Value="#F1F5F9" />
                                 <Trigger.EnterActions>
                                     <BeginStoryboard>
                                         <Storyboard>
-                                            <DoubleAnimation Storyboard.TargetName="DockScale" Storyboard.TargetProperty="ScaleX" To="1.03" Duration="0:0:0.10" />
-                                            <DoubleAnimation Storyboard.TargetName="DockScale" Storyboard.TargetProperty="ScaleY" To="1.03" Duration="0:0:0.10" />
+                                            <DoubleAnimation Storyboard.TargetName="DockScale" Storyboard.TargetProperty="ScaleX" To="1.04" Duration="0:0:0.10" />
+                                            <DoubleAnimation Storyboard.TargetName="DockScale" Storyboard.TargetProperty="ScaleY" To="1.04" Duration="0:0:0.10" />
                                             <DoubleAnimation Storyboard.TargetName="DockMove" Storyboard.TargetProperty="Y" To="-1.5" Duration="0:0:0.10" />
                                         </Storyboard>
                                     </BeginStoryboard>
@@ -60,21 +57,8 @@
                                 </Trigger.ExitActions>
                             </Trigger>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Bd" Property="Background">
-                                    <Setter.Value>
-                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                            <GradientStop Color="#2F7DF6" Offset="0.0" />
-                                            <GradientStop Color="#1A4AD4" Offset="1.0" />
-                                        </LinearGradientBrush>
-                                    </Setter.Value>
-                                </Setter>
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="#7CC4FA" />
-                                <Setter TargetName="Bd" Property="Effect">
-                                    <Setter.Value>
-                                        <DropShadowEffect Color="#2563EB" BlurRadius="12" ShadowDepth="0" Opacity="0.45" />
-                                    </Setter.Value>
-                                </Setter>
-                                <Setter TargetName="ActiveBar" Property="Visibility" Value="Visible" />
+                                <Setter TargetName="Bd" Property="Background" Value="#132238" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#3B82F6" />
                                 <Setter Property="Foreground" Value="#FFFFFF" />
                             </Trigger>
                         </ControlTemplate.Triggers>
@@ -84,29 +68,53 @@
         </Style>
 
         <Style x:Key="DockIconBadge" TargetType="Border">
-            <Setter Property="Width" Value="22" />
-            <Setter Property="Height" Value="22" />
-            <Setter Property="CornerRadius" Value="5" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Width" Value="36" />
+            <Setter Property="Height" Value="36" />
+            <Setter Property="CornerRadius" Value="9" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="BorderBrush" Value="#38FFFFFF" />
             <Setter Property="HorizontalAlignment" Value="Center" />
         </Style>
 
         <Style x:Key="BottomNavAction" TargetType="Button">
-            <Setter Property="Foreground" Value="#B4C6DE" />
+            <Setter Property="Foreground" Value="#CBD5E1" />
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Margin" Value="0,0,4,0" />
+            <Setter Property="Margin" Value="0,0,6,0" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd" MinWidth="46" Height="50" CornerRadius="8" Padding="5,4" Background="#0B1426" BorderBrush="#182744" BorderThickness="1">
+                        <Border x:Name="Bd" MinWidth="56" Height="62" CornerRadius="9" Padding="5,4" Background="Transparent" BorderBrush="Transparent" BorderThickness="1.2" RenderTransformOrigin="0.5,0.6">
+                            <Border.RenderTransform>
+                                <TransformGroup>
+                                    <ScaleTransform x:Name="ActScale" ScaleX="1" ScaleY="1" />
+                                    <TranslateTransform x:Name="ActMove" Y="0" />
+                                </TransformGroup>
+                            </Border.RenderTransform>
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#142340" />
-                                <Setter TargetName="Bd" Property="BorderBrush" Value="#3B62A3" />
+                                <Setter TargetName="Bd" Property="Background" Value="#141F32" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#2D4468" />
                                 <Setter Property="Foreground" Value="#FFFFFF" />
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="ActScale" Storyboard.TargetProperty="ScaleX" To="1.04" Duration="0:0:0.10" />
+                                            <DoubleAnimation Storyboard.TargetName="ActScale" Storyboard.TargetProperty="ScaleY" To="1.04" Duration="0:0:0.10" />
+                                            <DoubleAnimation Storyboard.TargetName="ActMove" Storyboard.TargetProperty="Y" To="-1.5" Duration="0:0:0.10" />
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="ActScale" Storyboard.TargetProperty="ScaleX" To="1.0" Duration="0:0:0.12" />
+                                            <DoubleAnimation Storyboard.TargetName="ActScale" Storyboard.TargetProperty="ScaleY" To="1.0" Duration="0:0:0.12" />
+                                            <DoubleAnimation Storyboard.TargetName="ActMove" Storyboard.TargetProperty="Y" To="0" Duration="0:0:0.12" />
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -324,242 +332,245 @@
         <!-- 4. COMPACT, COLLAPSIBLE PFL / CUE DECK -->
         <controls:BroadcastPflDeckWidget x:Name="PflCueDeckPanel" Grid.Row="3" Visibility="Collapsed" />
 
-        <!-- 5. STUDIO CONSOLE DOCK BAR (Exact Sample Bottom Horizontal Menu) -->
-        <Border Grid.Row="4" BorderBrush="#182A4A" BorderThickness="0,1,0,0" Padding="10,6">
-            <Border.Background>
-                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                    <GradientStop Color="#091224" Offset="0.0" />
-                    <GradientStop Color="#050B16" Offset="1.0" />
-                </LinearGradientBrush>
-            </Border.Background>
+        <!-- 5. STUDIO CONSOLE DOCK BAR (Classic Glossy Colourful Squircle Dock matching Reference Screenshot) -->
+        <Border Grid.Row="4" Background="#0A0F18" BorderBrush="#1B2638" BorderThickness="0,1,0,0" Padding="10,6">
             <DockPanel>
-                <!-- Far Right: Subtle Quick Modes + Live Broadcast Readiness Bar -->
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="4,0,0,0">
-                    <Button x:Name="DockScrollNextBtn" Width="22" Height="50" Margin="0,0,6,0" Cursor="Hand" Click="DockScrollNextBtn_Click" ToolTip="Scroll horizontal module dock">
-                        <Button.Template>
-                            <ControlTemplate TargetType="Button">
-                                <Border x:Name="ChevronBd" CornerRadius="6" Background="Transparent" BorderBrush="Transparent" BorderThickness="1">
-                                    <Path Data="M 1,1 L 6,6 L 1,11" Stroke="#8FA3BE" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                </Border>
-                                <ControlTemplate.Triggers>
-                                    <Trigger Property="IsMouseOver" Value="True">
-                                        <Setter TargetName="ChevronBd" Property="Background" Value="#142340" />
-                                        <Setter TargetName="ChevronBd" Property="BorderBrush" Value="#2D4A7C" />
-                                    </Trigger>
-                                </ControlTemplate.Triggers>
-                            </ControlTemplate>
-                        </Button.Template>
-                    </Button>
-
-                    <Border Background="#081020" BorderBrush="#182845" BorderThickness="1" CornerRadius="9" Padding="4,3" Margin="0,0,10,0">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button x:Name="GlobalDeleteModeBtn" Style="{StaticResource BottomNavAction}" Click="GlobalDeleteModeBtn_Click" ToolTip="Global Delete Mode: click any eligible Stack event to remove it from the queue">
-                                <StackPanel>
-                                    <Border x:Name="GlobalDeleteModeBadge" Style="{StaticResource DockIconBadge}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1">
-                                        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE74D;" FontSize="13.5" Foreground="#CBD5E1" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                    </Border>
-                                    <TextBlock x:Name="GlobalDeleteModeLabel" Text="Delete" FontSize="9" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,1,0,0" />
-                                </StackPanel>
-                            </Button>
-                            <Button x:Name="GlobalPreviewModeBtn" Style="{StaticResource BottomNavAction}" Click="GlobalPreviewModeBtn_Click" ToolTip="Global Preview Mode: click any playable event to audition on isolated PFL/Cue output">
-                                <StackPanel>
-                                    <Border x:Name="GlobalPreviewModeBadge" Style="{StaticResource DockIconBadge}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1">
-                                        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7F6;" FontSize="13.5" Foreground="#CBD5E1" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                    </Border>
-                                    <TextBlock x:Name="GlobalPreviewModeLabel" Text="Preview" FontSize="9" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,1,0,0" />
-                                </StackPanel>
-                            </Button>
-                            <Button x:Name="ToggleExpandRightDockBtn" Style="{StaticResource BottomNavAction}" Click="ToggleExpandRightDock_Click" ToolTip="Expand right workspace / restore split view">
-                                <StackPanel>
-                                    <Border Style="{StaticResource DockIconBadge}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1">
-                                        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE740;" FontSize="13.5" Foreground="#CBD5E1" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                    </Border>
-                                    <TextBlock x:Name="ToggleExpandRightDockLabel" Text="Expand" FontSize="9" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,1,0,0" />
-                                </StackPanel>
-                            </Button>
-                            <Button x:Name="TogglePflDeckButton" Style="{StaticResource BottomNavAction}" Margin="0" Click="TogglePflDeckButton_Click" ToolTip="Show / hide the PFL / Cue Preview deck">
-                                <StackPanel>
-                                    <Border Style="{StaticResource DockIconBadge}" Background="Transparent" BorderBrush="Transparent" BorderThickness="1">
-                                        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE890;" FontSize="13.5" Foreground="#CBD5E1" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                    </Border>
-                                    <TextBlock x:Name="TogglePflDeckLabel" Text="Show PFL" FontSize="9" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,1,0,0" />
-                                </StackPanel>
-                            </Button>
-                        </StackPanel>
-                    </Border>
-
-                    <!-- Reference-Matched Right Readiness Pill -->
-                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Right" MinWidth="118">
-                        <Border Height="5" Width="112" CornerRadius="2.5" Background="#12213B" HorizontalAlignment="Center" Margin="0,0,0,6" ClipToBounds="True">
-                            <Border x:Name="DockBroadcastReadyBar" HorizontalAlignment="Left" Width="78" CornerRadius="2.5">
+                <!-- Right Quick Modes Cluster -->
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="GlobalDeleteModeBtn" Style="{StaticResource BottomNavAction}" Click="GlobalDeleteModeBtn_Click" ToolTip="Global Delete Mode: click any eligible Stack event to remove it from the queue (preserves Library media &amp; logs)">
+                        <StackPanel>
+                            <Border x:Name="GlobalDeleteModeBadge" Style="{StaticResource DockIconBadge}">
                                 <Border.Background>
-                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                                        <GradientStop Color="#22C55E" Offset="0.0" />
-                                        <GradientStop Color="#4ADE80" Offset="1.0" />
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                        <GradientStop Color="#EF4444" Offset="0.0" />
+                                        <GradientStop Color="#B91C1C" Offset="1.0" />
                                     </LinearGradientBrush>
                                 </Border.Background>
+                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE74D;" FontSize="15.5" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Border>
-                        </Border>
-                        <TextBlock x:Name="DockBroadcastReadyText" Text="Ready for Broadcast" FontSize="10.5" FontWeight="SemiBold" Foreground="#22C55E" HorizontalAlignment="Center" />
-                    </StackPanel>
+                            <TextBlock x:Name="GlobalDeleteModeLabel" Text="Delete" FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                        </StackPanel>
+                    </Button>
+
+                    <Button x:Name="GlobalPreviewModeBtn" Style="{StaticResource BottomNavAction}" Click="GlobalPreviewModeBtn_Click" ToolTip="Global Preview Mode: click any playable event to audition on isolated PFL/Cue output without interrupting On-Air">
+                        <StackPanel>
+                            <Border x:Name="GlobalPreviewModeBadge" Style="{StaticResource DockIconBadge}">
+                                <Border.Background>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                        <GradientStop Color="#22C55E" Offset="0.0" />
+                                        <GradientStop Color="#15803D" Offset="1.0" />
+                                    </LinearGradientBrush>
+                                </Border.Background>
+                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7F6;" FontSize="15.5" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <TextBlock x:Name="GlobalPreviewModeLabel" Text="Preview" FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                        </StackPanel>
+                    </Button>
+
+                    <Button x:Name="ToggleExpandRightDockBtn" Style="{StaticResource BottomNavAction}" Click="ToggleExpandRightDock_Click" ToolTip="Expand right workspace to full width / restore split view">
+                        <StackPanel>
+                            <Border Style="{StaticResource DockIconBadge}">
+                                <Border.Background>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                        <GradientStop Color="#38BDF8" Offset="0.0" />
+                                        <GradientStop Color="#1D4ED8" Offset="1.0" />
+                                    </LinearGradientBrush>
+                                </Border.Background>
+                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE740;" FontSize="15.5" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <TextBlock x:Name="ToggleExpandRightDockLabel" Text="Expand" FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                        </StackPanel>
+                    </Button>
+
+                    <Button x:Name="TogglePflDeckButton" Style="{StaticResource BottomNavAction}" Margin="0" Click="TogglePflDeckButton_Click" ToolTip="Show / hide the PFL / Cue Preview deck">
+                        <StackPanel>
+                            <Border Style="{StaticResource DockIconBadge}">
+                                <Border.Background>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                        <GradientStop Color="#22C55E" Offset="0.0" />
+                                        <GradientStop Color="#16A34A" Offset="1.0" />
+                                    </LinearGradientBrush>
+                                </Border.Background>
+                                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7F6;" FontSize="15.5" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <TextBlock x:Name="TogglePflDeckLabel" Text="Show PFL" FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                        </StackPanel>
+                    </Button>
                 </StackPanel>
 
-                <!-- Horizontal Module Tabs (Crisp Unified White Vector Icons + Glowing Electric Blue Active Tile) -->
-                <ScrollViewer x:Name="NavDockScrollViewer" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled" Margin="0,0,2,0">
+                <!-- Left Horizontal Module Navigation Dock -->
+                <ScrollViewer x:Name="NavDockScrollViewer" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Margin="0,0,8,0">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <RadioButton x:Name="NavStudioRadio" GroupName="MainNav" IsChecked="True" Tag="0" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="On-Air — Live Studio Console &amp; Today's Air Log">
                             <StackPanel>
                                 <Border Style="{StaticResource DockIconBadge}">
-                                    <Viewbox Width="19" Height="19">
+                                    <Border.Background>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                            <GradientStop Color="#22C55E" Offset="0.0" />
+                                            <GradientStop Color="#15803D" Offset="1.0" />
+                                        </LinearGradientBrush>
+                                    </Border.Background>
+                                    <Viewbox Width="18" Height="18" HorizontalAlignment="Center" VerticalAlignment="Center">
                                         <Canvas Width="24" Height="24">
-                                            <Path Data="M12,12 m-2.2,0 a2.2,2.2 0 1,0 4.4,0 a2.2,2.2 0 1,0 -4.4,0 M12,14 L10,21 M12,14 L14,21 M10.5,18.5 L13.5,18.5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
-                                            <Path Data="M7.5,16.5 A6.5,6.5 0 0,1 7.5,7.5 M16.5,7.5 A6.5,6.5 0 0,1 16.5,16.5 M4.8,19 A10,10 0 0,1 4.8,5 M19.2,5 A10,10 0 0,1 19.2,19" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.7" StrokeStartLineCap="Round" />
+                                            <Path Data="{StaticResource AirplaneIconGeometry}" Fill="#FFFFFF">
+                                                <Path.RenderTransform>
+                                                    <RotateTransform Angle="38" CenterX="12" CenterY="12" />
+                                                </Path.RenderTransform>
+                                            </Path>
                                         </Canvas>
                                     </Viewbox>
                                 </Border>
-                                <TextBlock Text="On-Air" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                                <TextBlock Text="On-Air" FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
                             </StackPanel>
                         </RadioButton>
 
                         <RadioButton x:Name="NavLibraryRadio" GroupName="MainNav" Tag="1" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Library — Import, search, audition, trim &amp; manage media assets">
                             <StackPanel>
                                 <Border Style="{StaticResource DockIconBadge}">
-                                    <Viewbox Width="18" Height="18">
-                                        <Canvas Width="24" Height="24">
-                                            <Path Data="M9,18 V5 L20,3 V16" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" />
-                                            <Ellipse Canvas.Left="4" Canvas.Top="15.5" Width="5" Height="4.5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" />
-                                            <Ellipse Canvas.Left="15" Canvas.Top="13.5" Width="5" Height="4.5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" />
-                                        </Canvas>
-                                    </Viewbox>
+                                    <Border.Background>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                            <GradientStop Color="#EF4444" Offset="0.0" />
+                                            <GradientStop Color="#B91C1C" Offset="1.0" />
+                                        </LinearGradientBrush>
+                                    </Border.Background>
+                                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8D6;" FontSize="16" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
-                                <TextBlock Text="Library" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                                <TextBlock Text="Library" FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
                             </StackPanel>
                         </RadioButton>
 
                         <RadioButton x:Name="NavPlaylistsRadio" GroupName="MainNav" Tag="2" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Playlists — Reusable show templates &amp; crates">
                             <StackPanel>
                                 <Border Style="{StaticResource DockIconBadge}">
-                                    <Viewbox Width="18" Height="18">
-                                        <Canvas Width="24" Height="24">
-                                            <Path Data="M3,6 A2,2 0 0,1 5,4 H9.5 L11.5,6.5 H19 A2,2 0 0,1 21,8.5 V18 A2,2 0 0,1 19,20 H5 A2,2 0 0,1 3,18 Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" StrokeLineJoin="Round" />
-                                        </Canvas>
-                                    </Viewbox>
+                                    <Border.Background>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                            <GradientStop Color="#F59E0B" Offset="0.0" />
+                                            <GradientStop Color="#D97706" Offset="1.0" />
+                                        </LinearGradientBrush>
+                                    </Border.Background>
+                                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8FD;" FontSize="16" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
-                                <TextBlock Text="Playlists" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                                <TextBlock Text="Playlists" FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
                             </StackPanel>
                         </RadioButton>
 
                         <RadioButton x:Name="NavCartwallRadio" GroupName="MainNav" Tag="8" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Cartwall — Instant Playback Hotkeys">
                             <StackPanel>
                                 <Border Style="{StaticResource DockIconBadge}">
-                                    <Viewbox Width="18" Height="18">
-                                        <Canvas Width="24" Height="24">
-                                            <Rectangle Canvas.Left="3" Canvas.Top="3" Width="7.5" Height="7.5" RadiusX="1.8" RadiusY="1.8" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" />
-                                            <Rectangle Canvas.Left="13.5" Canvas.Top="3" Width="7.5" Height="7.5" RadiusX="1.8" RadiusY="1.8" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" />
-                                            <Rectangle Canvas.Left="3" Canvas.Top="13.5" Width="7.5" Height="7.5" RadiusX="1.8" RadiusY="1.8" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" />
-                                            <Rectangle Canvas.Left="13.5" Canvas.Top="13.5" Width="7.5" Height="7.5" RadiusX="1.8" RadiusY="1.8" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" />
-                                        </Canvas>
-                                    </Viewbox>
+                                    <Border.Background>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                            <GradientStop Color="#3B82F6" Offset="0.0" />
+                                            <GradientStop Color="#1D4ED8" Offset="1.0" />
+                                        </LinearGradientBrush>
+                                    </Border.Background>
+                                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE80A;" FontSize="16" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
-                                <TextBlock Text="Cartwall" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                                <TextBlock Text="Cartwall" FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
                             </StackPanel>
                         </RadioButton>
 
                         <RadioButton x:Name="NavAudioEditorRadio" GroupName="MainNav" Tag="9" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Audio Editor — Record, Import, Normalize, Cue Points, Restrictions &amp; Rotators">
                             <StackPanel>
                                 <Border Style="{StaticResource DockIconBadge}">
-                                    <Viewbox Width="18" Height="18">
-                                        <Canvas Width="24" Height="24">
-                                            <Path Data="M4,15 V9 M8,18 V6 M12,20 V4 M16,17 V7 M20,14 V10" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.9" StrokeStartLineCap="Round" />
-                                        </Canvas>
-                                    </Viewbox>
+                                    <Border.Background>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                            <GradientStop Color="#EC4899" Offset="0.0" />
+                                            <GradientStop Color="#BE185D" Offset="1.0" />
+                                        </LinearGradientBrush>
+                                    </Border.Background>
+                                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xEC4F;" FontSize="16" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
-                                <TextBlock Text="Audio Editor" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                                <TextBlock Text="Audio Editor" FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
                             </StackPanel>
                         </RadioButton>
 
                         <RadioButton x:Name="NavVoiceTrackerRadio" GroupName="MainNav" Tag="10" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Voice Tracker — Record, Preview, Segue &amp; Distribute Voice Tracks">
                             <StackPanel>
                                 <Border Style="{StaticResource DockIconBadge}">
-                                    <Viewbox Width="18" Height="18">
-                                        <Canvas Width="24" Height="24">
-                                            <Rectangle Canvas.Left="9" Canvas.Top="2.5" Width="6" Height="11" RadiusX="3" RadiusY="3" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" />
-                                            <Path Data="M6,10.5 A6,6 0 0,0 18,10.5 M12,16.5 V20.5 M8.5,20.5 H15.5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" StrokeStartLineCap="Round" />
-                                        </Canvas>
-                                    </Viewbox>
+                                    <Border.Background>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                            <GradientStop Color="#10B981" Offset="0.0" />
+                                            <GradientStop Color="#047857" Offset="1.0" />
+                                        </LinearGradientBrush>
+                                    </Border.Background>
+                                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE720;" FontSize="16" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
-                                <TextBlock Text="Voice Tracker" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                                <TextBlock Text="Voice Tracker" FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
                             </StackPanel>
                         </RadioButton>
 
                         <RadioButton x:Name="NavSchedulerRadio" GroupName="MainNav" Tag="3" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Broadcast Scheduler &amp; Format Clocks">
                             <StackPanel>
                                 <Border Style="{StaticResource DockIconBadge}">
-                                    <Viewbox Width="18" Height="18">
-                                        <Canvas Width="24" Height="24">
-                                            <Rectangle Canvas.Left="3" Canvas.Top="5" Width="18" Height="16" RadiusX="2.5" RadiusY="2.5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" />
-                                            <Path Data="M3,10 H21 M8,3 V6 M16,3 V6" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" StrokeStartLineCap="Round" />
-                                        </Canvas>
-                                    </Viewbox>
+                                    <Border.Background>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                            <GradientStop Color="#6366F1" Offset="0.0" />
+                                            <GradientStop Color="#4338CA" Offset="1.0" />
+                                        </LinearGradientBrush>
+                                    </Border.Background>
+                                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE787;" FontSize="16" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
-                                <TextBlock Text="Scheduler" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                                <TextBlock Text="Scheduler" FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
                             </StackPanel>
                         </RadioButton>
 
                         <RadioButton x:Name="NavRtmsRadio" GroupName="MainNav" Tag="4" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Krystal RTMS Advertising">
                             <StackPanel>
                                 <Border Style="{StaticResource DockIconBadge}">
-                                    <Viewbox Width="18" Height="18">
-                                        <Canvas Width="24" Height="24">
-                                            <Path Data="M12,3 L20,6 V11.5 C20,16.5 16.5,20 12,21.5 C7.5,20 4,16.5 4,11.5 V6 Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" StrokeLineJoin="Round" />
-                                            <Path Data="M9,12 L11.2,14.2 L15.5,9.5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
-                                        </Canvas>
-                                    </Viewbox>
+                                    <Border.Background>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                            <GradientStop Color="#14B8A6" Offset="0.0" />
+                                            <GradientStop Color="#0F766E" Offset="1.0" />
+                                        </LinearGradientBrush>
+                                    </Border.Background>
+                                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE774;" FontSize="16" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
-                                <TextBlock Text="RTMS Ads" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                                <TextBlock Text="RTMS Ads" FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
                             </StackPanel>
                         </RadioButton>
 
                         <RadioButton x:Name="NavLogsRadio" GroupName="MainNav" Tag="5" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Activity &amp; Broadcast Playback Logs">
                             <StackPanel>
                                 <Border Style="{StaticResource DockIconBadge}">
-                                    <Viewbox Width="18" Height="18">
-                                        <Canvas Width="24" Height="24">
-                                            <Rectangle Canvas.Left="5" Canvas.Top="3" Width="14" Height="18" RadiusX="2" RadiusY="2" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" />
-                                            <Path Data="M8.5,8.5 H15.5 M8.5,12.5 H15.5 M8.5,16.5 H12.5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.7" StrokeStartLineCap="Round" />
-                                        </Canvas>
-                                    </Viewbox>
+                                    <Border.Background>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                            <GradientStop Color="#475569" Offset="0.0" />
+                                            <GradientStop Color="#1E293B" Offset="1.0" />
+                                        </LinearGradientBrush>
+                                    </Border.Background>
+                                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE81C;" FontSize="16" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
-                                <TextBlock Text="Logs" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                                <TextBlock Text="Logs" FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
                             </StackPanel>
                         </RadioButton>
 
                         <RadioButton x:Name="NavDiagnosticsRadio" GroupName="MainNav" Tag="6" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="Audio Devices &amp; Diagnostics">
                             <StackPanel>
                                 <Border Style="{StaticResource DockIconBadge}">
-                                    <Viewbox Width="18" Height="18">
-                                        <Canvas Width="24" Height="24">
-                                            <Rectangle Canvas.Left="5" Canvas.Top="3" Width="14" Height="18" RadiusX="2.2" RadiusY="2.2" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" />
-                                            <Ellipse Canvas.Left="9.2" Canvas.Top="11.2" Width="5.6" Height="5.6" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.7" />
-                                            <Ellipse Canvas.Left="11" Canvas.Top="6.2" Width="2" Height="2" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
-                                        </Canvas>
-                                    </Viewbox>
+                                    <Border.Background>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                            <GradientStop Color="#3B4C66" Offset="0.0" />
+                                            <GradientStop Color="#1E293B" Offset="1.0" />
+                                        </LinearGradientBrush>
+                                    </Border.Background>
+                                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7F5;" FontSize="16" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
-                                <TextBlock Text="Devices" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                                <TextBlock Text="Devices" FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
                             </StackPanel>
                         </RadioButton>
 
                         <RadioButton x:Name="NavSettingsRadio" GroupName="MainNav" Tag="7" Style="{StaticResource BottomNavButton}" Checked="NavRadio_Checked" ToolTip="System &amp; Station Settings">
                             <StackPanel>
                                 <Border Style="{StaticResource DockIconBadge}">
-                                    <Viewbox Width="18" Height="18">
-                                        <Canvas Width="24" Height="24">
-                                            <Ellipse Canvas.Left="8.5" Canvas.Top="8.5" Width="7" Height="7" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="1.8" />
-                                            <Path Data="M12,2.5 V5 M12,19 V21.5 M2.5,12 H5 M19,12 H21.5 M5.3,5.3 L7.1,7.1 M16.9,16.9 L18.7,18.7 M18.7,5.3 L16.9,7.1 M7.1,16.9 L5.3,18.7" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" StrokeThickness="2" StrokeStartLineCap="Round" />
-                                        </Canvas>
-                                    </Viewbox>
+                                    <Border.Background>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                            <GradientStop Color="#475569" Offset="0.0" />
+                                            <GradientStop Color="#243042" Offset="1.0" />
+                                        </LinearGradientBrush>
+                                    </Border.Background>
+                                    <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE713;" FontSize="16" Foreground="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
-                                <TextBlock Text="Settings" FontSize="9.5" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                                <TextBlock Text="Settings" FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,3,0,0" />
                             </StackPanel>
                         </RadioButton>
                     </StackPanel>

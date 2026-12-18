@@ -75,13 +75,25 @@
 
                 <Button x:Name="LoadToOnAirBtn"
                         Grid.Column="4"
-                        Content="Load to On-Air ▾"
                         Style="{StaticResource StudioPrimaryButton}"
                         Margin="0"
                         Padding="13,5"
                         FontSize="10.5"
                         Click="LoadSelectedPlaylist_Click"
-                        ToolTip="Send this saved playlist to Live On-Air queue (Append or Replace Unlocked)" />
+                        ToolTip="Send this saved playlist to Live On-Air queue (Append or Replace Unlocked)">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Viewbox Width="12" Height="12" Margin="0,0,6,0" VerticalAlignment="Center">
+                            <Canvas Width="24" Height="24">
+                                <Path Data="{StaticResource AirplaneIconGeometry}" Fill="#FFFFFF">
+                                    <Path.RenderTransform>
+                                        <RotateTransform Angle="38" CenterX="12" CenterY="12" />
+                                    </Path.RenderTransform>
+                                </Path>
+                            </Canvas>
+                        </Viewbox>
+                        <TextBlock Text="Load to On-Air ▾" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
             </Grid>
 
             <!-- Row 2: Unified Action Toolbar -->
@@ -121,7 +133,20 @@
                         </Button>
                         <Button Content="Up" Style="{StaticResource CompactToolButton}" Padding="9,4" Click="MovePlaylistItemUp_Click" ToolTip="Move selected track up" />
                         <Button Content="Down" Style="{StaticResource CompactToolButton}" Padding="9,4" Click="MovePlaylistItemDown_Click" ToolTip="Move selected track down" />
-                        <Button Content="Send to On-Air" Style="{StaticResource StudioSuccessButton}" Padding="10,4" FontSize="10.5" Margin="0,0,5,0" Click="SendSelectedToOnAir_Click" ToolTip="Insert selected track(s) directly into the On-Air Rundown queue" />
+                        <Button Style="{StaticResource StudioSuccessButton}" Padding="10,4" FontSize="10.5" Margin="0,0,5,0" Click="SendSelectedToOnAir_Click" ToolTip="Insert selected track(s) directly into the On-Air Rundown queue">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Viewbox Width="12" Height="12" Margin="0,0,6,0" VerticalAlignment="Center">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="{StaticResource AirplaneIconGeometry}" Fill="#FFFFFF">
+                                            <Path.RenderTransform>
+                                                <RotateTransform Angle="38" CenterX="12" CenterY="12" />
+                                            </Path.RenderTransform>
+                                        </Path>
+                                    </Canvas>
+                                </Viewbox>
+                                <TextBlock Text="Send to On-Air" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
                         <Button Content="Remove" Style="{StaticResource StudioDangerButton}" Padding="10,4" FontSize="10.5" Margin="0" Click="RemoveSelectedPlaylistItem_Click" ToolTip="Remove selected track from this saved playlist (Library asset preserved)" />
                     </WrapPanel>
                 </DockPanel>

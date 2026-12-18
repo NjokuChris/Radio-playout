@@ -4,12 +4,16 @@
     Builds a standalone Windows 10/11 (x64) distribution ZIP that runs on any PC WITHOUT needing .NET installed.
 #>
 
+param(
+    [string]$PackageName = "KrystalPlayout_Portable_Win64"
+)
+
 $ErrorActionPreference = "Stop"
 
 $dotnet = if (Get-Command dotnet -ErrorAction SilentlyContinue) { "dotnet" } else { "$env:USERPROFILE\.dotnet\dotnet.exe" }
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$distDir = Join-Path $repoRoot "dist\KrystalPlayout_Portable_Win64"
-$zipPath = Join-Path $repoRoot "dist\KrystalPlayout_Portable_Win64.zip"
+$distDir = Join-Path $repoRoot "dist\$PackageName"
+$zipPath = Join-Path $repoRoot "dist\$PackageName.zip"
 
 Write-Host "==================================================================" -ForegroundColor Cyan
 Write-Host "  BUILDING KRYSTAL PLAYOUT SELF-CONTAINED PORTABLE PACKAGE        " -ForegroundColor Cyan
@@ -43,12 +47,13 @@ echo ==================================================================
 echo.
 
 echo [1/2] Starting Krystal Playout Background Service (http://127.0.0.1:5188)...
-tasklist /FI "IMAGENAME eq KrystalPlayout.Service.exe" 2>NUL | find /I /N "KrystalPlayout.Service.exe">NUL
+powershell -NoProfile -Command "try { Invoke-RestMethod -Uri 'http://127.0.0.1:5188/api/v1/health' -TimeoutSec 2 | Out-Null; exit 0 } catch { exit 1 }"
 if "%ERRORLEVEL%"=="0" (
-    echo Background Service is already running.
+    echo Background Service is already responding on port 5188.
 ) else (
     start "Krystal Playout Service" /MIN "%~dp0Service\KrystalPlayout.Service.exe"
-    timeout /t 2 /nobreak >nul
+    echo Waiting for Background Service API to initialize...
+    powershell -NoProfile -Command "for ($i = 0; $i -lt 24; $i++) { Start-Sleep -Milliseconds 400; try { Invoke-RestMethod -Uri 'http://127.0.0.1:5188/api/v1/health' -TimeoutSec 1 | Out-Null; exit 0 } catch {} }; exit 0"
 )
 
 echo [2/2] Launching Krystal Playout On-Air Studio...

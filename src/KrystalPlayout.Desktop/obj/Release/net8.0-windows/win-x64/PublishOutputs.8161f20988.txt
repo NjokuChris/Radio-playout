@@ -232,7 +232,7 @@ C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Studio\createdump.e
 C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Studio\hostfxr.dll
 C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Studio\hostpolicy.dll
 C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Studio\mscordaccore.dll
-C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Studio\mscordaccore_amd64_amd64_8.0.3426.52217.dll
+C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Studio\mscordaccore_amd64_amd64_8.0.3326.52219.dll
 C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Studio\mscordbi.dll
 C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Studio\mscorrc.dll
 C:\projects\radio_playout\dist\KrystalPlayout_Portable_Win64\Studio\msquic.dll

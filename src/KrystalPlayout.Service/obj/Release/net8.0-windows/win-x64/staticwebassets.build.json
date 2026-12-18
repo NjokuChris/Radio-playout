@@ -1,1 +1,11 @@
-{"Version":1,"Hash":"sdB+reN/O07KtTYHTxXS3UyDag6yHs9Jk3TPtoz5/Ik=","Source":"KrystalPlayout.Service","BasePath":"/","Mode":"Root","ManifestType":"Build","ReferencedProjectsConfiguration":[],"DiscoveryPatterns":[],"Assets":[],"Endpoints":[]}
+{
+  "Version": 1,
+  "Hash": "POB+uu1og1PJEtCfX5MzR3ij1PmG5CIRBHH0HyIzFro=",
+  "Source": "KrystalPlayout.Service",
+  "BasePath": "_content/KrystalPlayout.Service",
+  "Mode": "Default",
+  "ManifestType": "Build",
+  "ReferencedProjectsConfiguration": [],
+  "DiscoveryPatterns": [],
+  "Assets": []
+}

@@ -100,6 +100,47 @@ public partial class MainWindow : Window
         PreviewKeyDown += MainWindow_PreviewKeyDown;
     }
 
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        ApplyStartupViewportFit();
+    }
+
+    private void ApplyStartupViewportFit()
+    {
+        if (Left <= -10000 || Top <= -10000)
+            return;
+        if (Environment.GetCommandLineArgs().Any(a => a.StartsWith("--capture-", StringComparison.OrdinalIgnoreCase)))
+            return;
+
+        var workArea = SystemParameters.WorkArea;
+        if (workArea.Width <= 0 || workArea.Height <= 0)
+            return;
+
+        var fitted = ComputeStartupWindowBounds(workArea, Width, Height, MinWidth, MinHeight);
+        Width = fitted.Width;
+        Height = fitted.Height;
+        Left = fitted.Left;
+        Top = fitted.Top;
+        if (fitted.ShouldMaximize)
+            WindowState = WindowState.Maximized;
+    }
+
+    internal static (double Width, double Height, double Left, double Top, bool ShouldMaximize) ComputeStartupWindowBounds(
+        Rect workArea, double desiredWidth, double desiredHeight, double minWidth = 960, double minHeight = 580)
+    {
+        double maxW = Math.Max(400, workArea.Width - 24);
+        double maxH = Math.Max(360, workArea.Height - 24);
+        double effMinW = Math.Min(minWidth, maxW);
+        double effMinH = Math.Min(minHeight, maxH);
+
+        double w = Math.Clamp(double.IsNaN(desiredWidth) ? 1280 : desiredWidth, effMinW, maxW);
+        double h = Math.Clamp(double.IsNaN(desiredHeight) ? 720 : desiredHeight, effMinH, maxH);
+        double left = workArea.Left + Math.Max(0, (workArea.Width - w) / 2.0);
+        double top = workArea.Top + Math.Max(0, (workArea.Height - h) / 2.0);
+        return (w, h, left, top, true);
+    }
+
     private void WireStateStoreAndModuleEvents()
     {
         _stateStore.TelemetryChanged += telemetry =>
@@ -273,8 +314,8 @@ public partial class MainWindow : Window
         bool connected = await _client.ConnectAsync();
         if (!connected && !_hasExplicitApiUrl)
         {
-            await TryEnsureBackgroundServiceProcessRunningAsync();
-            await _client.ConnectAsync();
+            await TryEnsureBackgroundServiceProcessRunningAsync(_client);
+            connected = await _client.ConnectAsync();
         }
 
         await RefreshAllShellDataAsync();
@@ -450,6 +491,8 @@ public partial class MainWindow : Window
                 case "reconnect":
                     await RefreshAllShellDataAsync();
                     await UniversalMediaLibrary.RefreshAsync();
+                    await StudioCartwallWidget.RefreshAsync();
+                    await StudioAudioEditorWidget.RefreshEnvironmentAsync();
                     SetFooterStatus("✔ Reconnected to KrystalPlayoutService — full studio state synchronized.");
                     break;
             }
@@ -536,28 +579,6 @@ public partial class MainWindow : Window
             OutputDeviceBadgeBorder.BorderBrush = isVirtualFallback ? BrushShellOutWarnBorder : BrushShellOutOkBorder;
         }
         RtmsStatusText.Text = $"RTMS: {t.RtmsSyncStatus} ({t.PendingRtmsSyncCount})";
-
-        if (DockBroadcastReadyText != null && DockBroadcastReadyBar != null)
-        {
-            if (isActivelyOnAir)
-            {
-                DockBroadcastReadyText.Text = "On-Air Live";
-                DockBroadcastReadyText.Foreground = BrushShellOnline;
-                DockBroadcastReadyBar.Width = 110;
-            }
-            else if (t.Status == PlaybackStatus.Paused)
-            {
-                DockBroadcastReadyText.Text = "Deck Paused";
-                DockBroadcastReadyText.Foreground = BrushShellReconnect;
-                DockBroadcastReadyBar.Width = 64;
-            }
-            else
-            {
-                DockBroadcastReadyText.Text = "Ready for Broadcast";
-                DockBroadcastReadyText.Foreground = BrushShellOnline;
-                DockBroadcastReadyBar.Width = 84;
-            }
-        }
 
         if (t.ActiveAlerts.Count > 0)
         {
@@ -685,17 +706,6 @@ public partial class MainWindow : Window
         else if (viewIdx == 9) _ = StudioAudioEditorWidget?.RefreshEnvironmentAsync();
     }
 
-    private void DockScrollNextBtn_Click(object sender, RoutedEventArgs e)
-    {
-        if (NavDockScrollViewer == null) return;
-        double maxOffset = Math.Max(0, NavDockScrollViewer.ScrollableWidth);
-        if (maxOffset <= 1) return;
-        double next = NavDockScrollViewer.HorizontalOffset >= maxOffset - 4
-            ? 0
-            : Math.Min(maxOffset, NavDockScrollViewer.HorizontalOffset + 180);
-        NavDockScrollViewer.ScrollToHorizontalOffset(next);
-    }
-
     private void ToggleExpandRightDock_Click(object sender, RoutedEventArgs e)
     {
         _rightDockExpanded = !_rightDockExpanded;
@@ -723,9 +733,9 @@ public partial class MainWindow : Window
     private void ApplyLeftPaneRatioToGrid(double ratio)
     {
         double clamped = Math.Clamp(ratio, 0.30, 0.65);
-        LeftOnAirColumn.MinWidth = 440;
+        LeftOnAirColumn.MinWidth = 410;
         LeftOnAirColumn.Width = new GridLength(clamped * 100.0, GridUnitType.Star);
-        RightWorkAreaColumn.MinWidth = 420;
+        RightWorkAreaColumn.MinWidth = 390;
         RightWorkAreaColumn.Width = new GridLength((1.0 - clamped) * 100.0, GridUnitType.Star);
     }
 
@@ -810,24 +820,24 @@ public partial class MainWindow : Window
 
         if (GlobalPreviewModeBadge != null)
         {
-            GlobalPreviewModeBadge.Background = previewOn ? new SolidColorBrush(Color.FromRgb(15, 53, 40)) : Brushes.Transparent;
-            GlobalPreviewModeBadge.BorderBrush = previewOn ? new SolidColorBrush(Color.FromRgb(74, 222, 128)) : Brushes.Transparent;
+            GlobalPreviewModeBadge.BorderBrush = new SolidColorBrush(previewOn ? Color.FromRgb(134, 239, 172) : Color.FromArgb(56, 255, 255, 255));
+            GlobalPreviewModeBadge.BorderThickness = new Thickness(previewOn ? 2 : 1);
         }
         if (GlobalPreviewModeLabel != null)
         {
             GlobalPreviewModeLabel.Text = previewOn ? "Preview ON" : "Preview";
-            GlobalPreviewModeLabel.Foreground = previewOn ? new SolidColorBrush(Color.FromRgb(74, 222, 128)) : new SolidColorBrush(Color.FromRgb(180, 198, 222));
+            GlobalPreviewModeLabel.Foreground = new SolidColorBrush(previewOn ? Color.FromRgb(74, 222, 128) : Color.FromRgb(203, 213, 225));
         }
 
         if (GlobalDeleteModeBadge != null)
         {
-            GlobalDeleteModeBadge.Background = deleteOn ? new SolidColorBrush(Color.FromRgb(61, 22, 29)) : Brushes.Transparent;
-            GlobalDeleteModeBadge.BorderBrush = deleteOn ? new SolidColorBrush(Color.FromRgb(248, 113, 113)) : Brushes.Transparent;
+            GlobalDeleteModeBadge.BorderBrush = new SolidColorBrush(deleteOn ? Color.FromRgb(252, 165, 165) : Color.FromArgb(56, 255, 255, 255));
+            GlobalDeleteModeBadge.BorderThickness = new Thickness(deleteOn ? 2 : 1);
         }
         if (GlobalDeleteModeLabel != null)
         {
             GlobalDeleteModeLabel.Text = deleteOn ? "Delete ON" : "Delete";
-            GlobalDeleteModeLabel.Foreground = deleteOn ? new SolidColorBrush(Color.FromRgb(248, 113, 113)) : new SolidColorBrush(Color.FromRgb(180, 198, 222));
+            GlobalDeleteModeLabel.Foreground = new SolidColorBrush(deleteOn ? Color.FromRgb(248, 113, 113) : Color.FromRgb(203, 213, 225));
         }
     }
 
@@ -905,7 +915,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private static async Task TryEnsureBackgroundServiceProcessRunningAsync()
+    private static async Task TryEnsureBackgroundServiceProcessRunningAsync(StudioServiceClient client)
     {
         try
         {
@@ -917,6 +927,8 @@ public partial class MainWindow : Window
                 {
                     Path.GetFullPath(Path.Combine(baseDir, "..", "Service", "KrystalPlayout.Service.exe")),
                     Path.GetFullPath(Path.Combine(baseDir, "..", "ServiceClean3", "KrystalPlayout.Service.exe")),
+                    Path.GetFullPath(Path.Combine(baseDir, "..", "ServiceClean2", "KrystalPlayout.Service.exe")),
+                    Path.GetFullPath(Path.Combine(baseDir, "..", "ServiceClean", "KrystalPlayout.Service.exe")),
                     Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "KrystalPlayout.Service", "bin", "Release", "net8.0-windows", "KrystalPlayout.Service.exe")),
                     Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "KrystalPlayout.Service", "bin", "Debug", "net8.0-windows", "KrystalPlayout.Service.exe"))
                 };
@@ -925,8 +937,27 @@ public partial class MainWindow : Window
 
             if (File.Exists(serviceExe))
             {
-                Process.Start(new ProcessStartInfo { FileName = serviceExe, CreateNoWindow = true, UseShellExecute = false });
-                await Task.Delay(1500);
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = serviceExe,
+                    WorkingDirectory = Path.GetDirectoryName(serviceExe) ?? baseDir,
+                    CreateNoWindow = true,
+                    UseShellExecute = false
+                });
+
+                // Poll health endpoint up to 8s so slow first-run SQLite/AV startup connects cleanly before UI actions run
+                for (int i = 0; i < 32; i++)
+                {
+                    await Task.Delay(250);
+                    try
+                    {
+                        using var probeCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(900));
+                        var (online, _) = await client.TestLocalApiAsync(probeCts.Token);
+                        if (online)
+                            return;
+                    }
+                    catch { }
+                }
             }
         }
         catch { }

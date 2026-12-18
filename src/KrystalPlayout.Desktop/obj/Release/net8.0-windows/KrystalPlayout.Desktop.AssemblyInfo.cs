@@ -14,7 +14,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("Krystal Technologies")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Release")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+cf2bd854795aa0647032ca542fe8d8d8c21f7cef")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+8a2afb9ff8c3208665b88d66ca8b25b94bffbf58")]
 [assembly: System.Reflection.AssemblyProductAttribute("Krystal Playout")]
 [assembly: System.Reflection.AssemblyTitleAttribute("KrystalPlayout.Desktop")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

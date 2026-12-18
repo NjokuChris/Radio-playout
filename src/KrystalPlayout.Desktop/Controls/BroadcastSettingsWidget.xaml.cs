@@ -23,6 +23,7 @@ public partial class BroadcastSettingsWidget : UserControl
 
     private bool _suppressDensityComboEvent;
     private string _pendingStationLogoBase64 = string.Empty;
+    private long _logoEditEpoch;
 
     public BroadcastSettingsWidget()
     {
@@ -90,6 +91,7 @@ public partial class BroadcastSettingsWidget : UserControl
     {
         if (_store == null) return;
         PopulateTimeZonesIfNeeded();
+        long startLogoEpoch = _logoEditEpoch;
         var settings = await _store.Client.GetSystemSettingsAsync();
 
         if (settings.TryGetValue("StationName", out var stName) && !string.IsNullOrWhiteSpace(stName))
@@ -97,11 +99,14 @@ public partial class BroadcastSettingsWidget : UserControl
             SettingStationNameBox.Text = stName;
             _store.SetStationName(stName);
         }
-        _pendingStationLogoBase64 = settings.TryGetValue("StationLogoBase64", out var stLogo) && stLogo != null
-            ? stLogo.Trim()
-            : string.Empty;
-        UpdateLogoPreview(_pendingStationLogoBase64);
-        _store.SetStationLogoBase64(_pendingStationLogoBase64);
+        if (_logoEditEpoch == startLogoEpoch)
+        {
+            _pendingStationLogoBase64 = settings.TryGetValue("StationLogoBase64", out var stLogo) && stLogo != null
+                ? stLogo.Trim()
+                : string.Empty;
+            UpdateLogoPreview(_pendingStationLogoBase64);
+            _store.SetStationLogoBase64(_pendingStationLogoBase64);
+        }
         SettingStartWithWindowsCheck.IsChecked = ParseBoolSetting(settings, "StartWithWindows", false);
         SettingAskOnCloseCheck.IsChecked = ParseBoolSetting(settings, "AskOnClose", true);
         SettingKeepScheduledCheck.IsChecked = ParseBoolSetting(settings, "KeepScheduledTracksOnExit", true);
@@ -222,6 +227,7 @@ public partial class BroadcastSettingsWidget : UserControl
         if (!StudioUiHelpers.TryEncodeStationLogoToBase64(filePath, out string base64, out error))
             return false;
 
+        _logoEditEpoch++;
         _pendingStationLogoBase64 = base64;
         UpdateLogoPreview(base64);
         return true;
@@ -229,6 +235,7 @@ public partial class BroadcastSettingsWidget : UserControl
 
     internal void ResetStationLogo_Click(object sender, RoutedEventArgs e)
     {
+        _logoEditEpoch++;
         _pendingStationLogoBase64 = string.Empty;
         UpdateLogoPreview(string.Empty);
         SettingsSavedFeedbackText.Text = "Restored default station emblem — click Apply & Save Settings to publish.";
